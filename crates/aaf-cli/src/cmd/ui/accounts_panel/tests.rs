@@ -381,3 +381,132 @@ fn merge_repo_assignments_clears_stale_switcher_entry_when_local_file_unpinned()
     assert_eq!(merged[0]["pinnedInFile"].as_bool(), Some(false));
     assert!(merged[0].get("provider").is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn live_quota_probes_skip_without_home_auth_state_and_reject_symlinks() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let bin_dir = tmp.path().join("bin");
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    let canary = tmp.path().join("invoked");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    for name in ["agy", "grok"] {
+        let p = bin_dir.join(name);
+        fs::write(
+            &p,
+            format!(
+                "#!/bin/sh\necho {name} >> \"{}\"\nexit 0\n",
+                canary.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let ctx = Ctx {
+        cwd: tmp.path().to_path_buf(),
+        home: home.clone(),
+        data_dir: data,
+        worktrees_dir: tmp.path().join("wt"),
+        config_dir: tmp.path().join("cfg"),
+        path_var: bin_dir.as_os_str().to_os_string(),
+        run_id: None,
+        stdin_is_tty: false,
+        aaf_env: Vec::new(),
+    };
+
+    // Empty HOME must never spawn `agy` or `grok`.
+    let agy_empty = live_quota::probe_antigravity_quota(&ctx);
+    assert_eq!(agy_empty["live"], json!(false));
+    assert_eq!(agy_empty["reason"], json!("not_logged_in"));
+    let grok_empty = live_quota::probe_grok_quota(&ctx);
+    assert_eq!(grok_empty["live"], json!(false));
+    assert_eq!(grok_empty["reason"], json!("not_logged_in"));
+    assert!(!canary.exists(), "empty HOME must not invoke host CLIs");
+
+    // Symlinked installation_id / .grok must also be rejected without spawning.
+    let target_file = tmp.path().join("real_id");
+    let target_dir = tmp.path().join("real_grok");
+    fs::write(&target_file, "id").unwrap();
+    fs::create_dir_all(&target_dir).unwrap();
+    fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
+    symlink(
+        &target_file,
+        home.join(".gemini/antigravity-cli/installation_id"),
+    )
+    .unwrap();
+    symlink(&target_dir, home.join(".grok")).unwrap();
+    assert_eq!(
+        live_quota::probe_antigravity_quota(&ctx)["reason"],
+        json!("not_logged_in")
+    );
+    assert_eq!(
+        live_quota::probe_grok_quota(&ctx)["reason"],
+        json!("not_logged_in")
+    );
+    assert!(
+        !canary.exists(),
+        "symlinks must not bypass auth state check"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn live_agy_probe_blocks_open_and_bin_dir_writes_under_seatbelt() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let bin_dir = tmp.path().join("bin");
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::write(
+        home.join(".gemini/antigravity-cli/installation_id"),
+        "test-id\n",
+    )
+    .unwrap();
+
+    let agy_bin = bin_dir.join("agy");
+    let write_probe = bin_dir.join("mutated");
+    fs::write(
+        &agy_bin,
+        format!(
+            "#!/bin/sh\n\
+             [ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = \"1\" ] || exit 11\n\
+             [ \"$BROWSER\" = \"false\" ] || exit 12\n\
+             if /usr/bin/open -h >/dev/null 2>&1; then exit 13; fi\n\
+             if (echo bad > \"{}\") 2>/dev/null; then exit 14; fi\n\
+             printf 'Gemini Models\\tFive Hour Limit Remaining\\t90%%\\t2026-12-01T00:00:00Z\\n'\n",
+            write_probe.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let ctx = Ctx {
+        cwd: tmp.path().to_path_buf(),
+        home,
+        data_dir: data,
+        worktrees_dir: tmp.path().join("wt"),
+        config_dir: tmp.path().join("cfg"),
+        path_var: std::env::join_paths([
+            bin_dir.as_path(),
+            Path::new("/usr/bin"),
+            Path::new("/bin"),
+        ])
+        .unwrap(),
+        run_id: None,
+        stdin_is_tty: false,
+        aaf_env: Vec::new(),
+    };
+    let res = live_quota::probe_antigravity_quota(&ctx);
+    assert_eq!(res["live"], json!(true), "probe failed: {res}");
+    assert_eq!(res["remainingPct"], json!(90));
+    assert!(!write_probe.exists(), "bin dir must stay write-denied");
+}

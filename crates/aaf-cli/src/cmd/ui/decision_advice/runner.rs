@@ -459,7 +459,10 @@ pub fn run_ai_analysis(
     };
 
     let mut cmd = Command::new(&runner.bin);
-    cmd.current_dir(&canon_repo);
+    cmd.current_dir(&canon_repo)
+        .env("BROWSER", "false")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY");
     if !ctx.path_var.is_empty() {
         cmd.env("PATH", &ctx.path_var);
     }
@@ -468,6 +471,8 @@ pub fn run_ai_analysis(
     }
     match runner.kind {
         "claude" => {
+            cmd.env("DISABLE_AUTOUPDATER", "1")
+                .env("CLAUDE_CODE_SAFE_MODE", "1");
             cmd.args([
                 "-p",
                 "--permission-mode",

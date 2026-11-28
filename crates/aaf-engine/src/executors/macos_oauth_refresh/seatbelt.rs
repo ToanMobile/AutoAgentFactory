@@ -168,6 +168,7 @@ pub(super) fn build_seatbelt_profile_with_home(
     let (kc_canon, kc_s) = sbpl_clean_canon(keychain_dir)?;
     let mut p = String::from(
         "(version 1)\n(allow default)\n(deny file-write*)\n\
+         (deny process-exec (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\"))\n\
          (allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") \
          (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") \
          (regex #\"^/dev/fd/[0-9]+$\"))\n",

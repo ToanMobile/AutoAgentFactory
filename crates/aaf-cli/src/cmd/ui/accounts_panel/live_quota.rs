@@ -187,15 +187,32 @@ fn run_cmd_bounded(
     ctx: &Ctx,
     bin: &Path,
     args: &[&str],
+    extra_env: &[(&str, &str)],
+    seatbelt_profile: Option<&str>,
     timeout: Duration,
 ) -> Result<String, String> {
-    let mut cmd = Command::new(bin);
-    cmd.args(args)
-        .stdin(Stdio::null())
+    let mut cmd = if cfg!(target_os = "macos")
+        && let Some(profile) = seatbelt_profile
+    {
+        let mut c = Command::new("/usr/bin/sandbox-exec");
+        c.args(["-p", profile, "--"]).arg(bin).args(args);
+        c
+    } else {
+        let mut c = Command::new(bin);
+        c.args(args);
+        c
+    };
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("HOME", &ctx.home)
-        .env("PATH", &ctx.path_var);
+        .env("PATH", &ctx.path_var)
+        .env("BROWSER", "false")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY");
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -204,6 +221,8 @@ fn run_cmd_bounded(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
+    #[cfg(unix)]
+    let child_pid = child.id();
     let out_rx = spawn_pipe_reader(child.stdout.take(), MAX_STDOUT_BYTES);
     let err_rx = spawn_pipe_reader(child.stderr.take(), MAX_STDERR_BYTES);
     let deadline = Instant::now() + timeout;
@@ -225,6 +244,8 @@ fn run_cmd_bounded(
             }
         }
     };
+    #[cfg(unix)]
+    signal_process_group(child_pid, "-TERM");
     let out_bytes = recv_pipe(out_rx, Duration::from_secs(2));
     let err_bytes = recv_pipe(err_rx, Duration::from_secs(2));
     let out = String::from_utf8_lossy(&out_bytes).into_owned();
@@ -239,6 +260,36 @@ fn run_cmd_bounded(
         };
         Err(detail.chars().take(240).collect())
     }
+}
+
+fn has_regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+}
+
+fn has_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+}
+
+#[cfg(target_os = "macos")]
+fn agy_probe_seatbelt_profile(bin: &Path) -> Option<String> {
+    let parent = bin.parent()?;
+    let canon = std::fs::canonicalize(parent).ok()?;
+    let dir = canon.to_str()?;
+    if dir.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+        return None;
+    }
+    Some(format!(
+        "(version 1)\n(allow default)\n\
+         (deny process-exec (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\"))\n\
+         (deny file-write* (subpath \"{dir}\"))\n"
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn agy_probe_seatbelt_profile(_bin: &Path) -> Option<String> {
+    None
 }
 
 fn read_active_google_email(home: &Path) -> Option<String> {
@@ -267,11 +318,23 @@ fn resolve_agy_bin(ctx: &Ctx) -> Option<PathBuf> {
     })
 }
 
-fn probe_antigravity_quota(ctx: &Ctx) -> Value {
+pub(super) fn probe_antigravity_quota(ctx: &Ctx) -> Value {
     let fetched_ms = now_ms();
     let Some(bin) = resolve_agy_bin(ctx) else {
         return json!({ "live": false, "reason": "not_installed" });
     };
+    let gemini_dir = ctx.home.join(".gemini");
+    let cli_dir = gemini_dir.join("antigravity-cli");
+    if !has_real_dir(&gemini_dir)
+        || !has_real_dir(&cli_dir)
+        || !has_regular_file(&cli_dir.join("installation_id"))
+    {
+        return json!({ "live": false, "reason": "not_logged_in", "fetchedAtMs": fetched_ms });
+    }
+    let seatbelt = agy_probe_seatbelt_profile(&bin);
+    if cfg!(target_os = "macos") && seatbelt.is_none() {
+        return json!({ "live": false, "reason": "sandbox_error", "fetchedAtMs": fetched_ms });
+    }
     let leases_dir = ctx.data_dir.join("leases");
     let _provider_lease = match Lease::try_acquire(&leases_dir, ANTIGRAVITY_LEASE_STEM) {
         Ok(Some(lease)) => lease,
@@ -283,7 +346,15 @@ fn probe_antigravity_quota(ctx: &Ctx) -> Value {
         }
     };
     let args = ["-p=/usage", "--mode", "plan", "--output-format", "json"];
-    let mut out_val = match run_cmd_bounded(ctx, &bin, &args, AGY_USAGE_TIMEOUT) {
+    let env = [("AGY_CLI_DISABLE_AUTO_UPDATE", "1")];
+    let mut out_val = match run_cmd_bounded(
+        ctx,
+        &bin,
+        &args,
+        &env,
+        seatbelt.as_deref(),
+        AGY_USAGE_TIMEOUT,
+    ) {
         Ok(out) => parse_agy_usage_output(&out, fetched_ms).unwrap_or_else(
             || json!({ "live": false, "reason": "parse_failed", "fetchedAtMs": fetched_ms }),
         ),
@@ -320,15 +391,24 @@ fn find_python3(ctx: &Ctx) -> Option<PathBuf> {
     None
 }
 
-fn probe_grok_quota(ctx: &Ctx) -> Value {
+pub(super) fn probe_grok_quota(ctx: &Ctx) -> Value {
     let fetched_ms = now_ms();
     let bin = find_descriptor("grok")
         .and_then(|d| resolve_binary_with_home(d, &ctx.path_var, Some(&ctx.home)));
     let Some(bin) = bin else {
         return json!({ "live": false, "reason": "not_installed" });
     };
-    if let Ok(out) = run_cmd_bounded(ctx, &bin, &["usage", "--json"], GROK_USAGE_TIMEOUT)
-        && let Some(parsed) = parse_grok_usage_json(&out, fetched_ms)
+    if !has_real_dir(&ctx.home.join(".grok")) {
+        return json!({ "live": false, "reason": "not_logged_in", "fetchedAtMs": fetched_ms });
+    }
+    if let Ok(out) = run_cmd_bounded(
+        ctx,
+        &bin,
+        &["usage", "--json"],
+        &[],
+        None,
+        GROK_USAGE_TIMEOUT,
+    ) && let Some(parsed) = parse_grok_usage_json(&out, fetched_ms)
     {
         return parsed;
     }
@@ -338,6 +418,8 @@ fn probe_grok_quota(ctx: &Ctx) -> Value {
             ctx,
             &py,
             &["-c", GROK_PTY_SCRIPT, &bin_str],
+            &[],
+            None,
             GROK_PTY_USAGE_TIMEOUT,
         ) && let Some(parsed) = parse_grok_pty_usage(&out, fetched_ms)
         {
