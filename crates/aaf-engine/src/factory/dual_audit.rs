@@ -10,6 +10,7 @@ use aaf_domain::task::Task;
 use aaf_fp::{PartialAuditKey, PartialAuditRecord};
 use serde_json::json;
 mod matrix;
+mod review_inputs;
 mod turn;
 
 pub(crate) use matrix::is_inconclusive_partial;
@@ -19,7 +20,8 @@ pub use matrix::{
     dual_audit_satisfies_policy, governing_reviewer, merge_deferred_outcome, validate_dual_quorum,
 };
 #[allow(unused_imports)]
-pub(crate) use turn::{ReviewInputs, ReviewPolicy, run_adjudicate_turn, run_reviewer_turn};
+pub(crate) use review_inputs::{ReviewInputs, ReviewPolicy};
+pub(crate) use turn::{run_adjudicate_turn, run_reviewer_turn};
 
 use super::audit_backend::audit_rejection_signal;
 use super::worker::{GateJob, Next};

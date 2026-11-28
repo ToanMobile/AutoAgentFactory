@@ -12,6 +12,7 @@ use aaf_fp::PartialAuditRecord;
 use serde_json::json;
 
 use super::matrix::{collect_score_issues, summarize_issues, to_verdict_rec};
+use super::review_inputs::ReviewInputs;
 use super::{
     PartialTurnResult, build_dual_audit_record, canon_root, dual_audit_satisfies_policy,
     dual_mech_score, dual_mech_score_with, emit_fail_and_rework, fp_io, sign_and_emit_pass,
@@ -279,51 +280,6 @@ fn make_partial_record(
         created_at: now,
     };
     (rec, score_fails, persist)
-}
-
-/// The scoring knobs of one reviewer turn, taken from `[cross_audit]`.
-#[derive(Debug, Clone)]
-pub(crate) struct ReviewPolicy {
-    pub score_gate: bool,
-    pub min_average_score: u8,
-    pub min_criterion_score: u8,
-    pub max_diff_bytes: usize,
-}
-
-impl ReviewPolicy {
-    pub(crate) fn from_cross_audit(cfg: &aaf_domain::config::CrossAuditConfig) -> Self {
-        Self {
-            score_gate: cfg.score_gate,
-            min_average_score: cfg.min_average_score,
-            min_criterion_score: cfg.min_criterion_score,
-            max_diff_bytes: cfg.max_diff_bytes,
-        }
-    }
-}
-
-/// What a reviewer turn is told rather than reads from the factory's state.
-#[derive(Debug, Clone)]
-pub(crate) struct ReviewInputs {
-    pub policy: ReviewPolicy,
-    /// `None`: review the task branch's own diff (`GitOps::diff`). `Some(sha)`:
-    /// review `sha...HEAD` of the worktree (`GitOps::diff_from`), the PR's own
-    /// change however far the base has moved.
-    pub diff_base: Option<String>,
-    /// `None`: ask [`post_audit::proof_verified`] as the factory does. `Some`:
-    /// the caller already verified the proof and says so (see
-    /// [`dual_mech_score_with`]).
-    pub proof_ok: Option<bool>,
-}
-
-impl ReviewInputs {
-    /// What the factory's own dual review has always used.
-    pub(crate) fn current(deps: &Deps) -> Self {
-        Self {
-            policy: ReviewPolicy::from_cross_audit(&deps.settings.repo.cross_audit),
-            diff_base: None,
-            proof_ok: None,
-        }
-    }
 }
 
 /// Runs one blind reviewer turn in a clean base tree with 1 format-repair retry,
