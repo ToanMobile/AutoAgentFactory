@@ -381,8 +381,15 @@ pub(super) fn detect_worker_issues(
 }
 
 fn parse_waiting_for_account_line(line: &str) -> Option<u64> {
-    let idx = line.find(" waiting for an account")?;
-    if line.contains("factory is COST PAUSED") || line.contains("factory is FROZEN") {
+    const MARKER: &str = " waiting for an account";
+    if !line.contains(" agent run(s), ") || !line.contains(" gate run(s): ") {
+        return None;
+    }
+    let idx = line.find(MARKER)?;
+    let after = &line[idx + MARKER.len()..];
+    if after.starts_with(crate::cmd::run::report::COST_PAUSED_SUFFIX)
+        || after.starts_with(crate::cmd::run::report::FROZEN_SUFFIX)
+    {
         return Some(0);
     }
     let prefix = line[..idx].trim_end();
@@ -524,6 +531,20 @@ mod tests {
         assert_eq!(
             parse_waiting_for_account_line(
                 "0 agent run(s), 0 gate run(s): 0 done, 0 in review, 0 blocked, 0 back to ready, 2 waiting for an account"
+            ),
+            Some(2)
+        );
+        // Non-summary prose/log line must never be parsed as an account-wait metric.
+        assert_eq!(
+            parse_waiting_for_account_line(
+                "task title: 3 waiting for an account; factory is COST PAUSED"
+            ),
+            None
+        );
+        // Trailing prose mentioning COST PAUSED inside a summary without the exact suffix must not suppress.
+        assert_eq!(
+            parse_waiting_for_account_line(
+                "0 agent run(s), 0 gate run(s): 0 done, 0 in review, 0 blocked, 0 back to ready, 2 waiting for an account (note: factory is COST PAUSED)"
             ),
             Some(2)
         );

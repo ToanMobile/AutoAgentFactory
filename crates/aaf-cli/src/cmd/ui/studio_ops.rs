@@ -7,6 +7,8 @@ mod alerts;
 mod probes;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_pause;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -156,6 +158,15 @@ pub(super) fn collect_ops_diagnostics(input: &OpsInput<'_>) -> Value {
         input.now,
     );
 
+    let burn = &input.token_diagnostics["burn_rate"];
+    let daily_cap = burn["daily_token_cap"].as_u64().unwrap_or(0);
+    let tokens_24h = burn["tokens_last_24h"].as_u64().unwrap_or(0);
+    let cost_paused_active =
+        burn["cost_paused_until"].is_number() && daily_cap > 0 && tokens_24h >= daily_cap;
+    let frozen_idle = burn["global_frozen"].as_bool() == Some(true)
+        || (burn["factory_frozen"].as_bool() == Some(true)
+            && burn["repo_probing"].as_bool() != Some(true));
+    let factory_paused = cost_paused_active || frozen_idle;
     let mut task_meta: HashMap<&str, (TaskState, Option<&str>)> =
         HashMap::with_capacity(input.tasks.len());
     let (mut done_1h, mut done_window, mut done_with_runs) = (0u64, 0u64, 0u64);
@@ -198,22 +209,24 @@ pub(super) fn collect_ops_diagnostics(input: &OpsInput<'_>) -> Value {
             gating_ids.insert(t.id.clone());
             let age = u64::try_from(input.now.saturating_sub(t.updated_at).max(0)).unwrap_or(0);
             if age >= STUCK_GATING_WARN_SECS {
-                let sev = if age >= STUCK_GATING_HIGH_SECS {
-                    "high"
-                } else {
-                    "medium"
-                };
                 let has_run = input.runs_by_task.get(&t.id).is_some_and(|rs| {
                     rs.iter()
                         .any(|r| r.status == aaf_domain::run::RunStatus::Running)
                 });
-                let cause = classify_gating_cause(&acct_pool, &slot_probe, has_run);
-                stuck_gating_tasks.push(json!({
-                    "task_id": t.id,
-                    "age_secs": age,
-                    "severity": sev,
-                    "cause": cause,
-                }));
+                if !factory_paused || has_run {
+                    let sev = if age >= STUCK_GATING_HIGH_SECS {
+                        "high"
+                    } else {
+                        "medium"
+                    };
+                    let cause = classify_gating_cause(&acct_pool, &slot_probe, has_run);
+                    stuck_gating_tasks.push(json!({
+                        "task_id": t.id,
+                        "age_secs": age,
+                        "severity": sev,
+                        "cause": cause,
+                    }));
+                }
             }
         }
         if t.state == TaskState::Review {

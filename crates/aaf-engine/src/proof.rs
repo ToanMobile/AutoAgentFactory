@@ -1,6 +1,7 @@
 //! Mobile MCP device proof validation and HMAC-signed proof persistence.
 mod base_config;
 mod capture;
+mod env;
 mod flows;
 mod png;
 
@@ -15,13 +16,16 @@ pub use capture::{
     HOST_CAPTURE_DEVICE, HOST_CAPTURE_TOOL, capture_and_record_proof, captured_proof_image_path,
     proof_triggered,
 };
+pub use env::{
+    PROOF_ENV_EXIT_CODE, ProofBlockKind, classify_proof_env_block, proof_only_block_message,
+};
 pub use flows::{
     load_base_flows, run_flows_and_record_proof_with_env, run_single_flow_with_timeout,
 };
 pub(crate) use flows::{load_gate_base_flows, verify_gate_pre_proof};
 pub use png::is_likely_blank_png;
 
-use std::env;
+use std::env::var_os;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
@@ -398,10 +402,10 @@ fn is_denylisted(canon_root: &Path, rel_file: &str, serial: &str) -> Result<bool
 }
 
 fn global_config_dir() -> Option<PathBuf> {
-    if let Some(dir) = env::var_os("AAF_CONFIG_DIR").filter(|v| !v.is_empty()) {
+    if let Some(dir) = var_os("AAF_CONFIG_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    env::var_os("HOME")
+    var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(|home| PathBuf::from(home).join(".config").join("autofactory"))
 }

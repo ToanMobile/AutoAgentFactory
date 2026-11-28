@@ -14,11 +14,21 @@ use super::{drain_stop_reason, waiting_line};
 use crate::ctx::Ctx;
 use crate::output::{CmdError, CmdOutput};
 
+pub(crate) const FROZEN_SUFFIX: &str = "; factory is FROZEN: aaf board unfreeze";
+pub(crate) const COST_PAUSED_SUFFIX: &str = "; factory is COST PAUSED (daily_token_cap reached)";
+
 pub(super) fn report(
     summary: &RunSummary,
     warnings: &[String],
     binding: &BindingView,
 ) -> Result<CmdOutput, CmdError> {
+    let mut suffix = String::new();
+    if summary.frozen {
+        suffix.push_str(FROZEN_SUFFIX);
+    }
+    if summary.cost_paused {
+        suffix.push_str(COST_PAUSED_SUFFIX);
+    }
     let mut text = format!(
         "{} agent run(s), {} gate run(s): {} done, {} in review, {} blocked, {} back to ready, \
          {} waiting for an account{}",
@@ -29,13 +39,7 @@ pub(super) fn report(
         summary.blocked.len(),
         summary.requeued.len(),
         summary.waiting_for_account,
-        if summary.frozen {
-            "; factory is FROZEN: aaf board unfreeze"
-        } else if summary.cost_paused {
-            "; factory is COST PAUSED (daily_token_cap reached)"
-        } else {
-            ""
-        }
+        suffix
     );
     if summary.waiting_for_review_cap > 0 {
         text.push_str(&format!(

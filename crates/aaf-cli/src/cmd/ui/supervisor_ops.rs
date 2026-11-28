@@ -18,6 +18,7 @@ use serde_json::Value;
 use crate::ctx::Ctx;
 
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+const DAY_SECS: i64 = 86_400;
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -128,32 +129,52 @@ pub(super) fn runner_env(ctx: &Ctx) -> Vec<(&'static str, std::ffi::OsString)> {
 }
 
 /// Returns `true` iff `META_COST_PAUSED_UNTIL` is still in the future AND the
-/// repository's effective 24h `daily_token_cap` is still reached. Checking live
-/// config + 24h usage avoids supervisor spin-loops during a cost pause while
-/// waking immediately if the user raises or disables `daily_token_cap`.
-pub(super) fn is_repo_cost_paused(ctx: &Ctx, db: &Db, repo_root: &str) -> bool {
-    is_repo_cost_paused_at(ctx, db, repo_root, SystemClock.now())
-}
-
+/// repository's effective 24h `daily_token_cap` is still reached. Fails closed
+/// (`true`) on DB busy/I/O or config errors while a pause window is active so
+/// transient SQLite contention never causes an accidental spawn; wakes
+/// immediately if the user raises or disables `daily_token_cap`.
 pub(super) fn is_repo_cost_paused_at(ctx: &Ctx, db: &Db, repo_root: &str, now: i64) -> bool {
-    let paused_until = db
-        .get_meta(META_COST_PAUSED_UNTIL)
-        .ok()
-        .flatten()
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(0);
+    let raw = match db.get_meta(META_COST_PAUSED_UNTIL) {
+        Ok(Some(v)) => v,
+        Ok(None) => return false,
+        Err(_) => return true,
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "0" {
+        return false;
+    }
+    let Ok(paused_until) = trimmed.parse::<i64>() else {
+        return true;
+    };
     if paused_until <= now {
         return false;
     }
     let Ok(cfg) = ctx.load_config(Path::new(repo_root)) else {
-        return false;
+        return true;
     };
     let cap = cfg.repo.unblocker.cost_guard.daily_token_cap;
     if cap == 0 {
         return false;
     }
-    db.cost_window_usage(now.saturating_sub(86_400))
-        .is_ok_and(|(day_tokens, _)| day_tokens >= cap)
+    match db.cost_window_usage(now.saturating_sub(DAY_SECS)) {
+        Ok((day_tokens, _)) => day_tokens >= cap,
+        Err(_) => true,
+    }
+}
+
+/// Evaluates `is_repo_cost_paused_at` for all candidate repos outside the
+/// supervisor mutex so TOML loading and SQLite queries never block UI handlers.
+pub(super) fn collect_cost_paused_repos(
+    ctx: &Ctx,
+    db: &Db,
+    repos: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let now = SystemClock.now();
+    repos
+        .iter()
+        .filter(|repo| is_repo_cost_paused_at(ctx, db, repo, now))
+        .cloned()
+        .collect()
 }
 
 /// Returns `true` iff an external `aaf run` process currently holds the OS flock
@@ -529,5 +550,16 @@ mod tests {
         )
         .unwrap();
         assert!(!is_repo_cost_paused_at(&ctx, &db, &repo_str, now));
+
+        // Corrupt META_COST_PAUSED_UNTIL fails closed (paused) rather than spawning blindly.
+        db.set_meta(META_COST_PAUSED_UNTIL, "not-a-timestamp")
+            .unwrap();
+        assert!(is_repo_cost_paused_at(&ctx, &db, &repo_str, now));
+
+        // Corrupt global config while a pause window is active fails closed.
+        db.set_meta(META_COST_PAUSED_UNTIL, &(now + 3_600).to_string())
+            .unwrap();
+        fs::write(cfg_dir.join("config.toml"), "[[[broken toml").unwrap();
+        assert!(is_repo_cost_paused_at(&ctx, &db, &repo_str, now));
     }
 }

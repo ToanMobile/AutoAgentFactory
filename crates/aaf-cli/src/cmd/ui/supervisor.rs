@@ -23,8 +23,8 @@ use serde_json::{Value, json};
 #[cfg(test)]
 pub(super) use super::supervisor_ops::runner_env;
 use super::supervisor_ops::{
-    PersistedState, WorkerSlot, collect_running_repo_paths, is_repo_allowed, is_repo_cost_paused,
-    is_repo_lock_held, normalize_repo_key, read_persisted, spawn_repo_runner,
+    PersistedState, WorkerSlot, collect_cost_paused_repos, collect_running_repo_paths,
+    is_repo_allowed, is_repo_lock_held, normalize_repo_key, read_persisted, spawn_repo_runner,
     stop_children_unlocked, sync_caffeinate_child, write_persisted,
 };
 use crate::cmd::board::store::SharedRoDb;
@@ -402,6 +402,7 @@ fn tick(sup: &UiSupervisor) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    let cost_paused_repos = collect_cost_paused_repos(&sup.ctx, &db, &candidate_repos);
     sup.reap_workers();
     let now = Instant::now();
     let mut guard = sup.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -419,8 +420,7 @@ fn tick(sup: &UiSupervisor) {
         if guard.backoff_until.get(&repo).is_some_and(|u| *u > now) {
             continue;
         }
-        if is_repo_lock_held(&sup.ctx.data_dir, &repo) || is_repo_cost_paused(&sup.ctx, &db, &repo)
-        {
+        if is_repo_lock_held(&sup.ctx.data_dir, &repo) || cost_paused_repos.contains(&repo) {
             continue;
         }
         match spawn_repo_runner(&exe, &sup.ctx, &repo) {

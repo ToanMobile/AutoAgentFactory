@@ -120,15 +120,15 @@ pub(super) fn build_burn_snapshot(
         .flatten()
         .and_then(|s| s.trim().parse::<i64>().ok())
         .filter(|&v| v > 0);
-    let cost_paused_until = raw_paused.filter(|&v| v > now && daily_cap > 0);
+    let cost_paused_until =
+        raw_paused.filter(|&v| v > now && daily_cap > 0 && tokens_last_24h >= daily_cap);
     let global_frozen = db.get_meta(META_FACTORY_FROZEN).ok().flatten().as_deref() == Some("1");
-    let repo_frozen = dctx.repo_root.is_some_and(|root| {
+    let repo_freeze_raw = dctx.repo_root.and_then(|root| {
         let key = aaf_fp::fs_private::repo_frozen_key(root);
-        matches!(
-            db.get_meta(&key).ok().flatten().as_deref(),
-            Some("1" | "probe")
-        )
+        db.get_meta(&key).ok().flatten()
     });
+    let repo_probing = repo_freeze_raw.as_deref() == Some("probe");
+    let repo_frozen = matches!(repo_freeze_raw.as_deref(), Some("1" | "probe"));
     BurnSnapshot {
         tokens_last_5m,
         tokens_last_1h,
@@ -144,6 +144,8 @@ pub(super) fn build_burn_snapshot(
         cost_paused_until,
         cost_paused_stale: raw_paused.is_some() && cost_paused_until.is_none(),
         factory_frozen: global_frozen || repo_frozen,
+        global_frozen,
+        repo_probing,
     }
 }
 

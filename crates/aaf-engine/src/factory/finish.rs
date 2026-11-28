@@ -528,13 +528,12 @@ pub(crate) fn settle(
         Verdict::Red(receipt) => {
             emit_gate(&receipt)?;
             if is_proof_only_block(&receipt)
-                && !has_host_proof_automation(&deps.settings.repo.proof)
+                && let Some(msg) = crate::proof::proof_only_block_message(
+                    &receipt.reasons,
+                    has_host_proof_automation(&deps.settings.repo.proof),
+                )
             {
-                return blocked(format!(
-                    "missing signed device proof (host/operator must run `aaf proof` or configure \
-                     `[proof].capture_cmd` / `[[proof.flows]]`): {}",
-                    receipt.reasons.join("; ")
-                ));
+                return blocked(msg);
             }
             let mut signal = FailureSignal::empty();
             signal.gate = Some(receipt);

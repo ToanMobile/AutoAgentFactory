@@ -20,6 +20,8 @@ pub(super) struct BurnSnapshot {
     pub(super) cost_paused_until: Option<i64>,
     pub(super) cost_paused_stale: bool,
     pub(super) factory_frozen: bool,
+    pub(super) global_frozen: bool,
+    pub(super) repo_probing: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -99,6 +101,8 @@ pub(super) fn build_diagnostics_payload(
             "cost_paused_until": burn.cost_paused_until,
             "cost_paused_stale": burn.cost_paused_stale,
             "factory_frozen": burn.factory_frozen,
+            "global_frozen": burn.global_frozen,
+            "repo_probing": burn.repo_probing,
             "config_error": dctx.config_error,
         },
         "alerts": alerts.iter().map(|a| {
