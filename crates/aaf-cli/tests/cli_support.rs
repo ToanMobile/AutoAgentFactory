@@ -111,6 +111,12 @@ impl Sandbox {
         self.git(&["commit", "-q", "-m", message]);
     }
 
+    pub fn stub_bin(&self, name: &str, script: &str) {
+        let path = self.bin.join(name);
+        write(&path, script);
+        make_executable(&path);
+    }
+
     /// The `aaf` child process: clean environment, stdin not a terminal.
     pub fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_aaf"));

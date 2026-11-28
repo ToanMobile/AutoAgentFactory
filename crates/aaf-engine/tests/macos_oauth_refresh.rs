@@ -508,3 +508,39 @@ fn claude_session_state_symlink_cannot_open_keychains_or_ssh_for_write() {
     assert!(!ssh.join("pwn").exists());
     assert!(!desktop_todos.join("pwn").exists());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seatbelt_profiles_block_browser_open_and_osascript() {
+    use std::fs;
+    use std::process::Command;
+
+    use aaf_domain::ports::SandboxPolicy;
+    use aaf_engine::executors::macos_oauth_refresh::host_refresh_seatbelt_profile;
+    use aaf_engine::executors::sandbox::{SandboxPaths, seatbelt_profile};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let empty_cwd = tmp.path().join("cwd");
+    let kc_dir = tmp.path().join("kc");
+    fs::create_dir_all(&empty_cwd).expect("mkdir cwd");
+    fs::create_dir_all(&kc_dir).expect("mkdir kc");
+
+    let worker_profile =
+        seatbelt_profile(&SandboxPolicy::default(), &SandboxPaths::default()).expect("worker");
+    let host_profile = host_refresh_seatbelt_profile(&empty_cwd, &kc_dir, None, &[]).expect("host");
+
+    for (label, profile) in [("worker", worker_profile), ("host_refresh", host_profile)] {
+        for bin in ["/usr/bin/open", "/usr/bin/osascript"] {
+            let status = Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", &profile, "--", bin, "-h"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("sandbox-exec");
+            assert!(
+                !status.success(),
+                "{label} Seatbelt profile must deny executing {bin}"
+            );
+        }
+    }
+}

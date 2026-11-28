@@ -118,7 +118,10 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, extra: &SandboxPaths) -> PortRes
         writable.retain(|path| !worktrees_roots.iter().any(|root| path.starts_with(root)));
     }
 
-    let mut profile = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
+    let mut profile = String::from(
+        "(version 1)\n(allow default)\n(deny file-write*)\n\
+         (deny process-exec (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\"))\n",
+    );
     profile.push_str(WRITABLE_DEVICES);
     for path in writable.iter().chain(&git_dirs) {
         let path = sbpl_string(path)?;

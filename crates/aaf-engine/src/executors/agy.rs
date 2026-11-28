@@ -248,7 +248,10 @@ impl AgyRunner {
             program: self.bin.clone(),
             args,
             cwd: None,
-            env: Vec::new(),
+            env: vec![
+                ("AGY_CLI_DISABLE_AUTO_UPDATE".to_string(), "1".to_string()),
+                ("BROWSER".to_string(), "false".to_string()),
+            ],
             env_clear: false,
         })
     }

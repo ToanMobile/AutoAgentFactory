@@ -323,9 +323,12 @@ fn service_new_endpoints_create_task_diff_proof_and_supervisor() {
         &sb.home.join(".config/autofactory/config.toml"),
         "[accounts.aliases]\n\"~/.claude-finos\" = \"finos_toan\"\n",
     );
-    let fake_claude = sb.bin.join("claude");
-    support::write(&fake_claude, "#!/bin/sh\nexit 0\n");
-    support::make_executable(&fake_claude);
+    sb.stub_bin("claude", "#!/bin/sh\nexit 0\n");
+    let canary = sb.data.join("unexpected_host_cli_probe");
+    let trap = format!("#!/bin/sh\necho hit >\"{}\"\nexit 1\n", canary.display());
+    for name in ["agy", "antigravity", "grok"] {
+        sb.stub_bin(name, &trap);
+    }
     let port = free_loopback_port();
     let child = sb
         .command(&[
@@ -477,6 +480,8 @@ fn service_new_endpoints_create_task_diff_proof_and_supervisor() {
     let acc_val: Value = serde_json::from_str(&acc_body).unwrap();
     assert!(acc_val["aaf_accounts"].is_array());
     assert!(acc_val["repo_assignments"].is_array());
+    thread::sleep(Duration::from_millis(150));
+    assert!(!canary.exists(), "empty HOME must never invoke agy/grok");
 
     // 5. GET /api/report returns per-task breakdown including the newly created task
     let (st_rep, rep_body) = raw_http(
