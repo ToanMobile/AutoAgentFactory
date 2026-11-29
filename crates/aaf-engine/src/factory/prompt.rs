@@ -222,6 +222,20 @@ pub fn build_prompt_with_context(task: &Task, branch: &str, ctx: &PromptContext<
 
 /// Formats the static `## Repo environment` section WITHOUT synced skills or
 /// memory (used by `factory::middleware` which injects structured memory and
+const HEAVY_SLOT_GUIDANCE: &str = "\
+- Heavy builds/tests: wrap heavy build or test commands with `aaf slot -- <cmd>` \
+(prefer `aaf slot --timeout 300 -- <cmd>`) so they respect machine load limits. \
+Always run build/test commands in the foreground — never launch Gradle/builds in \
+the background, never poll `aaf slot` in `Monitor` or `until ... sleep` loops, \
+and never end your turn with \"Waiting.\" while a background command is still \
+running. If `aaf slot --timeout` exits 75 (machine busy with another heavy job), \
+do not loop waiting — finish cleanly with your diff ready and let `aaf gate` run \
+full verification. `GRADLE_USER_HOME` and `ANDROID_USER_HOME` are already \
+configured for the sandbox; never override `-Duser.home=/tmp/...` (it busts \
+shared build caches).\n";
+
+/// Formats the `## Repo environment` section WITHOUT the synced-skills list
+/// (used by the structured prompt builder that injects Repo Memory and
 /// progressive skills as separate priority-compacted sections).
 pub(crate) fn format_repo_env_without_skills(ctx: &PromptContext<'_>) -> String {
     let mut out = String::from("\n## Repo environment\n\n");
@@ -236,13 +250,7 @@ pub(crate) fn format_repo_env_without_skills(ctx: &PromptContext<'_>) -> String 
              the sandbox before the gate clears.\n",
         );
     }
-    out.push_str(
-        "- Heavy builds/tests: wrap heavy build or test commands with `aaf slot -- <cmd>` \
-         so they respect machine load limits. Always run build/test commands in the \
-         foreground — never launch Gradle/builds in the background and poll with \
-         `until ... sleep` loops, and never end your turn with \"Waiting.\" while a \
-         background command is still running.\n",
-    );
+    out.push_str(HEAVY_SLOT_GUIDANCE);
     out
 }
 
@@ -280,13 +288,7 @@ fn append_repo_environment(prompt: &mut String, ctx: &PromptContext<'_>) {
              the sandbox before the gate clears.\n",
         );
     }
-    prompt.push_str(
-        "- Heavy builds/tests: wrap heavy build or test commands with `aaf slot -- <cmd>` \
-         so they respect machine load limits. Always run build/test commands in the \
-         foreground — never launch Gradle/builds in the background and poll with \
-         `until ... sleep` loops, and never end your turn with \"Waiting.\" while a \
-         background command is still running.\n",
-    );
+    prompt.push_str(HEAVY_SLOT_GUIDANCE);
     if let Some((memory, truncated)) = load_repo_memory(ctx.repo_root) {
         prompt.push_str("\n## Repo memory (.autofactory/memory.md)\n\n");
         prompt.push_str(&memory);

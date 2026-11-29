@@ -15,7 +15,7 @@ use super::{DEFAULT_WORKTREES_REL, ExecEnv, sandbox};
 /// Anything else (tokens, `CLAUDE_CODE_*`, `ANTHROPIC_API_KEY`,
 /// `SSH_AUTH_SOCK`, `AAF_*` state of the caller) stays behind unless
 /// `run.env_pass` names it.
-const ENV_ALLOW: [&str; 32] = [
+const ENV_ALLOW: [&str; 34] = [
     "PATH",
     "HOME",
     "USER",
@@ -27,6 +27,8 @@ const ENV_ALLOW: [&str; 32] = [
     "JAVA_HOME",
     "ANDROID_HOME",
     "ANDROID_SDK_ROOT",
+    "ANDROID_USER_HOME",
+    "ANDROID_PREFS_ROOT",
     "GRADLE_USER_HOME",
     "CARGO_HOME",
     "RUSTUP_HOME",
@@ -364,6 +366,12 @@ pub(super) fn push_denied_entries(
     }
 }
 
+/// Relative path under `$HOME` for the stable, sandbox-writable Android user
+/// home (holds `debug.keystore`, AGP analytics, and caches without touching
+/// host `~/.android/adbkey*` or `~/.android/debug.keystore`, and without
+/// rotating `debug.keystore` across runs).
+pub(super) const STABLE_ANDROID_HOME_REL: &str = ".cache/aaf-android-home";
+
 /// Injects [`NON_INTERACTIVE_ENV`] defaults into `spec_env` unless already set
 /// there or explicitly forwarded via `env_pass`/`machine_env_pass` from `parent_env`.
 pub(super) fn inject_non_interactive_env(env: &ExecEnv, spec_env: &mut Vec<(String, String)>) {
@@ -377,6 +385,37 @@ pub(super) fn inject_non_interactive_env(env: &ExecEnv, spec_env: &mut Vec<(Stri
     for (key, val) in REFLOG_ENV {
         spec_env.retain(|(existing, _)| existing != key);
         spec_env.push((key.to_string(), val.to_string()));
+    }
+}
+
+/// Pins `GRADLE_USER_HOME` and a stable `ANDROID_USER_HOME`/`ANDROID_PREFS_ROOT`
+/// inside confined runs so child tools (or `-Duser.home=/tmp/...` workarounds)
+/// never relocate Gradle caches away from `$HOME/.gradle` and never trigger
+/// `EPERM` on write-denied `~/.android/debug.keystore` or rotate signing keys
+/// across runs.
+pub(super) fn inject_toolchain_cache_env(env: &ExecEnv, spec_env: &mut Vec<(String, String)>) {
+    let has_var = |key: &str, spec: &[(String, String)]| {
+        spec.iter().any(|(k, v)| k == key && !v.is_empty())
+            || env.parent_env.iter().any(|(k, v)| k == key && !v.is_empty())
+    };
+    if !has_var("GRADLE_USER_HOME", spec_env) {
+        if let Some(explicit) = env.gradle_user_home.as_deref().filter(|v| !v.is_empty()) {
+            spec_env.push(("GRADLE_USER_HOME".to_string(), explicit.to_string()));
+        } else if let Some(home) = env.home.as_deref().filter(|h| !h.is_empty()) {
+            spec_env.push((
+                "GRADLE_USER_HOME".to_string(),
+                format!("{}/.gradle", home.trim_end_matches('/')),
+            ));
+        }
+    }
+    let has_android_home =
+        has_var("ANDROID_USER_HOME", spec_env) || has_var("ANDROID_PREFS_ROOT", spec_env);
+    if !has_android_home
+        && let Some(home) = env.home.as_deref().filter(|h| !h.is_empty())
+    {
+        let stable = format!("{}/{STABLE_ANDROID_HOME_REL}", home.trim_end_matches('/'));
+        spec_env.push(("ANDROID_USER_HOME".to_string(), stable.clone()));
+        spec_env.push(("ANDROID_PREFS_ROOT".to_string(), stable));
     }
 }
 
@@ -550,4 +589,61 @@ pub fn validate_writable_caches(caches: &[String], env: &ExecEnv) -> PortResult<
         }
     }
     Ok(resolved)
+}
+
+#[cfg(test)]
+mod toolchain_cache_env_tests {
+    use super::*;
+
+    fn base_env(home: &str) -> ExecEnv {
+        ExecEnv {
+            home: Some(home.to_string()),
+            ..ExecEnv::default()
+        }
+    }
+
+    #[test]
+    fn pins_gradle_and_stable_android_home_when_unset() {
+        let env = base_env("/Users/tester");
+        let mut spec_env = Vec::new();
+        inject_toolchain_cache_env(&env, &mut spec_env);
+        let out = agent_env(&env, &spec_env);
+        assert!(out.contains(&(
+            "GRADLE_USER_HOME".to_string(),
+            "/Users/tester/.gradle".to_string()
+        )));
+        assert!(out.contains(&(
+            "ANDROID_USER_HOME".to_string(),
+            "/Users/tester/.cache/aaf-android-home".to_string()
+        )));
+        assert!(out.contains(&(
+            "ANDROID_PREFS_ROOT".to_string(),
+            "/Users/tester/.cache/aaf-android-home".to_string()
+        )));
+    }
+
+    #[test]
+    fn respects_explicit_parent_gradle_and_android_homes() {
+        let mut env = base_env("/Users/tester");
+        env.parent_env.push((
+            "GRADLE_USER_HOME".to_string(),
+            "/opt/custom-gradle".to_string(),
+        ));
+        env.parent_env.push((
+            "ANDROID_USER_HOME".to_string(),
+            "/opt/custom-android".to_string(),
+        ));
+        let mut spec_env = Vec::new();
+        inject_toolchain_cache_env(&env, &mut spec_env);
+        let out = agent_env(&env, &spec_env);
+        assert!(out.contains(&(
+            "GRADLE_USER_HOME".to_string(),
+            "/opt/custom-gradle".to_string()
+        )));
+        assert!(out.contains(&(
+            "ANDROID_USER_HOME".to_string(),
+            "/opt/custom-android".to_string()
+        )));
+        assert!(!out.iter().any(|(k, _)| k == "ANDROID_PREFS_ROOT"));
+    }
 }

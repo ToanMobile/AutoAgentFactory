@@ -43,12 +43,13 @@ pub(crate) use self::sandbox::secondary_volume_temp_dir_in;
 
 /// Tool caches under the home directory that builds write to (never blanket
 /// `~/.cache` or `~/Library/Caches`; `.cache/sccache` is intentionally omitted).
-pub const BUILD_CACHE_DIRS: [&str; 43] = [
+pub const BUILD_CACHE_DIRS: [&str; 44] = [
     ".cargo",
     ".rustup",
     ".gradle",
     ".m2",
     ".android",
+    ".cache/aaf-android-home",
     ".npm",
     ".yarn",
     ".pub-cache",
@@ -360,6 +361,7 @@ pub(crate) fn run_confined_with_tail(
         spec.env.push((DATA_DIR_ENV.to_string(), data_dir.clone()));
     }
     inject_non_interactive_env(env, &mut spec.env);
+    env::inject_toolchain_cache_env(env, &mut spec.env);
     spec.env = agent_env(env, &spec.env);
     spec.env_clear = true;
 

@@ -5,7 +5,7 @@ use std::thread;
 
 use aaf_domain::ports::{AgentRequest, PortError, PortResult};
 
-use super::env::{push_denied_entries, toolchain_home};
+use super::env::{STABLE_ANDROID_HOME_REL, push_denied_entries, toolchain_home};
 use super::sandbox::{self, SandboxPaths, secondary_volume_temp_dir};
 use super::{
     AccountPaths, BUILD_CACHE_DIRS, DEFAULT_WARM_SLOTS_REL, DEFAULT_WORKTREES_REL, ExecEnv,
@@ -35,6 +35,7 @@ const CACHE_WRITE_DENIED: [&str; 13] = [
 const SDK_WRITE_DENIED: [&str; 1] = ["platform-tools"];
 const CARGO_WRITE_DENIED: [&str; 4] = ["bin", "env", "config*", "credentials*"];
 const GRADLE_WRITE_DENIED: [&str; 3] = ["init.d", "gradle.properties", "init.gradle*"];
+const ANDROID_WRITE_DENIED: [&str; 1] = ["adbkey*"];
 /// macOS TCC-protected user folders denied from sandboxed agent reads unless the
 /// active task/worktree explicitly lives inside one of them, preventing spurious
 /// `"aaf" would like to access files in your Desktop/Documents/Downloads folder`
@@ -171,11 +172,18 @@ pub(super) fn build_sandbox_paths(
         &env.parent_env,
         "GRADLE_USER_HOME",
     );
+    let android_user_home = toolchain_home(None, &env.parent_env, "ANDROID_USER_HOME");
     let mut writable = env.temp_dirs.clone();
     if !read_only {
         let home_ref = env.home.as_deref();
         if let Some(home) = home_ref {
             let home_clean = clean_path(home);
+            // Pre-create the stable sandbox Android home when no symlink exists
+            // along its path so both macOS Seatbelt and Linux bwrap bind it on
+            // the very first Android run (keeping debug.keystore stable).
+            if !has_symlink_component(&home_clean, Path::new(STABLE_ANDROID_HOME_REL)) {
+                let _ = std::fs::create_dir_all(home_clean.join(STABLE_ANDROID_HOME_REL));
+            }
             for dir in BUILD_CACHE_DIRS {
                 if !has_symlink_component(&home_clean, Path::new(dir)) {
                     writable.push(format!("{}/{dir}", home.trim_end_matches('/')));
@@ -193,9 +201,14 @@ pub(super) fn build_sandbox_paths(
                 .filter(|p| !has_unsafe_cache_symlink(p, home_ref, &env.temp_dirs))
                 .cloned(),
         );
-        for custom in [&cargo_home, &rustup_home, &gradle_user_home]
-            .into_iter()
-            .flatten()
+        for custom in [
+            &cargo_home,
+            &rustup_home,
+            &gradle_user_home,
+            &android_user_home,
+        ]
+        .into_iter()
+        .flatten()
         {
             if !has_unsafe_cache_symlink(custom, home_ref, &env.temp_dirs) {
                 push_unique(&mut writable, custom.clone());
@@ -209,6 +222,7 @@ pub(super) fn build_sandbox_paths(
         (env.home.as_deref(), CACHE_WRITE_DENIED.as_slice()),
         (cargo_home.as_deref(), CARGO_WRITE_DENIED.as_slice()),
         (gradle_user_home.as_deref(), GRADLE_WRITE_DENIED.as_slice()),
+        (android_user_home.as_deref(), ANDROID_WRITE_DENIED.as_slice()),
     ] {
         if let Some(base) = base {
             push_denied_entries(base, entries, &mut write_denied, &mut write_denied_prefix);
