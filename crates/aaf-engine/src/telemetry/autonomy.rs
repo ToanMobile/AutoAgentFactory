@@ -229,7 +229,7 @@ fn is_human_state_change(payload_json: &str) -> bool {
     why_is_human || reason_is_human
 }
 
-fn is_gate_clear(payload_json: &str) -> bool {
+pub(super) fn is_gate_clear(payload_json: &str) -> bool {
     serde_json::from_str::<Value>(payload_json)
         .ok()
         .and_then(|p| {

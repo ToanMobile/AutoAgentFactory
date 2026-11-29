@@ -122,14 +122,25 @@ pub(crate) fn prepare_prompt(
     }
 }
 
-/// Records memory injections ONLY after `begin_run_with` has persisted the run.
+/// Records memory injections ONLY after `begin_run_with` has persisted the run,
+/// and appends an immutable `memory_injected` event so later `prune` cannot
+/// erase historical telemetry provenance.
 pub(crate) fn after_begin_run(deps: &Deps, run_id: &str, task_id: &str, prepared: &PreparedPrompt) {
     if !prepared.injected_memory_ids.is_empty() {
+        let now = deps.now();
         let _ = deps.store.record_memory_injections(
             run_id,
             task_id,
             &prepared.injected_memory_ids,
-            deps.now(),
+            now,
+        );
+        let _ = deps.emit(
+            aaf_domain::event::EventKind::MemoryInjected,
+            task_id,
+            serde_json::json!({
+                "run_id": run_id,
+                "memory_ids": prepared.injected_memory_ids,
+            }),
         );
     }
 }

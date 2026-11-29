@@ -315,6 +315,7 @@ ul.ac li{margin:3px 0;overflow-wrap:anywhere}
     </div>
     <div id="doctor" class="empty">Click “Run checks” to run aaf doctor.</div>
   </section>
+  <section id="knowledgeCardMount" aria-label="Memory and skills telemetry"></section>
   <p class="muted" id="foot"></p>
 </main>
 <div id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
@@ -338,6 +339,8 @@ ul.ac li{margin:3px 0;overflow-wrap:anywhere}
 </div></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="/assets/pipeline.js"></script>
+<script src="/assets/i18n.js"></script>
+<script src="/assets/knowledge.js"></script>
 <script>
 (() => {
   const TOKEN_KEY = "aaf_ui_token", REMEMBER_KEY = "aaf_ui_remember", THEME_KEY = "aaf_ui_theme", PERIOD_KEY = "aaf_studio_period", LANG_KEY = "aaf_ui_lang";
@@ -1638,6 +1641,15 @@ ul.ac li{margin:3px 0;overflow-wrap:anywhere}
       tokenDiag = rep.value.token_diagnostics || null;
       opsDiag = rep.value.ops_diagnostics || null;
       runtimeHealth = rep.value.runtime_health || null;
+      if (window.AafKnowledge && $("knowledgeCardMount")) {
+        const defaultRepo = repoFilter || (byRepo[0] && byRepo[0].repo_root) || "";
+        window.AafKnowledge.renderStudioCard($("knowledgeCardMount"), {
+          api,
+          repo: defaultRepo,
+          sinceHours: hours ? Number(hours) : null,
+          signal,
+        });
+      }
       syncBreakdownRepoSelect();
       renderKpis(r);
       renderRepoRollup();

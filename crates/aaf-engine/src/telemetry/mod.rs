@@ -18,6 +18,7 @@ use crate::db::Db;
 mod autonomy;
 mod cost;
 pub mod lessons;
+pub mod memory_effect;
 pub mod pipeline;
 mod report;
 pub mod score;

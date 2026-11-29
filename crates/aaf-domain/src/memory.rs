@@ -142,6 +142,29 @@ pub fn sanitize_memory_key(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Shared validator for memory `content` (1..=512 UTF-8 bytes, no NUL) and
+/// `confidence` (`min_confidence..=100`). Used by both `validate_new_memory`
+/// and `MemoryStore::update_memory_by_id` so update paths never drift.
+pub fn validate_memory_content_and_confidence(
+    content: &str,
+    confidence: u8,
+    min_confidence: u8,
+) -> Result<(), String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() || content.len() > MAX_CONTENT_BYTES {
+        return Err(format!(
+            "content must be 1..={MAX_CONTENT_BYTES} UTF-8 bytes"
+        ));
+    }
+    if content.bytes().any(|b| b == 0) {
+        return Err("content must not contain NUL bytes".to_string());
+    }
+    if confidence < min_confidence || confidence > 100 {
+        return Err(format!("confidence must be in {min_confidence}..=100"));
+    }
+    Ok(())
+}
+
 /// Enforces all anti-poisoning and UTF-8 byte-length invariants before persistence.
 pub fn validate_new_memory(m: &NewRepoMemory) -> Result<(), String> {
     if m.repo_root.trim().is_empty() {
@@ -161,18 +184,7 @@ pub fn validate_new_memory(m: &NewRepoMemory) -> Result<(), String> {
     let allow_wildcard_all =
         m.source_kind == MemorySourceKind::Cli && m.category == MemoryCategory::Convention;
     glob::validate_scope_glob(&m.scope_glob, allow_wildcard_all)?;
-    let trimmed = m.content.trim();
-    if trimmed.is_empty() || m.content.len() > MAX_CONTENT_BYTES {
-        return Err(format!(
-            "content must be 1..={MAX_CONTENT_BYTES} UTF-8 bytes"
-        ));
-    }
-    if m.content.bytes().any(|b| b == 0) {
-        return Err("content must not contain NUL bytes".to_string());
-    }
-    if m.confidence > 100 {
-        return Err("confidence must be in 0..=100".to_string());
-    }
+    validate_memory_content_and_confidence(&m.content, m.confidence, 0)?;
     match m.source_kind {
         MemorySourceKind::Cli if m.source_task_id.is_some() => {
             return Err("cli memory must not carry source_task_id".to_string());
@@ -198,11 +210,54 @@ pub fn effective_confidence(confidence: u8, updated_at: i64, now: i64) -> u8 {
     confidence.saturating_sub(steps.saturating_mul(MEMORY_DECAY_STEP_POINTS))
 }
 
+/// Result of upserting a repository memory, including any row IDs evicted to
+/// stay within `MAX_MEMORIES_PER_REPO`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertMemoryOutcome {
+    pub memory: RepoMemory,
+    #[serde(default)]
+    pub evicted_ids: Vec<i64>,
+}
+
 /// Port trait for structured repository memory persistence.
 pub trait MemoryStore: Send + Sync {
     fn upsert_memory(&self, mem: &NewRepoMemory) -> PortResult<RepoMemory>;
+    /// Upserts `mem` and reports any evicted row IDs when enforcing the 200-row cap.
+    fn upsert_memory_with_evictions(&self, mem: &NewRepoMemory) -> PortResult<UpsertMemoryOutcome> {
+        Ok(UpsertMemoryOutcome {
+            memory: self.upsert_memory(mem)?,
+            evicted_ids: Vec::new(),
+        })
+    }
     fn get_memory(&self, id: i64) -> PortResult<RepoMemory>;
     fn list_memories(&self, repo_root: &str) -> PortResult<Vec<RepoMemory>>;
+    /// Distinct `repo_root` values currently storing memories (empty on schema `< 8`).
+    fn list_memory_repos(&self) -> PortResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+    /// Updates an existing memory row ONLY when it belongs to `repo_root`, forcing
+    /// operator provenance (`source_kind = cli`, `source_task_id = None`).
+    /// Returns `Ok(None)` when `id` does not exist or belongs to another repository.
+    fn update_memory_by_id(
+        &self,
+        _repo_root: &str,
+        _id: i64,
+        _content: &str,
+        _confidence: u8,
+        _expires_at: Option<i64>,
+        _now: i64,
+    ) -> PortResult<Option<RepoMemory>> {
+        Err(crate::ports::PortError::Invalid(
+            "update_memory_by_id is not supported by this store".into(),
+        ))
+    }
+    /// Deletes a single memory row ONLY when it belongs to `repo_root`.
+    /// Returns `Ok(false)` when `id` does not exist or belongs to another repository.
+    fn delete_memory(&self, _repo_root: &str, _id: i64) -> PortResult<bool> {
+        Err(crate::ports::PortError::Invalid(
+            "delete_memory is not supported by this store".into(),
+        ))
+    }
     /// Records that `run_id` for `task_id` injected `memory_ids` (updates `last_used_at`
     /// only; never modifies `confidence`, `hits`, or `updated_at`).
     fn record_memory_injections(

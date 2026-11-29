@@ -16,6 +16,9 @@ pub const PIPELINE_UI_JS: &str = include_str!("pipeline_ui.js");
 /// Embedded zero-CDN bilingual EN / VI i18n JS module.
 pub const I18N_UI_JS: &str = include_str!("i18n_ui.js");
 
+/// Embedded zero-CDN Knowledge (Memory & Skills) JS module (`textContent` only).
+pub const KNOWLEDGE_UI_JS: &str = include_str!("knowledge_ui.js");
+
 /// Tactile 3D ceramic Agent Bot Pod icon (white chassis + glossy black visor + cyan pill eyes) legible down to 16px.
 pub const ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180">
   <defs>
@@ -109,6 +112,7 @@ pub(super) enum StaticAsset {
     DiffJs,
     PipelineJs,
     I18nJs,
+    KnowledgeJs,
 }
 
 /// Dispatches static PWA & UI asset routes.
@@ -137,6 +141,11 @@ pub(super) fn serve_static(stream: &mut TcpStream, asset: StaticAsset) {
             stream,
             "application/javascript; charset=utf-8",
             I18N_UI_JS.as_bytes(),
+        ),
+        StaticAsset::KnowledgeJs => write_pwa_asset(
+            stream,
+            "application/javascript; charset=utf-8",
+            KNOWLEDGE_UI_JS.as_bytes(),
         ),
     };
 }

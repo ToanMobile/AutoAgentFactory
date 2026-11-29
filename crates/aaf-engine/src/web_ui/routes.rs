@@ -27,6 +27,15 @@ pub(super) enum Route {
     CreateTask,
     ApproveCommit,
     Action,
+    MemoriesList,
+    MemoriesCreate,
+    MemoriesPrunePreview,
+    MemoriesPruneApply,
+    MemoryUpdate(i64),
+    MemoryDelete(i64),
+    SkillsList,
+    SkillsMatch,
+    KnowledgeSummary,
     MethodNotAllowed,
     BadRequest(&'static str),
     NotFound,
@@ -50,6 +59,7 @@ pub(super) fn match_route(method: &str, path: &str) -> Route {
         "/assets/diff.js" => return exact("GET", Route::Static(StaticAsset::DiffJs)),
         "/assets/pipeline.js" => return exact("GET", Route::Static(StaticAsset::PipelineJs)),
         "/assets/i18n.js" => return exact("GET", Route::Static(StaticAsset::I18nJs)),
+        "/assets/knowledge.js" => return exact("GET", Route::Static(StaticAsset::KnowledgeJs)),
         "/api/report" => return exact("GET", Route::Report),
         "/api/doctor" => return exact("GET", Route::Doctor),
         "/api/health" => return exact("GET", Route::Health),
@@ -62,7 +72,37 @@ pub(super) fn match_route(method: &str, path: &str) -> Route {
         "/api/tasks" => return exact("POST", Route::CreateTask),
         "/api/approve" => return exact("POST", Route::ApproveCommit),
         "/api/action" => return exact("POST", Route::Action),
+        "/api/memories" => {
+            return match method {
+                "GET" => Route::MemoriesList,
+                "POST" => Route::MemoriesCreate,
+                _ => Route::MethodNotAllowed,
+            };
+        }
+        "/api/memories/prune" => {
+            return match method {
+                "GET" => Route::MemoriesPrunePreview,
+                "POST" => Route::MemoriesPruneApply,
+                _ => Route::MethodNotAllowed,
+            };
+        }
+        "/api/skills" => return exact("GET", Route::SkillsList),
+        "/api/skills/match" => return exact("POST", Route::SkillsMatch),
+        "/api/knowledge/summary" => return exact("GET", Route::KnowledgeSummary),
         _ => {}
+    }
+    if let Some(raw_id) = path.strip_prefix("/api/memories/")
+        && !raw_id.is_empty()
+        && !raw_id.contains('/')
+    {
+        let Some(id) = raw_id.parse::<i64>().ok().filter(|&n| n > 0) else {
+            return Route::BadRequest("invalid memory id");
+        };
+        return match method {
+            "POST" => Route::MemoryUpdate(id),
+            "DELETE" => Route::MemoryDelete(id),
+            _ => Route::MethodNotAllowed,
+        };
     }
     if let Some(rest) = path.strip_prefix("/api/proof-image/")
         && let Some((raw_id, raw_idx)) = rest.split_once('/')

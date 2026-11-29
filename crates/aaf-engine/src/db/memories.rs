@@ -3,7 +3,8 @@
 use aaf_domain::memory::rank::select_prune_candidates;
 use aaf_domain::memory::{
     MAX_MEMORIES_PER_REPO, MEMORY_REINFORCE_DELTA, MemoryCategory, MemoryPruneSummary,
-    MemorySourceKind, MemoryStore, NewRepoMemory, RepoMemory, validate_new_memory,
+    MemorySourceKind, MemoryStore, NewRepoMemory, RepoMemory, UpsertMemoryOutcome,
+    validate_memory_content_and_confidence, validate_new_memory,
 };
 use aaf_domain::ports::{PortError, PortResult};
 use rusqlite::{OptionalExtension, Row, params};
@@ -11,6 +12,81 @@ use rusqlite::{OptionalExtension, Row, params};
 use super::Db;
 
 const MEMORY_SCHEMA_VERSION: i64 = 8;
+
+impl Db {
+    /// Returns `(run_id, task_id, created_at)` injection rows joined to
+    /// `repo_memories.repo_root` for deduplicated observational telemetry.
+    pub fn memory_injection_pairs_for_repo(
+        &self,
+        repo_root: &str,
+    ) -> PortResult<Vec<(String, String, i64)>> {
+        if self.schema_version() < MEMORY_SCHEMA_VERSION {
+            return Ok(Vec::new());
+        }
+        let repo = repo_root.to_string();
+        self.call(move |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT i.run_id, i.task_id, i.created_at \
+                     FROM repo_memory_injections i \
+                     JOIN repo_memories m ON m.id = i.memory_id \
+                     WHERE m.repo_root = ?1",
+                )
+                .map_err(|e| PortError::Io(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![repo], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(|e| PortError::Io(e.to_string()))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r.map_err(|e| PortError::Io(e.to_string()))?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Counts reinforcement rows for `repo_root` (optionally since `since_ts`).
+    pub fn memory_reinforcement_count_for_repo(
+        &self,
+        repo_root: &str,
+        since_ts: Option<i64>,
+    ) -> PortResult<u64> {
+        if self.schema_version() < MEMORY_SCHEMA_VERSION {
+            return Ok(0);
+        }
+        let repo = repo_root.to_string();
+        self.call(move |conn| {
+            let count: i64 = match since_ts {
+                Some(since) => conn
+                    .query_row(
+                        "SELECT COUNT(*) \
+                         FROM repo_memory_reinforcements r \
+                         JOIN repo_memories m ON m.id = r.memory_id \
+                         WHERE m.repo_root = ?1 AND r.reinforced_at >= ?2",
+                        params![repo, since],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| PortError::Io(e.to_string()))?,
+                None => conn
+                    .query_row(
+                        "SELECT COUNT(*) \
+                         FROM repo_memory_reinforcements r \
+                         JOIN repo_memories m ON m.id = r.memory_id \
+                         WHERE m.repo_root = ?1",
+                        params![repo],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| PortError::Io(e.to_string()))?,
+            };
+            Ok(u64::try_from(count.max(0)).unwrap_or(0))
+        })
+    }
+}
 
 fn row_to_memory(row: &Row<'_>) -> rusqlite::Result<RepoMemory> {
     let cat_str: String = row.get(2)?;
@@ -62,9 +138,14 @@ fn select_all_for_repo(
 
 impl MemoryStore for Db {
     fn upsert_memory(&self, mem: &NewRepoMemory) -> PortResult<RepoMemory> {
+        Ok(self.upsert_memory_with_evictions(mem)?.memory)
+    }
+
+    fn upsert_memory_with_evictions(&self, mem: &NewRepoMemory) -> PortResult<UpsertMemoryOutcome> {
         validate_new_memory(mem).map_err(PortError::Invalid)?;
         let m = mem.clone();
         self.write(move |tx| {
+            let mut evicted_ids = Vec::new();
             let existing_id: Option<i64> = tx
                 .query_row(
                     "SELECT id FROM repo_memories WHERE repo_root = ?1 AND category = ?2 AND key = ?3",
@@ -82,6 +163,7 @@ impl MemoryStore for Db {
                     tx.execute(
                         "UPDATE repo_memories \
                          SET scope_glob = ?1, content = ?2, confidence = ?3, \
+                             source_kind = 'cli', source_task_id = NULL, \
                              updated_at = ?4, expires_at = ?5 \
                          WHERE id = ?6",
                         params![
@@ -137,9 +219,10 @@ impl MemoryStore for Db {
                             to_delete.push(victim.id);
                         }
                     }
-                    for del_id in to_delete {
-                        delete_memory_cascade(tx, del_id)?;
+                    for del_id in &to_delete {
+                        delete_memory_cascade(tx, *del_id)?;
                     }
+                    evicted_ids = to_delete;
                 }
                 tx.execute(
                     "INSERT INTO repo_memories ( \
@@ -162,14 +245,103 @@ impl MemoryStore for Db {
                 .map_err(|e| PortError::Io(e.to_string()))?;
             }
 
-            tx.query_row(
-                "SELECT id, repo_root, category, scope_glob, key, content, confidence, hits, \
-                        source_kind, source_task_id, created_at, updated_at, last_used_at, expires_at \
-                 FROM repo_memories WHERE repo_root = ?1 AND category = ?2 AND key = ?3",
-                params![m.repo_root, m.category.as_str(), m.key],
-                row_to_memory,
-            )
-            .map_err(|e| PortError::Io(e.to_string()))
+            let memory = tx
+                .query_row(
+                    "SELECT id, repo_root, category, scope_glob, key, content, confidence, hits, \
+                            source_kind, source_task_id, created_at, updated_at, last_used_at, expires_at \
+                     FROM repo_memories WHERE repo_root = ?1 AND category = ?2 AND key = ?3",
+                    params![m.repo_root, m.category.as_str(), m.key],
+                    row_to_memory,
+                )
+                .map_err(|e| PortError::Io(e.to_string()))?;
+            Ok(UpsertMemoryOutcome {
+                memory,
+                evicted_ids,
+            })
+        })
+    }
+
+    fn list_memory_repos(&self) -> PortResult<Vec<String>> {
+        if self.schema_version() < MEMORY_SCHEMA_VERSION {
+            return Ok(Vec::new());
+        }
+        self.call(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT repo_root FROM repo_memories ORDER BY repo_root ASC")
+                .map_err(|e| PortError::Io(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| PortError::Io(e.to_string()))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r.map_err(|e| PortError::Io(e.to_string()))?);
+            }
+            Ok(out)
+        })
+    }
+
+    fn update_memory_by_id(
+        &self,
+        repo_root: &str,
+        id: i64,
+        content: &str,
+        confidence: u8,
+        expires_at: Option<i64>,
+        now: i64,
+    ) -> PortResult<Option<RepoMemory>> {
+        if self.schema_version() < MEMORY_SCHEMA_VERSION {
+            return Ok(None);
+        }
+        validate_memory_content_and_confidence(content, confidence, 1)
+            .map_err(PortError::Invalid)?;
+        let repo = repo_root.to_string();
+        let body = content.trim().to_string();
+        self.write(move |tx| {
+            let changed = tx
+                .execute(
+                    "UPDATE repo_memories \
+                     SET content = ?1, confidence = ?2, expires_at = ?3, \
+                         source_kind = 'cli', source_task_id = NULL, updated_at = ?4 \
+                     WHERE id = ?5 AND repo_root = ?6",
+                    params![body, i64::from(confidence), expires_at, now, id, repo],
+                )
+                .map_err(|e| PortError::Io(e.to_string()))?;
+            if changed == 0 {
+                return Ok(None);
+            }
+            let updated = tx
+                .query_row(
+                    "SELECT id, repo_root, category, scope_glob, key, content, confidence, hits, \
+                            source_kind, source_task_id, created_at, updated_at, last_used_at, expires_at \
+                     FROM repo_memories WHERE id = ?1",
+                    params![id],
+                    row_to_memory,
+                )
+                .optional()
+                .map_err(|e| PortError::Io(e.to_string()))?;
+            Ok(updated)
+        })
+    }
+
+    fn delete_memory(&self, repo_root: &str, id: i64) -> PortResult<bool> {
+        if self.schema_version() < MEMORY_SCHEMA_VERSION {
+            return Ok(false);
+        }
+        let repo = repo_root.to_string();
+        self.write(move |tx| {
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM repo_memories WHERE id = ?1 AND repo_root = ?2",
+                    params![id, repo],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| PortError::Io(e.to_string()))?;
+            if exists.is_none() {
+                return Ok(false);
+            }
+            delete_memory_cascade(tx, id)?;
+            Ok(true)
         })
     }
 

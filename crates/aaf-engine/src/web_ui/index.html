@@ -331,6 +331,7 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
     <button class="tab" role="tab" aria-selected="false" data-tab="review"><span data-i18n="tab.review">Needs Review</span> <span id="cntReview" class="count">0</span></button>
     <button class="tab" role="tab" aria-selected="false" data-tab="stream"><span data-i18n="tab.stream">Live Stream</span></button>
     <button class="tab" role="tab" aria-selected="false" data-tab="accounts"><span data-i18n="tab.accounts">Accounts</span> <span id="cntAccounts" class="count">0</span></button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="knowledge"><span data-i18n="tab.knowledge">Knowledge</span> <span id="cntKnowledge" class="count">0</span></button>
     <button class="tab" role="tab" aria-selected="false" data-tab="machine"><span data-i18n="tab.machine">Machine</span></button>
   </nav>
 
@@ -405,6 +406,10 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
       </div>
       <div id="repoAssignBox" class="table-wrap"><div class="muted" data-i18n="acc.loadingRepos">Loading repository list…</div></div>
     </div>
+  </section>
+
+  <section id="view-knowledge" class="hidden">
+    <div id="knowledgeMount"></div>
   </section>
 
   <section id="view-machine" class="hidden">
@@ -495,6 +500,7 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
 <script src="/assets/diff.js"></script>
 <script src="/assets/pipeline.js"></script>
 <script src="/assets/i18n.js"></script>
+<script src="/assets/knowledge.js"></script>
 <script>
 (() => {
   const TOKEN_KEY = "aaf_ui_token";
@@ -4064,14 +4070,30 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
     history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + location.hash);
   }
 
+  let knowledgeCtrl = null;
+  function ensureKnowledgeCtrl() {
+    if (!knowledgeCtrl && window.AafKnowledge) {
+      knowledgeCtrl = window.AafKnowledge.createController({
+        mountEl: () => $("knowledgeMount"),
+        api,
+        isReadOnly: () => Boolean(meta && meta.read_only),
+        getRepos: () => (meta && Array.isArray(meta.repos) ? meta.repos : []),
+        updateBadge: (n) => { if ($("cntKnowledge")) $("cntKnowledge").textContent = String(n); },
+        toast: (m) => toast(m),
+      });
+    }
+    return knowledgeCtrl;
+  }
+
   function switchTab(tab) {
     activeTab = tab;
     if (tab === "board" && stateFilter === "all") clearViewParamFromUrl();
     syncBoardTabHighlight();
-    ["board","review","stream","accounts","machine"].forEach((t) => $("view-" + t).classList.toggle("hidden", t !== tab));
+    ["board","review","stream","accounts","knowledge","machine"].forEach((t) => $("view-" + t).classList.toggle("hidden", t !== tab));
     syncRepoFilterOptions();
     if (tab === "review") renderReviewQueue();
     if (tab === "accounts") { renderAccountsPanel(); loadAccountsPanel(false); }
+    if (tab === "knowledge" && token) { const k = ensureKnowledgeCtrl(); if (k) k.load(); }
     if (tab === "machine") { renderMachine(); loadSopRuns(); }
   }
 
@@ -4094,6 +4116,7 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
     if (activeTab === "machine" || activeTab === "accounts") renderMachine();
     if (activeTab === "machine") loadSopRuns();
     if (activeTab === "accounts" && !opts.skipAccounts) loadAccountsPanel(false);
+    if (activeTab === "knowledge") { const k = ensureKnowledgeCtrl(); if (k) k.load(); }
   }
 
   async function boot() {
@@ -4127,6 +4150,7 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
     else if (viewParam === "blocked") { stateFilter = "blocked"; switchTab("board"); renderChips(); clearViewParamFromUrl(); }
     else if (viewParam === "review") { switchTab("review"); clearViewParamFromUrl(); }
     else if (viewParam === "accounts") { switchTab("accounts"); clearViewParamFromUrl(); }
+    else if (viewParam === "knowledge" || location.hash === "#knowledge") { switchTab("knowledge"); clearViewParamFromUrl(); }
     else { switchTab("board"); }
     $("topAccPill").onclick = () => switchTab("accounts");
     $("accRefreshBtn").onclick = () => loadAccountsPanel(true);

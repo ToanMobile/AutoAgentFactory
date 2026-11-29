@@ -467,3 +467,50 @@ fn trusted_origin_host_rejects_http_origin_fallback_and_hardens_csp() {
 
     handle.join();
 }
+
+#[test]
+fn knowledge_js_asset_is_served_and_forbids_unsafe_html_sinks() {
+    // Hard XSS invariant: `knowledge_ui.js` MUST NEVER use HTML injection sinks.
+    let js = super::pwa::KNOWLEDGE_UI_JS;
+    for forbidden in [
+        "innerHTML",
+        "insertAdjacentHTML",
+        "outerHTML",
+        "document.write",
+    ] {
+        assert!(
+            !js.contains(forbidden),
+            "knowledge_ui.js must not contain unsafe DOM sink {forbidden:?}"
+        );
+    }
+    let cfg = UiConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        token: TEST_TOKEN.to_string(),
+        allow_mutating: false,
+        allow_approve: false,
+        lan_mode: false,
+        trusted_origin: None,
+    };
+    let handle = start_server(cfg, Arc::new(DummyBackend)).unwrap();
+    let addr = handle.addr();
+    let (status, headers, body) = send_raw_bytes(
+        addr,
+        &format!(
+            "GET /assets/knowledge.js HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+            addr.port()
+        ),
+    );
+    assert_eq!(status, 200);
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("application/javascript")
+    );
+    assert!(
+        std::str::from_utf8(&body)
+            .unwrap()
+            .contains("window.AafKnowledge")
+    );
+    handle.join();
+}

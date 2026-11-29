@@ -42,10 +42,12 @@ pub enum EventKind {
     RunGuardBlocked,
     /// Verified post-CLEAR distillation wrote or reinforced a repo memory row.
     MemoryDistilled,
+    /// Structured repo memories were injected into a persisted implementer run.
+    MemoryInjected,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 31] = [
+    pub const ALL: [EventKind; 32] = [
         EventKind::TaskCreated,
         EventKind::TaskStateChanged,
         EventKind::RunStarted,
@@ -77,6 +79,7 @@ impl EventKind {
         EventKind::AdoptAborted,
         EventKind::RunGuardBlocked,
         EventKind::MemoryDistilled,
+        EventKind::MemoryInjected,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -112,6 +115,7 @@ impl EventKind {
             EventKind::AdoptAborted => "adopt_aborted",
             EventKind::RunGuardBlocked => "run_guard_blocked",
             EventKind::MemoryDistilled => "memory_distilled",
+            EventKind::MemoryInjected => "memory_injected",
         }
     }
 
