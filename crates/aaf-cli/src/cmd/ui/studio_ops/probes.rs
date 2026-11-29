@@ -20,9 +20,8 @@ pub(super) const STALL_WARN_SECS: u64 = 300;
 pub(super) const STALL_HIGH_SECS: u64 = 600;
 pub(super) const STALL_NON_STREAM_WARN_SECS: u64 = 900;
 pub(super) const STALL_NON_STREAM_HIGH_SECS: u64 = 1500;
-pub(super) const STALL_NO_STREAM_SECS: u64 = 300;
-pub(super) const LONG_RUN_WARN_SECS: u64 = 1500;
-pub(super) const LONG_RUN_HIGH_SECS: u64 = 2400;
+pub(super) const LONG_RUN_WARN_SECS: u64 = 2400;
+pub(super) const LONG_RUN_HIGH_SECS: u64 = 3600;
 const STREAM_TAIL_BYTES: u64 = 16_384;
 const STREAM_TAIL_LINES: usize = 20;
 const LOOP_REPEAT_THRESHOLD: usize = 5;
@@ -41,6 +40,9 @@ pub(super) struct WorkerProbe {
     pub stalled_workers: Vec<Value>,
     pub long_running_workers: Vec<Value>,
     pub looping_workers: Vec<Value>,
+    /// Tasks with a running run whose stream file exists and is actively
+    /// within its stall threshold (`idle < warn_s`).
+    pub live_streaming_tasks: std::collections::BTreeSet<String>,
 }
 
 pub(super) struct AccountPoolSummary {
@@ -138,13 +140,17 @@ pub(super) fn inspect_slots_and_orphans(data_dir: Option<&Path>) -> SlotProbe {
     }
 }
 
-struct StreamTailInfo {
-    last_type: Option<String>,
-    last_tool: Option<String>,
-    last_target: Option<String>,
-    waiting_on_slot: bool,
-    repeat_count: usize,
-    repeated_sig: Option<String>,
+pub(super) struct StreamTailInfo {
+    pub(super) last_type: Option<String>,
+    pub(super) last_tool: Option<String>,
+    pub(super) last_target: Option<String>,
+    /// Active open `tool_use` name/target after skipping trailing `usage` and
+    /// same-turn `assistant` lines emitted by Claude stream-json.
+    pub(super) open_tool_name: Option<String>,
+    pub(super) open_tool_target: Option<String>,
+    pub(super) waiting_on_slot: bool,
+    pub(super) repeat_count: usize,
+    pub(super) repeated_sig: Option<String>,
 }
 
 fn truncate_str(s: &str, max_chars: usize) -> String {
@@ -183,6 +189,8 @@ fn inspect_stream_tail(path: &Path) -> StreamTailInfo {
             last_type: None,
             last_tool: None,
             last_target: None,
+            open_tool_name: None,
+            open_tool_target: None,
             waiting_on_slot: false,
             repeat_count: 0,
             repeated_sig: None,
@@ -197,7 +205,11 @@ fn inspect_stream_tail(path: &Path) -> StreamTailInfo {
     let mut last_type = None;
     let mut last_tool = None;
     let mut last_target = None;
+    let mut open_tool_name = None;
+    let mut open_tool_target = None;
     let mut waiting_on_slot = false;
+    let mut pending_assistant_ts: Option<Option<i64>> = None;
+    let mut open_resolved = false;
     let mut sig_counts: HashMap<String, usize> = HashMap::new();
 
     for (idx, ln) in lines.iter().enumerate() {
@@ -205,6 +217,7 @@ fn inspect_stream_tail(path: &Path) -> StreamTailInfo {
             continue;
         };
         let ev_type = v.get("type").and_then(Value::as_str);
+        let ev_ts = v.get("ts").and_then(Value::as_i64);
         let tool = v.get("tool").and_then(Value::as_str);
         let target = v.get("target").and_then(Value::as_str);
         if idx == 0 {
@@ -212,15 +225,36 @@ fn inspect_stream_tail(path: &Path) -> StreamTailInfo {
             last_tool = tool.map(str::to_string);
             last_target = target.map(|t| truncate_str(t, 120));
         }
-        if idx < 4
-            && let Some(t) = target
-        {
-            let lower = t.to_ascii_lowercase();
-            if lower.contains("aaf slot")
-                || lower.contains("slot nặng")
-                || lower.contains("heavy slot")
-            {
-                waiting_on_slot = true;
+        // Resolve the active open `tool_use` by walking newest-first, skipping
+        // trailing `usage` checkpoints and at most one same-turn `assistant`
+        // text line written right alongside the tool_use block.
+        if !open_resolved {
+            match ev_type {
+                Some("usage") => {}
+                Some("assistant") if pending_assistant_ts.is_none() => {
+                    pending_assistant_ts = Some(ev_ts);
+                }
+                Some("tool_use") => {
+                    let same_turn = match (pending_assistant_ts, ev_ts) {
+                        (None, _) => true,
+                        (Some(Some(a_ts)), Some(t_ts)) => a_ts.saturating_sub(t_ts) <= 2,
+                        (Some(_), _) => true,
+                    };
+                    if same_turn {
+                        open_tool_name = tool.map(str::to_string);
+                        open_tool_target = target.map(|t| truncate_str(t, 512));
+                        if let Some(t) = target {
+                            let lower = t.to_ascii_lowercase();
+                            waiting_on_slot = lower.contains("aaf slot")
+                                || lower.contains("slot nặng")
+                                || lower.contains("heavy slot");
+                        }
+                    }
+                    open_resolved = true;
+                }
+                _ => {
+                    open_resolved = true;
+                }
             }
         }
         if matches!(ev_type, Some("tool_use" | "error" | "rate_limit"))
@@ -246,6 +280,8 @@ fn inspect_stream_tail(path: &Path) -> StreamTailInfo {
         last_type,
         last_tool,
         last_target,
+        open_tool_name,
+        open_tool_target,
         waiting_on_slot,
         repeat_count,
         repeated_sig,
@@ -262,6 +298,7 @@ pub(super) fn detect_worker_issues(
     let mut stalled = Vec::new();
     let mut long_running = Vec::new();
     let mut looping = Vec::new();
+    let mut live_streaming_tasks = std::collections::BTreeSet::new();
 
     for runs in runs_by_task.values() {
         for r in runs.iter().filter(|r| r.status == RunStatus::Running) {
@@ -276,7 +313,17 @@ pub(super) fn detect_worker_issues(
                 .filter(|_| meta.is_some())
                 .map(|p| inspect_stream_tail(p));
 
-            if run_age >= LONG_RUN_WARN_SECS {
+            let (warn_s, high_s) = super::stall::stall_thresholds(&r.executor, tail.as_ref());
+            let stream_idle = meta.as_ref().and_then(|m| m.modified().ok()).map(|mtime| {
+                now_time
+                    .duration_since(mtime)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0)
+            });
+            let healthy_slot_run = tail.as_ref().is_some_and(|t| t.waiting_on_slot)
+                && stream_idle.is_some_and(|idle| idle < warn_s);
+
+            if run_age >= LONG_RUN_WARN_SECS && !healthy_slot_run {
                 let sev = if run_age >= LONG_RUN_HIGH_SECS {
                     "high"
                 } else {
@@ -306,27 +353,10 @@ pub(super) fn detect_worker_issues(
             if streams_dir.is_none() || validate_run_id(&r.id).is_err() {
                 continue;
             }
-            let is_non_stream = |s: &str| {
-                matches!(
-                    aaf_domain::pipeline::normalize_executor_id(s).as_str(),
-                    "antigravity" | "grok"
-                )
-            };
-            let non_streaming = is_non_stream(&r.executor)
-                || tail
-                    .as_ref()
-                    .and_then(|t| t.last_tool.as_deref())
-                    .is_some_and(is_non_stream);
-            let (warn_s, high_s) = if non_streaming {
-                (STALL_NON_STREAM_WARN_SECS, STALL_NON_STREAM_HIGH_SECS)
-            } else {
-                (STALL_WARN_SECS, STALL_HIGH_SECS)
-            };
-            if let Some(mtime) = meta.and_then(|m| m.modified().ok()) {
-                let idle = now_time
-                    .duration_since(mtime)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
+            if let Some(idle) = stream_idle {
+                if idle < warn_s {
+                    live_streaming_tasks.insert(r.task_id.clone());
+                }
                 if idle >= warn_s {
                     let sev = if idle >= high_s { "high" } else { "medium" };
                     stalled.push(json!({
@@ -340,7 +370,7 @@ pub(super) fn detect_worker_issues(
                         "waiting_on_slot": tail.as_ref().is_some_and(|t| t.waiting_on_slot),
                     }));
                 }
-            } else if run_age >= STALL_NO_STREAM_SECS {
+            } else if run_age >= warn_s {
                 let sev = if run_age >= high_s { "high" } else { "medium" };
                 stalled.push(json!({
                     "task_id": r.task_id,
@@ -377,6 +407,7 @@ pub(super) fn detect_worker_issues(
         stalled_workers: stalled,
         long_running_workers: long_running,
         looping_workers: looping,
+        live_streaming_tasks,
     }
 }
 

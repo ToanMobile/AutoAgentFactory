@@ -150,6 +150,7 @@ fn apply_plan_approval(db: &Db, task: &Task, plan: &LatestPlan, now: i64) -> Res
         "why": "plan_approved",
         "by": "human",
         "budget_reset": budget_reset,
+        "unblock_cycles": task.unblock_cycles,
     });
     let event = FactoryEvent::new(EventKind::TaskStateChanged, payload.to_string(), now);
     db.emit(&event.for_task(&task.id)).map_err(port)?;

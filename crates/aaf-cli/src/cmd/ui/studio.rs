@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use aaf_domain::ports::{AccountStore, Clock, RunStore, TaskStore};
+use aaf_domain::event::EventKind;
+use aaf_domain::ports::{AccountStore, Clock, EventSink, RunStore, TaskStore};
 use aaf_domain::run::{RunRecord, RunStatus};
 use aaf_domain::task::{Task, TaskState};
 use aaf_engine::db::Db;
@@ -328,11 +329,27 @@ pub(crate) fn report_json_with_diag(
                     .filter(|e| window.since.is_none_or(|c| e.created_at >= c))
                     .collect();
                 let lessons = compute_lessons(&tasks, &recent_evs);
+                let mut reset_evs = Vec::new();
+                for t in &tasks {
+                    if matches!(
+                        t.state,
+                        TaskState::Ready | TaskState::Running | TaskState::Gating
+                    ) && t.unblock_cycles >= 4
+                        && let Ok(evs) = db.events_for_task_by_kinds(
+                            &t.id,
+                            &[EventKind::TaskStateChanged, EventKind::ReworkRequested],
+                            40,
+                        )
+                    {
+                        reset_evs.extend(evs);
+                    }
+                }
                 let ops = collect_ops_diagnostics(&OpsInput {
                     data_dir: dctx.data_dir,
                     tasks: &tasks,
                     runs_by_task: &runs_by_task,
                     events: &recent_evs,
+                    reset_events: &reset_evs,
                     accounts: &accounts,
                     blocked_upstream: &blocked_pairs,
                     report: &report,

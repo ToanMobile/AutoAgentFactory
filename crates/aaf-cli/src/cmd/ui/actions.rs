@@ -431,6 +431,7 @@ pub(super) fn do_approve_plan(db: &Db, task_id: &str) -> Result<Value, String> {
     let payload = json!({
         "from": "blocked", "to": "ready", "why": "plan_approved",
         "by": "web-ui", "budget_reset": budget_reset,
+        "unblock_cycles": task.unblock_cycles,
     });
     let ev = FactoryEvent::new(EventKind::TaskStateChanged, payload.to_string(), now);
     db.emit(&ev.for_task(task_id)).map_err(s_err)?;

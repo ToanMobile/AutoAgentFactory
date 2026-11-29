@@ -9,10 +9,11 @@ const RECENT_WINDOW_SECS: i64 = 3600;
 const DRAIN_DEADLOCK_WAIT_SECS: u64 = 30;
 const QUEUE_WARN_SECS: u64 = 180;
 const QUEUE_HIGH_SECS: u64 = 300;
-const GATE_AVG_WARN_SECS: u64 = 180;
-const GATE_AVG_HIGH_SECS: u64 = 420;
-const TOKENS_PER_DONE_WARN: u64 = 450_000;
-const ZERO_DONE_BURN_WARN: u64 = 800_000;
+const GATE_AVG_WARN_SECS: u64 = 1200;
+const GATE_AVG_HIGH_SECS: u64 = 2100;
+const TOKENS_PER_DONE_WARN: u64 = 900_000;
+const ZERO_DONE_BURN_WARN: u64 = 2_000_000;
+const ZERO_DONE_HARD_BURN_WARN: u64 = 3_000_000;
 
 pub(super) struct AlertFacts<'a> {
     pub now: i64,
@@ -40,6 +41,7 @@ pub(super) struct AlertFacts<'a> {
     pub account_pool: &'a AccountPoolSummary,
     pub open_ready_or_gating: usize,
     pub open_gating_count: usize,
+    pub open_running_count: usize,
     pub gate_avg_secs: Option<u64>,
     pub done_window: u64,
     pub total_tokens: u64,
@@ -220,16 +222,11 @@ fn collect_quality_alerts(f: &AlertFacts<'_>, alerts: &mut Vec<Value>) {
 
 fn collect_speed_and_slot_alerts(f: &AlertFacts<'_>, alerts: &mut Vec<Value>) {
     let ap = f.account_pool;
-    let prov_exhausted = ap
-        .by_provider
-        .iter()
-        .any(|p| u64_of(p, "total") > 0 && u64_of(p, "available") == 0);
-    if (prov_exhausted && f.open_ready_or_gating > 0) || ap.waiting_for_account > 0 {
-        let sev = if f.open_gating_count > 0 || ap.waiting_for_account >= 3 {
-            "high"
-        } else {
-            "medium"
-        };
+    if let Some(sev) = super::gating::account_pool_exhaustion_severity(
+        ap,
+        f.open_ready_or_gating,
+        f.open_gating_count,
+    ) {
         let mut parts: Vec<String> = ap
             .by_provider
             .iter()
@@ -524,13 +521,13 @@ fn collect_speed_and_slot_alerts(f: &AlertFacts<'_>, alerts: &mut Vec<Value>) {
         let (sev, title, detail) = if avg_s > GATE_AVG_HIGH_SECS {
             (
                 "high",
-                format!("Thời gian Gate trung bình rất chậm: {avg_s}s (> 7p)"),
+                format!("Thời gian Gate trung bình rất chậm: {avg_s}s (> 35p)"),
                 "Tối ưu scripts/aaf_scoped_test.sh hoặc bật cache build.",
             )
         } else {
             (
                 "medium",
-                format!("Thời gian Gate trung bình chậm: {avg_s}s (> 3p)"),
+                format!("Thời gian Gate trung bình chậm: {avg_s}s (> 20p)"),
                 "Kiểm tra độ hẹp scoped test và tranh chấp heavy slot.",
             )
         };
@@ -558,11 +555,17 @@ pub(super) fn collect_ops_alerts(f: &AlertFacts<'_>) -> Vec<Value> {
             "medium",
             "efficiency",
             "high_tokens_per_done",
-            format!("Chi phí token/task done cao: {tpd} token/task (> 450k)"),
+            format!("Chi phí token/task done cao: {tpd} token/task (> 900k)"),
             "Kiểm tra các task rework nhiều vòng hoặc diff quá lớn cần tách nhỏ.".into(),
             Vec::new(),
         );
-    } else if f.done_window == 0 && f.total_tokens > ZERO_DONE_BURN_WARN {
+    } else if f.done_window == 0
+        && f.total_tokens > ZERO_DONE_BURN_WARN
+        && ((f.open_running_count + f.open_gating_count) == 0
+            || !f.stuck_gating_tasks.is_empty()
+            || !f.stalled_workers.is_empty()
+            || f.total_tokens > ZERO_DONE_HARD_BURN_WARN)
+    {
         push_live(
             &mut alerts,
             "medium",

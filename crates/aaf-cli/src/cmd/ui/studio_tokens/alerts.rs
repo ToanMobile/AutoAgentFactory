@@ -430,8 +430,11 @@ pub(super) fn build_alerts(i: AlertInputs<'_>) -> Vec<TokenAlert> {
         );
     }
 
-    if i.audit_tok >= 80_000 && (i.audit_pct >= 25.0 || i.avg_audit_tokens >= 40_000) {
-        let sev = if i.audit_pct >= 35.0 || i.avg_audit_tokens >= 50_000 {
+    let high_pct = i.audit_runs >= 6 && i.audit_tok >= 250_000 && i.audit_pct >= 55.0;
+    let high_avg_med = i.audit_runs >= 4 && i.avg_audit_tokens >= 140_000;
+    let high_avg_hi = i.audit_runs >= 3 && i.avg_audit_tokens >= 180_000;
+    if high_pct || high_avg_med || high_avg_hi {
+        let sev = if (i.audit_runs >= 6 && i.audit_pct >= 70.0) || high_avg_hi {
             "high"
         } else {
             "medium"
@@ -545,7 +548,7 @@ pub(super) fn build_alerts(i: AlertInputs<'_>) -> Vec<TokenAlert> {
     }
 
     if i.max_single_run >= SINGLE_RUN_SPIKE_THRESHOLD {
-        let sev = if i.max_single_run >= 150_000 {
+        let sev = if i.max_single_run >= 600_000 {
             "high"
         } else {
             "medium"

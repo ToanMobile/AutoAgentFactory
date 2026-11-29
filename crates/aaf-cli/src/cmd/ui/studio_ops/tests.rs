@@ -84,7 +84,7 @@ fn ops_diagnostics_flags_mech_zero_vacuous_churn_and_token_efficiency() {
             branch: "aaf/t-done".into(),
             status: RunStatus::Succeeded,
             exit_code: Some(0),
-            tokens_in: 500_000,
+            tokens_in: 900_000,
             tokens_out: 50_000,
             started_at: now - 400,
             ended_at: Some(now - 200),
@@ -147,11 +147,11 @@ fn ops_diagnostics_flags_mech_zero_vacuous_churn_and_token_efficiency() {
         now,
     });
     let tok_diag = json!({
-        "summary": { "total_tokens": 550_000, "tokens_in": 500_000, "tokens_out": 50_000 }
+        "summary": { "total_tokens": 950_000, "tokens_in": 900_000, "tokens_out": 50_000 }
     });
     let breakdown = vec![json!({
         "id": "t-done", "title": "Done", "state": "done",
-        "tokens_total": 550_000, "wasted_tokens": 0, "runs_total": 1
+        "tokens_total": 950_000, "wasted_tokens": 0, "runs_total": 1
     })];
 
     let out = collect_ops_diagnostics(&OpsInput {
@@ -159,6 +159,7 @@ fn ops_diagnostics_flags_mech_zero_vacuous_churn_and_token_efficiency() {
         tasks: &tasks,
         runs_by_task: &runs_by_task,
         events: &events,
+        reset_events: &[],
         accounts: &[],
         blocked_upstream: &[],
         report: &report,
@@ -174,8 +175,8 @@ fn ops_diagnostics_flags_mech_zero_vacuous_churn_and_token_efficiency() {
     assert_eq!(out["quality"]["audit_samples"], 1);
     assert_eq!(out["speed"]["done_1h"], 1);
     assert_eq!(out["speed"]["coding_dur_p50_secs"], 200);
-    assert_eq!(out["efficiency"]["tokens_per_done"], 550_000);
-    assert_eq!(out["efficiency"]["in_out_ratio"], 10.0);
+    assert_eq!(out["efficiency"]["tokens_per_done"], 950_000);
+    assert_eq!(out["efficiency"]["in_out_ratio"], 18.0);
 
     let codes: Vec<&str> = out["alerts"]
         .as_array()
@@ -282,13 +283,14 @@ fn historical_events_stalled_workers_and_command_loops_are_detected_accurately()
         tasks: &[],
         runs_by_task: &runs_by_task,
         events: &events,
+        reset_events: &[],
         accounts: &[],
         blocked_upstream: &[],
         report: &report,
         token_diagnostics: &json!({ "summary": {} }),
         breakdown: &[],
         since: Some(now - 86_400),
-        now: now + 400,
+        now: now + 1700,
     });
 
     let stalled = out["speed"]["stalled_workers"].as_array().unwrap();
@@ -372,6 +374,7 @@ fn drain_lock_without_waiters_never_false_positives_and_guest_orphan_is_detected
         tasks: &[],
         runs_by_task: &empty_runs,
         events: &[],
+        reset_events: &[],
         accounts: &[],
         blocked_upstream: &[],
         report: &report,
@@ -425,26 +428,17 @@ fn detects_account_exhaustion_stuck_gating_cause_dag_bottleneck_and_stale_review
         ("t-r3".to_string(), "t-blocker".to_string()),
         ("t-r4".to_string(), "t-blocker".to_string()),
     ];
-    let events = vec![
-        FactoryEvent::new(
-            EventKind::GateResult,
-            json!({ "status": "CLEAR", "mechanical_score": 100 }).to_string(),
-            now - 600,
-        )
-        .for_task("t-stuck-gate"),
-        FactoryEvent::new(
-            EventKind::GateResult,
-            json!({ "status": "CLEAR", "mechanical_score": 100 }).to_string(),
-            now - 300,
-        )
-        .for_task("t-stuck-gate"),
-        FactoryEvent::new(
-            EventKind::GateResult,
-            json!({ "status": "CLEAR", "mechanical_score": 100 }).to_string(),
-            now - 60,
-        )
-        .for_task("t-stuck-gate"),
-    ];
+    let events: Vec<FactoryEvent> = [600, 300, 60]
+        .into_iter()
+        .map(|off| {
+            FactoryEvent::new(
+                EventKind::GateResult,
+                json!({ "status": "CLEAR", "mechanical_score": 100 }).to_string(),
+                now - off,
+            )
+            .for_task("t-stuck-gate")
+        })
+        .collect();
     let report = empty_report(ReportWindow {
         since: Some(now - 86_400),
         now,
@@ -454,6 +448,7 @@ fn detects_account_exhaustion_stuck_gating_cause_dag_bottleneck_and_stale_review
         tasks: &tasks,
         runs_by_task: &runs_by_task,
         events: &events,
+        reset_events: &[],
         accounts: &accounts,
         blocked_upstream: &blocked_upstream,
         report: &report,
@@ -527,6 +522,7 @@ fn non_streaming_antigravity_uses_higher_stall_threshold_and_needs_human_dag_is_
             tasks: &tasks,
             runs_by_task: &runs_by_task,
             events: &[],
+            reset_events: &[],
             accounts: &[],
             blocked_upstream: &blocked_upstream,
             report: &report,
@@ -580,6 +576,7 @@ fn non_streaming_antigravity_uses_higher_stall_threshold_and_needs_human_dag_is_
         tasks: &[loop_task],
         runs_by_task: &HashMap::new(),
         events: &fail_evs,
+        reset_events: &[],
         accounts: &[],
         blocked_upstream: &[],
         report: &report,

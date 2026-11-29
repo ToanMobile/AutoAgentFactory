@@ -4,7 +4,9 @@
 //! Zero `unsafe`, zero `tokio`, zero `unwrap`/`expect` in non-test code.
 
 mod alerts;
+mod gating;
 mod probes;
+mod stall;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -36,6 +38,7 @@ pub(super) struct OpsInput<'a> {
     pub tasks: &'a [Task],
     pub runs_by_task: &'a HashMap<String, Vec<RunRecord>>,
     pub events: &'a [FactoryEvent],
+    pub reset_events: &'a [FactoryEvent],
     pub accounts: &'a [AccountState],
     pub blocked_upstream: &'a [(String, String)],
     pub report: &'a FactoryReport,
@@ -169,13 +172,23 @@ pub(super) fn collect_ops_diagnostics(input: &OpsInput<'_>) -> Value {
     let factory_paused = cost_paused_active || frozen_idle;
     let mut task_meta: HashMap<&str, (TaskState, Option<&str>)> =
         HashMap::with_capacity(input.tasks.len());
-    let (mut done_1h, mut done_window, mut done_with_runs) = (0u64, 0u64, 0u64);
-    let (mut open_ready_or_gating, mut open_gating_count) = (0usize, 0usize);
+    let (mut done_1h, mut done_window, mut done_with_runs, mut done_task_tokens) =
+        (0u64, 0u64, 0u64, 0u64);
+    let (mut open_ready_or_gating, mut open_gating_count, mut open_running_count) =
+        (0usize, 0usize, 0usize);
     let (mut churn_labels, mut churn_ids) = (Vec::new(), Vec::new());
     let mut gating_ids: BTreeSet<String> = BTreeSet::new();
     let mut stuck_gating_tasks: Vec<Value> = Vec::new();
     let mut stale_review_tasks: Vec<Value> = Vec::new();
+    let stalled_task_ids: BTreeSet<&str> = worker_probe
+        .stalled_workers
+        .iter()
+        .filter_map(|w| w.get("task_id").and_then(Value::as_str))
+        .collect();
 
+    let progress_by_task = gating::build_task_progress_map(input.events, input.runs_by_task);
+    let recent_gates_by_id = gating::build_recent_clear_gate_counts(input.events, since_spin);
+    let rework_baselines = gating::build_rework_baselines(input.events, input.reset_events);
     let mut gate_active_cache: HashMap<String, Option<aaf_engine::throttle::GateActiveInfo>> =
         HashMap::new();
     for t in input.tasks {
@@ -194,14 +207,19 @@ pub(super) fn collect_ops_diagnostics(input: &OpsInput<'_>) -> Value {
             }
             if input.since.is_none_or(|c| t.updated_at >= c) {
                 done_window += 1;
-                if input
-                    .runs_by_task
-                    .get(&t.id)
-                    .is_some_and(|rs| !rs.is_empty())
+                if let Some(rs) = input.runs_by_task.get(&t.id)
+                    && !rs.is_empty()
                 {
                     done_with_runs += 1;
+                    for r in rs {
+                        done_task_tokens = done_task_tokens
+                            .saturating_add(r.tokens_in.saturating_add(r.tokens_out));
+                    }
                 }
             }
+        }
+        if t.state == TaskState::Running {
+            open_running_count += 1;
         }
         if matches!(t.state, TaskState::Ready | TaskState::Gating) {
             open_ready_or_gating += 1;
@@ -209,63 +227,31 @@ pub(super) fn collect_ops_diagnostics(input: &OpsInput<'_>) -> Value {
         if t.state == TaskState::Gating {
             open_gating_count += 1;
             gating_ids.insert(t.id.clone());
-            let age = u64::try_from(input.now.saturating_sub(t.updated_at).max(0)).unwrap_or(0);
-            if age >= STUCK_GATING_WARN_SECS {
-                let has_run = input.runs_by_task.get(&t.id).is_some_and(|rs| {
-                    rs.iter()
-                        .any(|r| r.status == aaf_domain::run::RunStatus::Running)
-                });
-                let gate_active = input.data_dir.and_then(|d| {
-                    gate_active_cache
-                        .entry(t.repo_root.clone())
-                        .or_insert_with(|| {
-                            aaf_engine::throttle::inspect_repo_gate_active(d, &t.repo_root)
-                        })
-                        .as_ref()
-                });
-                if let Some(info) = gate_active {
-                    if info.alive {
-                        // Healthy while actively gating or queued behind a sibling gate,
-                        // but still alert if stuck beyond 2 * STUCK_GATING_HIGH_SECS (1.5h).
-                        if age >= STUCK_GATING_HIGH_SECS.saturating_mul(2) {
-                            let cause = if info.contains_task(&t.id) {
-                                "gating_running"
-                            } else {
-                                "gating_queued_stale"
-                            };
-                            stuck_gating_tasks.push(json!({
-                                "task_id": t.id, "age_secs": age, "severity": "high", "cause": cause,
-                            }));
-                        }
-                    } else if has_run {
-                        stuck_gating_tasks.push(json!({
-                            "task_id": t.id,
-                            "age_secs": age,
-                            "severity": if age >= STUCK_GATING_HIGH_SECS { "high" } else { "medium" },
-                            "cause": "audit_or_worker_running",
-                        }));
-                    } else if !factory_paused {
-                        stuck_gating_tasks.push(json!({
-                            "task_id": t.id,
-                            "age_secs": age,
-                            "severity": "high",
-                            "cause": "orphaned_no_runner",
-                        }));
-                    }
-                } else if !factory_paused || has_run {
-                    let sev = if age >= STUCK_GATING_HIGH_SECS {
-                        "high"
-                    } else {
-                        "medium"
-                    };
-                    let cause = classify_gating_cause(&acct_pool, &slot_probe, has_run);
-                    stuck_gating_tasks.push(json!({
-                        "task_id": t.id,
-                        "age_secs": age,
-                        "severity": sev,
-                        "cause": cause,
-                    }));
-                }
+            let has_run = gating::has_live_run(input.runs_by_task, &t.id);
+            let has_live_stream = worker_probe.live_streaming_tasks.contains(&t.id);
+            let has_stalled_run = stalled_task_ids.contains(t.id.as_str());
+            let gate_active = input.data_dir.and_then(|d| {
+                gate_active_cache
+                    .entry(t.repo_root.clone())
+                    .or_insert_with(|| {
+                        aaf_engine::throttle::inspect_repo_gate_active(d, &t.repo_root)
+                    })
+                    .as_ref()
+            });
+            if let Some(row) = gating::eval_stuck_gating(
+                t,
+                input.now,
+                has_run,
+                has_live_stream,
+                has_stalled_run,
+                factory_paused,
+                gate_active,
+                progress_by_task.get(&t.id).copied(),
+                recent_gates_by_id.get(&t.id).copied().unwrap_or(0),
+                &acct_pool,
+                &slot_probe,
+            ) {
+                stuck_gating_tasks.push(row);
             }
         }
         if t.state == TaskState::Review {
@@ -278,24 +264,6 @@ pub(super) fn collect_ops_diagnostics(input: &OpsInput<'_>) -> Value {
             }
         }
     }
-    let mut audit_fails_by_task: HashMap<String, u64> = HashMap::new();
-    for ev in input.events {
-        if ev.kind == EventKind::CrossAudit
-            && let Some(tid) = &ev.task_id
-            && let Ok(p) = serde_json::from_str::<Value>(&ev.payload_json)
-        {
-            let skip = p.get("short_circuited").and_then(Value::as_bool) == Some(true)
-                || p.get("retry").and_then(Value::as_bool) == Some(true)
-                || p.get("reused_from").is_some_and(|v| !v.is_null());
-            let failed = p.get("verdict").and_then(Value::as_str).is_some_and(|v| {
-                let l = v.to_ascii_lowercase();
-                l.starts_with("fail") || l.starts_with("inconclusive")
-            }) || p.get("dual_consensus").and_then(Value::as_bool) == Some(false);
-            if !skip && failed {
-                *audit_fails_by_task.entry(tid.clone()).or_insert(0) += 1;
-            }
-        }
-    }
     let mut churn_severe = false;
     for t in input.tasks {
         if !matches!(
@@ -304,16 +272,16 @@ pub(super) fn collect_ops_diagnostics(input: &OpsInput<'_>) -> Value {
         ) {
             continue;
         }
-        let runs_n = input.runs_by_task.get(&t.id).map_or(0, Vec::len) as u64;
-        let afails = audit_fails_by_task.get(&t.id).copied().unwrap_or(0);
-        if t.unblock_cycles >= REWORK_CHURN_MIN_CYCLES || afails >= 3 || runs_n >= 10 {
-            if afails >= 3 || runs_n >= 12 {
-                churn_severe = true;
-            }
-            churn_labels.push(format!(
-                "{} (cyc={}, runs={}, audit_fail={})",
-                t.id, t.unblock_cycles, runs_n, afails
-            ));
+        let runs = input
+            .runs_by_task
+            .get(&t.id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if let Some((label, severe)) =
+            gating::eval_rework_churn(t, runs, input.events, rework_baselines.get(&t.id).copied())
+        {
+            churn_severe |= severe;
+            churn_labels.push(label);
             churn_ids.push(t.id.clone());
         }
     }
@@ -383,7 +351,12 @@ pub(super) fn collect_ops_diagnostics(input: &OpsInput<'_>) -> Value {
         };
         match ev.kind {
             EventKind::GateResult => {
-                if ev.created_at >= since_spin
+                let is_clear = payload
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("clear"));
+                if is_clear
+                    && ev.created_at >= since_spin
                     && let Some(tid) = &ev.task_id
                     && gating_ids.contains(tid)
                 {
@@ -394,10 +367,6 @@ pub(super) fn collect_ops_diagnostics(input: &OpsInput<'_>) -> Value {
                 }
                 if let Some(score) = payload.get("mechanical_score").and_then(Value::as_u64) {
                     mech_scores.push(score);
-                    let is_clear = payload
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| s.eq_ignore_ascii_case("clear"));
                     if is_clear && score == 0 {
                         clear_zero_count += 1;
                         clear_zero_last_at = Some(
@@ -466,10 +435,10 @@ pub(super) fn collect_ops_diagnostics(input: &OpsInput<'_>) -> Value {
         .and_then(|s| s.get("tokens_out"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    // Use `done_with_runs` so archived historical done tasks with zero runs in the
-    // current window (e.g., after `/aaf-studio-reset`) never dilute tokens_per_done.
+    // Measure average token cost over the `done_with_runs` tasks themselves so
+    // parallel in-flight tasks never inflate tokens_per_done after a reset.
     let tokens_per_done =
-        (done_with_runs > 0 && total_tokens > 0).then(|| total_tokens / done_with_runs);
+        (done_with_runs > 0 && done_task_tokens > 0).then(|| done_task_tokens / done_with_runs);
     let in_out_ratio =
         (tokens_out > 0).then(|| ((tokens_in as f64 / tokens_out as f64) * 10.0).round() / 10.0);
 
@@ -537,6 +506,7 @@ pub(super) fn collect_ops_diagnostics(input: &OpsInput<'_>) -> Value {
         account_pool: &acct_pool,
         open_ready_or_gating,
         open_gating_count,
+        open_running_count,
         gate_avg_secs,
         done_window,
         total_tokens,

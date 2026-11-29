@@ -97,7 +97,7 @@ fn rejected_audit_is_not_wasted_and_window_and_alerts_are_accurate() {
             "t-1",
             "claude",
             RunStatus::TimedOut,
-            150_000,
+            350_000,
             10_000,
             now - 500,
         ),
@@ -106,7 +106,7 @@ fn rejected_audit_is_not_wasted_and_window_and_alerts_are_accurate() {
             "t-1",
             "cross-audit",
             RunStatus::Succeeded,
-            80_000,
+            130_000,
             10_000,
             now - 400,
         ),
@@ -116,9 +116,27 @@ fn rejected_audit_is_not_wasted_and_window_and_alerts_are_accurate() {
             "t-1",
             "cross-audit",
             RunStatus::Failed,
-            80_000,
+            130_000,
             10_000,
             now - 300,
+        ),
+        mk_run(
+            "r-au3",
+            "t-1",
+            "cross-audit",
+            RunStatus::Succeeded,
+            130_000,
+            10_000,
+            now - 200,
+        ),
+        mk_run(
+            "r-au4",
+            "t-1",
+            "cross-audit",
+            RunStatus::Succeeded,
+            130_000,
+            10_000,
+            now - 100,
         ),
     ];
     for r in &all_runs {
@@ -162,20 +180,20 @@ fn rejected_audit_is_not_wasted_and_window_and_alerts_are_accurate() {
         DiagnosticsCtx {
             data_dir: Some(dir.path()),
             cost_guard: CostGuardConfig {
-                daily_token_cap: 500_000,
+                daily_token_cap: 1_100_000,
                 spike_factor: 2,
             },
             run_timeout_secs: 1800,
             ..DiagnosticsCtx::default()
         },
     );
-    assert_eq!(diag["summary"]["total_tokens"], 440_000);
-    // P1-1: only r-to (160k) is wasted; r-au2 (90k) is audit_rejected_tokens
-    assert_eq!(diag["summary"]["wasted_tokens"], 160_000);
-    assert_eq!(diag["summary"]["audit_rejected_tokens"], 90_000);
+    assert_eq!(diag["summary"]["total_tokens"], 1_020_000);
+    // P1-1: only r-to (360k) is wasted; r-au2 (140k) is audit_rejected_tokens
+    assert_eq!(diag["summary"]["wasted_tokens"], 360_000);
+    assert_eq!(diag["summary"]["audit_rejected_tokens"], 140_000);
     assert_eq!(diag["summary"]["audit_rejected_runs"], 1);
-    assert_eq!(diag["summary"]["timed_out_tokens"], 160_000);
-    assert_eq!(diag["summary"]["audit_tokens"], 180_000);
+    assert_eq!(diag["summary"]["timed_out_tokens"], 360_000);
+    assert_eq!(diag["summary"]["audit_tokens"], 560_000);
     assert_eq!(diag["summary"]["duplicate_audit_groups"], 1);
 
     let codes: Vec<&str> = diag["alerts"]
@@ -199,8 +217,8 @@ fn rejected_audit_is_not_wasted_and_window_and_alerts_are_accurate() {
     assert!(!codes.contains(&"timeout_token_burn"));
 
     let te = extras.get("t-1").unwrap();
-    assert_eq!(te.wasted_tokens, 160_000);
-    assert_eq!(te.audit_rejected_tokens, 90_000);
+    assert_eq!(te.wasted_tokens, 360_000);
+    assert_eq!(te.audit_rejected_tokens, 140_000);
     assert_eq!(te.duplicate_audits, 1);
 }
 
@@ -465,4 +483,90 @@ fn reused_from_replay_unmeasured_leak_wall_budget_and_paused_stale_are_accurate(
         .unwrap();
     assert_eq!(stale["severity"], "medium");
     assert_eq!(stale["active_recent"], false);
+}
+
+#[test]
+fn calibrated_audit_overhead_and_single_run_spike_avoid_false_positives() {
+    let dir = tempdir().unwrap();
+    let db = Db::open(&dir.path().join("aaf.db")).unwrap();
+    let now = 4_000_000;
+    let t1 = mk_task("t-ok", now - 3600);
+    db.insert_task(&t1).unwrap();
+    let mk = |spec: &[(&str, &str, u64, u64, i64)]| -> Vec<RunRecord> {
+        spec.iter()
+            .map(|(id, ex, ti, to, off)| {
+                mk_run(id, "t-ok", ex, RunStatus::Succeeded, *ti, *to, now - off)
+            })
+            .collect()
+    };
+
+    // Live 11:14 Dual-Review snapshot: 10 audits avg 58.1K (47.8% of 1.22M) and
+    // a normal succeeded Android coding run of 218.8K must emit ZERO alerts.
+    let normal = mk(&[
+        ("r-c1", "claude", 200_000, 18_800, 900),
+        ("r-c2", "claude", 200_000, 15_000, 850),
+        ("r-c3", "claude", 185_000, 15_200, 800),
+        ("r-a1", "cross-audit", 50_000, 8_100, 700),
+        ("r-a2", "cross-audit", 50_000, 8_100, 680),
+        ("r-a3", "cross-audit", 50_000, 8_100, 660),
+        ("r-a4", "cross-audit", 50_000, 8_100, 640),
+        ("r-a5", "cross-audit", 50_000, 8_100, 620),
+        ("r-a6", "cross-audit", 50_000, 8_100, 600),
+        ("r-a7", "cross-audit", 50_000, 8_100, 580),
+        ("r-a8", "cross-audit", 50_000, 8_100, 560),
+        ("r-a9", "cross-audit", 50_000, 8_100, 540),
+        ("r-a10", "cross-audit", 50_000, 8_100, 520),
+    ]);
+    for r in &normal {
+        db.insert_run(r).unwrap();
+    }
+    let map1 = group_runs(normal, Some(now - 86_400));
+    let (d1, _) = collect_token_diagnostics(
+        &db,
+        std::slice::from_ref(&t1),
+        &map1,
+        Some(now - 86_400),
+        now,
+        DiagnosticsCtx::default(),
+    );
+    let codes: Vec<&str> = d1["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["code"].as_str())
+        .collect();
+    assert!(!codes.contains(&"high_audit_overhead"), "got {codes:?}");
+    assert!(!codes.contains(&"single_run_spike"), "got {codes:?}");
+
+    // Positive anti-blind-spot: 3 bloated audits avg 200K (>= 180K) -> HIGH
+    // `high_audit_overhead`, and 650K single run -> HIGH `single_run_spike`.
+    let bloated = mk(&[
+        ("r-big", "claude", 600_000, 50_000, 300),
+        ("r-ba1", "cross-audit", 190_000, 10_000, 200),
+        ("r-ba2", "cross-audit", 190_000, 10_000, 150),
+        ("r-ba3", "cross-audit", 190_000, 10_000, 100),
+    ]);
+    for r in &bloated {
+        db.insert_run(r).unwrap();
+    }
+    let map2 = group_runs(bloated, Some(now - 86_400));
+    let (d2, _) = collect_token_diagnostics(
+        &db,
+        &[t1],
+        &map2,
+        Some(now - 86_400),
+        now,
+        DiagnosticsCtx::default(),
+    );
+    let a2 = d2["alerts"].as_array().unwrap();
+    assert_eq!(
+        a2.iter()
+            .find(|a| a["code"] == "high_audit_overhead")
+            .unwrap()["severity"],
+        "high"
+    );
+    assert_eq!(
+        a2.iter().find(|a| a["code"] == "single_run_spike").unwrap()["severity"],
+        "high"
+    );
 }

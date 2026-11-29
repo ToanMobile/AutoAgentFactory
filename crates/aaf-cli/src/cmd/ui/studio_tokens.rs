@@ -35,7 +35,9 @@ const STALE_RUNNING_MIN_SECS: u64 = 3600;
 const UNMEASURED_LONG_MIN_SECS: u64 = 30;
 const TOP_RUNS_LIMIT: usize = 12;
 const MAX_ALERTS: usize = 12;
-pub(super) const SINGLE_RUN_SPIKE_THRESHOLD: u64 = 100_000;
+/// Runaway single-run token threshold (normal multi-file Android/Kotlin coding
+/// runs average ~110k–220k under a 2M root budget; 350k+ signals real bloat).
+pub(super) const SINGLE_RUN_SPIKE_THRESHOLD: u64 = 350_000;
 
 /// Extra inputs resolved from the live CLI context (optional in unit tests).
 #[derive(Debug, Clone, Copy, Default)]

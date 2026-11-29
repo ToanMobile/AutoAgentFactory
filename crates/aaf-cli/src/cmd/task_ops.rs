@@ -431,6 +431,7 @@ pub(crate) fn unblock_task(
     let payload = json!({
         "to": "ready", "why": why, "by": by,
         "was": task.blocked_reason, "budget_reset": budget_reset, "plan_approved": plan_approved,
+        "unblock_cycles": task.unblock_cycles,
     });
     emit_task_event(db, EventKind::TaskStateChanged, payload, task_id, now)?;
     if let Some(info) = converged_plan {
@@ -482,7 +483,7 @@ pub(crate) fn rework_task(
     db.append_context_note(task_id, &format!("rework: {flat}"), now)?;
     let rework_payload = json!({
         "reason": reason, "to": target.as_str(), "rerun": rerun,
-        "budget_reset": budget_reset, "by": by,
+        "budget_reset": budget_reset, "by": by, "unblock_cycles": task.unblock_cycles,
     });
     emit_task_event(db, EventKind::ReworkRequested, rework_payload, task_id, now)?;
     let move_payload = json!({
@@ -563,6 +564,7 @@ pub(crate) fn approve_and_regate(
         let payload = json!({
             "from": TaskState::Blocked.as_str(), "to": TaskState::Gating.as_str(),
             "why": why, "by": by, "lock_fp": approval.lock_fp, "budget_reset": budget_reset,
+            "unblock_cycles": task.unblock_cycles,
         });
         emit_task_event(db, EventKind::TaskStateChanged, payload, &task.id, now)
             .map_err(ApproveOpError::Port)?;
