@@ -1,10 +1,14 @@
 //! Multi-repo background Auto-Runner Supervisor controlled from the Web UI.
 //!
 //! When enabled, periodically scans `aaf.db` for repositories with `Ready`,
-//! `Running`, or `Gating` tasks (while the factory is not frozen), spawns
-//! `<exe> run` (drain-and-exit) per repo with exponential backoff on failure,
-//! and keeps macOS awake with `caffeinate -s -w <pid>` while at least one
-//! worker is active.
+//! `Running`, `Gating`, or `Adopting` tasks (while the factory is not frozen) and
+//! spawns one runner per repo with exponential backoff on failure: `<exe> run`
+//! (drain-and-exit), or `<exe> run --auto` while the repo has `Adopting` tasks
+//! (the adopt lane runs only under `--auto`). It stops only its OWN workers
+//! gracefully through the `.stop` sentinel (a drain worker once an adopting task
+//! appears, an `--auto` worker once none is left); a runner it did not spawn is
+//! never touched. It keeps macOS awake with `caffeinate -s -w <pid>` while at
+//! least one worker is active. The decision lives in `supervisor_mode`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -15,11 +19,12 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use aaf_domain::ports::TaskStore;
-use aaf_domain::task::TaskState;
 use aaf_engine::factory::is_frozen;
 use serde_json::{Value, json};
 
+use super::supervisor_mode::{
+    RepoAction, RunnerMode, decide, repo_pending_flags, request_graceful_stop, scan_repo_work,
+};
 #[cfg(test)]
 pub(super) use super::supervisor_ops::runner_env;
 use super::supervisor_ops::{
@@ -116,6 +121,12 @@ impl UiSupervisor {
             .map(|w| w.repo_name.clone())
             .collect();
         let active_paths: Vec<String> = guard.workers.keys().cloned().collect();
+        let auto_paths: Vec<String> = guard
+            .workers
+            .iter()
+            .filter(|(_, w)| w.mode == RunnerMode::Auto)
+            .map(|(repo, _)| repo.clone())
+            .collect();
         let running_paths =
             collect_running_repo_paths(&self.ctx.data_dir, &active_paths, &known_repos);
         let allowed_list: Option<Vec<String>> = guard
@@ -145,6 +156,7 @@ impl UiSupervisor {
             "enabled": guard.enabled,
             "active_repos": active,
             "active_repo_paths": active_paths,
+            "auto_repo_paths": auto_paths,
             "running_repo_paths": running_paths,
             "allowed_repos": allowed_list,
             "known_repos": known_repos,
@@ -387,17 +399,11 @@ fn tick(sup: &UiSupervisor) {
         sync_caffeinate(&mut guard);
         return;
     }
-    let mut candidate_repos = BTreeSet::new();
-    for state in [TaskState::Ready, TaskState::Running, TaskState::Gating] {
-        for t in db
-            .list_tasks(sup.scoped_repo.as_deref(), Some(state))
-            .unwrap_or_default()
-        {
-            if Path::new(&t.repo_root).is_dir() {
-                candidate_repos.insert(t.repo_root);
-            }
-        }
-    }
+    // A failed read must not look like "no adopting task" and stop an `--auto` runner mid-adopt.
+    let Some(work) = scan_repo_work(&db, sup.scoped_repo.as_deref()) else {
+        return;
+    };
+    let mut candidate_repos: BTreeSet<String> = work.keys().cloned().collect();
 
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -410,42 +416,35 @@ fn tick(sup: &UiSupervisor) {
         sync_caffeinate(&mut guard);
         return;
     }
+    // Own workers are visited too: an `--auto` worker must be stopped once no adopting task is left.
+    candidate_repos.extend(guard.workers.keys().cloned());
     for repo in candidate_repos {
         if !is_repo_allowed(&guard.allowed_repos, &repo) {
             continue;
         }
-        if active_before_scan.contains(&repo) || guard.workers.contains_key(&repo) {
+        let owned = guard.workers.get(&repo).map(|w| w.mode);
+        let skip = active_before_scan.contains(&repo)
+            || guard.backoff_until.get(&repo).is_some_and(|u| *u > now)
+            || cost_paused_repos.contains(&repo);
+        if owned.is_none() && skip {
             continue;
         }
-        if guard.backoff_until.get(&repo).is_some_and(|u| *u > now) {
-            continue;
-        }
-        if is_repo_lock_held(&sup.ctx.data_dir, &repo) || cost_paused_repos.contains(&repo) {
-            continue;
-        }
-        match spawn_repo_runner(&exe, &sup.ctx, &repo) {
-            Ok(slot) => {
-                guard.workers.insert(repo, slot);
+        let flags = work.get(&repo).copied().unwrap_or_default();
+        let external = owned.is_none() && is_repo_lock_held(&sup.ctx.data_dir, &repo);
+        match decide(flags.adopting, flags.other, owned, external) {
+            RepoAction::Nothing => {}
+            RepoAction::RequestStop => {
+                let _ = request_graceful_stop(&sup.ctx.data_dir, &repo);
             }
-            Err(_) => record_failure(&mut guard, repo, MAX_BACKOFF_SECS),
+            RepoAction::Spawn(mode) => match spawn_repo_runner(&exe, &sup.ctx, &repo, mode) {
+                Ok(slot) => {
+                    guard.workers.insert(repo, slot);
+                }
+                Err(_) => record_failure(&mut guard, repo, MAX_BACKOFF_SECS),
+            },
         }
     }
     sync_caffeinate(&mut guard);
-}
-
-fn repo_pending_flags(ro_db: &SharedRoDb, repo_root: &str) -> (bool, bool) {
-    let Ok(Some(db)) = ro_db.get() else {
-        return (false, false);
-    };
-    let gating = db
-        .list_tasks(Some(repo_root), Some(TaskState::Gating))
-        .is_ok_and(|t| !t.is_empty());
-    let pending = gating
-        || [TaskState::Ready, TaskState::Running].into_iter().any(|s| {
-            db.list_tasks(Some(repo_root), Some(s))
-                .is_ok_and(|t| !t.is_empty())
-        });
-    (pending, gating)
 }
 
 fn compute_backoff_secs(failures: u32, max_secs: u64) -> u64 {
@@ -558,6 +557,7 @@ mod tests {
             child: spawn_exit_zero(),
             repo_name: "demo-repo".into(),
             spawned_at,
+            mode: RunnerMode::Drain,
         }
     }
 

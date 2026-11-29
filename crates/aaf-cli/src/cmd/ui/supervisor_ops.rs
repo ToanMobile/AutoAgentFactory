@@ -15,6 +15,7 @@ use aaf_engine::db::Db;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::supervisor_mode::{RunnerMode, runner_args};
 use crate::ctx::Ctx;
 
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
@@ -34,6 +35,7 @@ pub(super) struct WorkerSlot {
     pub(super) child: Child,
     pub(super) repo_name: String,
     pub(super) spawned_at: Instant,
+    pub(super) mode: RunnerMode,
 }
 
 pub(super) fn normalize_repo_key(raw: &str) -> String {
@@ -225,6 +227,7 @@ pub(super) fn spawn_repo_runner(
     exe: &Path,
     ctx: &Ctx,
     repo_root: &str,
+    mode: RunnerMode,
 ) -> Result<WorkerSlot, String> {
     let repo_name = Path::new(repo_root)
         .file_name()
@@ -260,7 +263,7 @@ pub(super) fn spawn_repo_runner(
         let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
     }
     let mut cmd = Command::new(exe);
-    cmd.args(["run"])
+    cmd.args(runner_args(mode))
         .current_dir(repo_root)
         .stdin(Stdio::null());
     for (k, v) in runner_env(ctx) {
@@ -280,6 +283,7 @@ pub(super) fn spawn_repo_runner(
         child,
         repo_name,
         spawned_at: Instant::now(),
+        mode,
     })
 }
 

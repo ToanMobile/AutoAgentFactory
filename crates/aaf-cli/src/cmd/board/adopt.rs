@@ -34,8 +34,9 @@ The PR must be open, not a draft, from a branch of this repository (not a fork, 
 not `aaf/*`, not a protected branch), aimed at the repository's base, and written \
 by a login in [safety].owner_github_allowlist. The head commit is pinned to \
 `aaf/<task id>` and the task is created as `adopting`.\n\n\
-The adopt lane runs only while `aaf run --auto` is running; `--once` and the \
-default drain skip adopting tasks. It gates the PR on the merged tree, asks two \
+The adopt lane runs only while `aaf run --auto` is running (the Cockpit Auto-Run \
+supervisor starts it while the repo has adopting tasks; otherwise run it yourself); \
+`--once` and the default drain skip adopting tasks. It gates the PR on the merged tree, asks two \
 reviewers of different providers, and merges at the pinned head.\n\n\
 To keep a PR out of the factory, leave it a draft. If the lane cancels the \
 adoption (or you push another commit), fix the PR, push, and adopt it again.\n\n\
@@ -211,7 +212,8 @@ pub fn run(args: &AdoptArgs, ctx: &Ctx) -> CmdResult {
         format!("adopting PR #{} as task {id}", args.number),
         format!("  head pinned: {} on aaf/{id}", intake.head_sha),
         format!("  worktree: {}", tree.path.display()),
-        "  the adopt lane runs only while `aaf run --auto` is running".to_string(),
+        "  the adopt lane runs only while `aaf run --auto` is running (the Cockpit Auto-Run supervisor starts it)"
+            .to_string(),
         format!("  see: aaf board show {id}"),
     ];
     if let Some(warning) = &warning {

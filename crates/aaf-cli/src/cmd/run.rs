@@ -10,7 +10,7 @@ mod goal;
 mod progress;
 pub(crate) mod report;
 mod stage_wiring;
-mod stop;
+pub(crate) mod stop;
 #[cfg(test)]
 mod tests;
 
@@ -245,7 +245,7 @@ pub(crate) fn drain_stop_reason(summary: &RunSummary) -> &'static str {
 
 /// States that count as outstanding work. `Adopting` counts: the adopt lane (Auto
 /// mode) still has an adopted PR to finish, so the repo is not drained. (The UI
-/// supervisor deliberately does not count it: its Drain runners skip `Adopting`.)
+/// supervisor counts it too and starts `--auto` runners for it.)
 const WORK_STATES: [TaskState; 4] = [
     TaskState::Ready,
     TaskState::Running,

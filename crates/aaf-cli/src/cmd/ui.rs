@@ -17,6 +17,7 @@ mod studio_ops;
 mod studio_repos;
 mod studio_tokens;
 mod supervisor;
+mod supervisor_mode;
 mod supervisor_ops;
 mod tailscale;
 
