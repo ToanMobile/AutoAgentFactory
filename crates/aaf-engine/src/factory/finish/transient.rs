@@ -1,30 +1,43 @@
 //! Gate failures of the moment (a git timeout under host load, an oracle run
-//! timed out or killed) that `settle` retries instead of blocking the task.
+//! timed out or killed, or an inner `aaf slot` waiting for a heavy slot) that
+//! `settle` retries via the scheduler instead of blocking or re-coding the task.
 
-use aaf_domain::gate::Receipt;
+use std::time::Duration;
 
-use super::super::unblock;
-use super::{Resolution, Round};
+use aaf_domain::gate::{CommandResult, GateStatus, LockStatus, Receipt, Severity, StoreStatus};
 
-/// A gate failure of the moment is retried this often per task and `aaf run`
-/// (within `MAX_GATE_RETRIES`); the next blocks with its own error.
-const TRANSIENT_GATE_RETRIES: usize = 3;
-const TRANSIENT_NOTE: &str = "gate retried after a transient failure for ";
+use crate::gate::helpers::{command_failed_exit_reason, command_timed_out_reason};
+use crate::gate::runner::THROTTLE_NOTE;
 
-/// `Retry` while retries are left; the run's warnings record and count them.
-pub(super) fn retry_transient(round: &Round<'_>, task_id: &str, why: &str) -> Option<Resolution> {
-    let prefix = format!("{TRANSIENT_NOTE}{task_id}:");
-    let mut warnings = round.warnings.lock().ok()?;
-    let seen = warnings.iter().filter(|w| w.starts_with(&prefix)).count();
-    if seen >= TRANSIENT_GATE_RETRIES {
-        return None;
-    }
-    let why = unblock::one_line(why, 300);
-    warnings.push(format!(
-        "{prefix} {why} (retry {} of {TRANSIENT_GATE_RETRIES})",
-        seen + 1
-    ));
-    Some(Resolution::Retry)
+/// Exit code returned by `aaf slot --timeout` when no heavy slot became free.
+const EXIT_NO_SLOT: i32 = 75;
+/// Fast slot exits (shorter than this) wait via non-blocking scheduler delay so
+/// short `--timeout` wrappers do not burn all retries in a few seconds.
+const FAST_SLOT_EXIT_MS: u64 = 60_000;
+const SLOT_BACKOFF_SECS: [u64; 3] = [15, 30, 60];
+
+/// True when the failed commands in a slot-starvation receipt exited quickly
+/// (`< 60s`), meaning the scheduler should apply a short backoff before re-gating.
+pub(in crate::factory) fn is_fast_slot_exit(receipt: &Receipt) -> bool {
+    let max_failed_ms = receipt
+        .commands
+        .iter()
+        .filter(|c| !c.passed())
+        .map(|c| c.duration_ms)
+        .max()
+        .unwrap_or(0);
+    max_failed_ms < FAST_SLOT_EXIT_MS
+}
+
+/// Non-blocking scheduler backoff duration for fast slot-starvation retry
+/// `attempt` (1-based: 1 -> 15s, 2 -> 30s, 3+ -> 60s).
+pub(in crate::factory) fn slot_starvation_backoff(attempt: u32) -> Duration {
+    let idx = usize::try_from(attempt.saturating_sub(1)).unwrap_or(SLOT_BACKOFF_SECS.len() - 1);
+    let secs = SLOT_BACKOFF_SECS
+        .get(idx)
+        .copied()
+        .unwrap_or(*SLOT_BACKOFF_SECS.last().unwrap_or(&60));
+    Duration::from_secs(secs)
 }
 
 /// A broken repository config fails the same way every time.
@@ -43,5 +56,69 @@ pub(super) fn is_transient_oracle(receipt: &Receipt) -> bool {
             reason.as_str(),
             "oracle: inconclusive (timed out)" | "oracle: inconclusive (killed by signal)"
         )
+    })
+}
+
+fn is_slot_wait_line(line: &str) -> bool {
+    let Some(rest) = line.trim().strip_prefix("aaf slot: ") else {
+        return false;
+    };
+    rest.contains(": waiting for a heavy slot (")
+        || rest.contains(": waiting for memory pressure to ease (")
+        || rest.contains(": waiting for CPU load ")
+        || rest.contains(": waiting for CPU busy ")
+}
+
+fn is_slot_no_slot_line(line: &str) -> bool {
+    line.trim()
+        .strip_prefix("aaf slot: ")
+        .is_some_and(|rest| rest.contains(": no heavy slot within "))
+}
+
+fn command_starved_for_slot(cmd: &CommandResult) -> bool {
+    if cmd.passed() {
+        return false;
+    }
+    let Some(last_line) = cmd.log_tail.lines().rev().find(|l| !l.trim().is_empty()) else {
+        return false;
+    };
+    if cmd.timed_out {
+        return is_slot_wait_line(last_line);
+    }
+    cmd.exit_code == Some(EXIT_NO_SLOT) && is_slot_no_slot_line(last_line)
+}
+
+/// True when a `BLOCKED` gate receipt failed solely because a light wrapper
+/// command (e.g. `test_scoped` calling `aaf slot -- ...`) could not acquire
+/// a heavy slot before its timeout expired. Retrying the gate avoids
+/// discarding good code and burning coding tokens on an unrelated stall.
+pub(in crate::factory) fn is_transient_slot_starvation(receipt: &Receipt) -> bool {
+    if receipt.status != GateStatus::Blocked
+        || receipt.reasons.is_empty()
+        || !matches!(
+            receipt.head_lock.status,
+            LockStatus::Clear | LockStatus::Approved
+        )
+        || receipt.store_compliance.status == StoreStatus::Blocked
+        || receipt
+            .static_findings
+            .iter()
+            .any(|f| f.severity == Severity::Critical)
+    {
+        return false;
+    }
+    let failed: Vec<&CommandResult> = receipt.commands.iter().filter(|c| !c.passed()).collect();
+    if failed.is_empty() || !failed.iter().all(|c| command_starved_for_slot(c)) {
+        return false;
+    }
+    !receipt.reasons.iter().any(|r| {
+        let is_failed_cmd_reason = failed.iter().any(|c| {
+            r == &command_timed_out_reason(&c.name)
+                || r == &command_failed_exit_reason(&c.name, EXIT_NO_SLOT)
+        });
+        !(is_failed_cmd_reason
+            || r.starts_with("warning:")
+            || r.starts_with(THROTTLE_NOTE)
+            || r.starts_with("work tree: removed "))
     })
 }

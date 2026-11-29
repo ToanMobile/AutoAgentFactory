@@ -4,14 +4,13 @@
 //! naturally one at a time.
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use aaf_domain::blocked::UnblockTier;
 use aaf_domain::config::{AuditScope, LandMode};
 use aaf_domain::event::EventKind;
-use aaf_domain::gate::{GateStatus, LockStatus, Receipt, Severity, StoreStatus};
+use aaf_domain::gate::{GateStatus, LockStatus, Receipt};
 use aaf_domain::ports::PortResult;
 use aaf_domain::task::TaskState;
 use serde_json::json;
@@ -22,15 +21,24 @@ use super::finish_land::{land_branch, land_pr_merge, merge, open_pr};
 use super::post_audit;
 use super::worker::GateJob;
 use super::{Deps, unblock};
-use crate::cross_audit::compute_mechanical_score;
-use crate::gate::{
-    GIT_TIMEOUT, REASON_TREE_CHANGED, docs_fast::DOCS_FAST_PATH_NOTE, runner::THROTTLE_NOTE,
-};
 use crate::unblocker::ladder;
 use crate::unblocker::{FailureSignal, failure_digest, is_pure_test_failure};
 
+mod helpers;
 mod transient;
-use transient::{is_config_error, is_transient_oracle, retry_transient};
+#[cfg(test)]
+pub(super) use helpers::receipt_duration_ms;
+use helpers::{
+    already_emitted_clear_gate, emit_verified_proof_event_if_present, has_host_proof_automation,
+    is_proof_only_block,
+};
+pub(super) use helpers::{
+    gate_payload, is_head_lock_only_block, is_tree_changed_unverified, tree_changed_failure,
+};
+use transient::{is_config_error, is_transient_oracle};
+pub(super) use transient::{
+    is_fast_slot_exit, is_transient_slot_starvation, slot_starvation_backoff,
+};
 
 /// Written by the gate thread before it reports a task, read by the
 /// scheduler when the loop ends.
@@ -114,6 +122,12 @@ pub(super) fn judge_round(
         alone.insert(0, batch.remove(0));
     }
     if !batch.is_empty() {
+        let batch_ids: Vec<String> = batch.iter().map(|j| j.task_id.clone()).collect();
+        let _gl = crate::throttle::GateActiveGuard::enter_batch(
+            &deps.settings.data_dir,
+            &deps.settings.repo_root,
+            &batch_ids,
+        );
         let members: Vec<Member> = batch
             .iter()
             .map(|j| Member {
@@ -213,6 +227,11 @@ fn pre_gate_rebase(deps: &Deps, job: &GateJob) -> PreRebase {
 }
 
 fn run_solo_job(deps: &Deps, job: &GateJob, stats: &GateStats) -> Result<Resolution, String> {
+    let _gl = crate::throttle::GateActiveGuard::enter(
+        &deps.settings.data_dir,
+        &deps.settings.repo_root,
+        &job.task_id,
+    );
     let covered = match pre_gate_rebase(deps, job) {
         PreRebase::Ready(covered) => covered,
         PreRebase::Done(res) => return res,
@@ -227,12 +246,27 @@ fn run_solo_job(deps: &Deps, job: &GateJob, stats: &GateStats) -> Result<Resolut
     settle(deps, job, judged, covered, &mut round).map_err(|e| e.to_string())
 }
 
+pub(crate) enum GateRetryKind {
+    MergeRace,
+    Transient {
+        why: String,
+        receipt: Option<Box<Receipt>>,
+        batch_group: Option<u32>,
+    },
+    SlotStarvation {
+        why: String,
+        fast_exit: bool,
+        receipt: Box<Receipt>,
+        batch_group: Option<u32>,
+    },
+}
+
 pub(crate) enum Resolution {
     Settled(TaskState),
     NeedsAudit { lock_fp: String },
     NeedsPostAudit { receipt: Box<Receipt> },
     Failed(Box<FailureSignal>),
-    Retry,
+    Retry(GateRetryKind),
 }
 
 /// State shared by the tasks of one gate round.
@@ -253,209 +287,6 @@ impl<'a> Round<'a> {
             warnings: &stats.warnings,
         }
     }
-}
-
-pub(super) fn receipt_duration_ms(receipt: &Receipt) -> u64 {
-    receipt
-        .commands
-        .iter()
-        .fold(0u64, |acc, c| acc.saturating_add(c.duration_ms))
-}
-
-pub(super) fn gate_payload(
-    deps: &Deps,
-    worktree: &Path,
-    receipt: &Receipt,
-    batch_group: Option<u32>,
-) -> serde_json::Value {
-    let sev = |s: Severity| {
-        receipt
-            .static_findings
-            .iter()
-            .filter(|f| f.severity == s)
-            .count()
-    };
-    let passed = receipt.commands.iter().filter(|c| c.passed()).count();
-    let duration_ms = receipt_duration_ms(receipt);
-    let proof_ok = post_audit::proof_verified(deps, worktree, receipt);
-    let score = compute_mechanical_score(receipt, proof_ok, false, false).score;
-    json!({
-        "status": receipt.status, "reasons": receipt.reasons, "tree_fp": receipt.tree_fp,
-        "config_hash": receipt.config_hash, "gated_tree": receipt.repo_root,
-        "batched": batch_group.is_some(), "batch_group": batch_group,
-        "static_warnings": sev(Severity::Warn), "static_critical": sev(Severity::Critical),
-        "store_status": receipt.store_compliance.status,
-        "store_warnings": receipt.store_compliance.warnings,
-        "store_critical": receipt.store_compliance.critical,
-        "store_unresolved": receipt.store_compliance.unresolved.len(),
-        "head_lock_status": receipt.head_lock.status, "suppressions": receipt.suppressions,
-        "commands_passed": passed, "commands_total": receipt.commands.len(),
-        "duration_ms": duration_ms,
-        "mechanical_score": score,
-    })
-}
-
-pub(super) fn is_tree_changed_unverified(receipt: &Receipt) -> bool {
-    receipt.status == GateStatus::Unverified
-        && receipt
-            .reasons
-            .iter()
-            .any(|r| r.contains(REASON_TREE_CHANGED))
-}
-
-pub(super) fn tree_changed_failure(
-    deps: &Deps,
-    task_id: &str,
-    worktree: &Path,
-    receipt: Receipt,
-) -> PortResult<Resolution> {
-    // Route `tree changed during gate` to retryable T3 with a dirty-file
-    // diagnostic; never auto-commit unsandboxed gate side effects.
-    if worktree.join(".git").exists()
-        && let Ok(status) = aaf_fp::git(worktree, &["status", "--porcelain"], &[], GIT_TIMEOUT)
-    {
-        let dirty: Vec<&str> = status
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .take(10)
-            .collect();
-        if !dirty.is_empty() {
-            let note = format!(
-                "tree changed during gate; dirty files: {}",
-                dirty.join(", ")
-            );
-            deps.store
-                .append_context_note(task_id, &unblock::one_line(&note, 300), deps.now())?;
-        }
-    }
-    let mut signal = FailureSignal::empty();
-    signal.gate = Some(receipt);
-    Ok(Resolution::Failed(Box::new(signal)))
-}
-
-pub(super) fn is_head_lock_only_block(receipt: &Receipt) -> bool {
-    if receipt.status != GateStatus::Blocked
-        || receipt.head_lock.status != LockStatus::Blocked
-        || receipt.head_lock.lock_fp.is_empty()
-        || receipt.store_compliance.status == StoreStatus::Blocked
-        || receipt
-            .static_findings
-            .iter()
-            .any(|f| f.severity == Severity::Critical)
-        || receipt.commands.iter().any(|c| !c.passed())
-    {
-        return false;
-    }
-    !receipt.reasons.iter().any(|r| {
-        !(r.starts_with("head lock:")
-            || r.starts_with("commands skipped:")
-            || r.starts_with("warning:")
-            || r.starts_with(THROTTLE_NOTE)
-            || r.starts_with(DOCS_FAST_PATH_NOTE)
-            || r.starts_with("work tree: removed "))
-    })
-}
-
-fn is_proof_only_block(receipt: &Receipt) -> bool {
-    if receipt.status != GateStatus::Blocked
-        || receipt.head_lock.status == LockStatus::Blocked
-        || receipt.store_compliance.status == StoreStatus::Blocked
-        || receipt
-            .static_findings
-            .iter()
-            .any(|f| f.severity == Severity::Critical)
-        || receipt.commands.iter().any(|c| !c.passed())
-        || !receipt
-            .reasons
-            .iter()
-            .any(|r| r.starts_with("proof required:"))
-    {
-        return false;
-    }
-    !receipt.reasons.iter().any(|r| {
-        !(r.starts_with("proof required:")
-            || r.starts_with("commands skipped:")
-            || r.starts_with("warning:")
-            || r.starts_with(THROTTLE_NOTE)
-            || r.starts_with(DOCS_FAST_PATH_NOTE)
-            || r.starts_with("work tree: removed "))
-    })
-}
-
-fn has_host_proof_automation(cfg: &aaf_domain::config::ProofConfig) -> bool {
-    !cfg.capture_cmd.trim().is_empty() || !cfg.flows.is_empty()
-}
-
-fn already_emitted_clear_gate(deps: &Deps, task_id: &str, receipt: &Receipt) -> bool {
-    if receipt.tree_fp.is_empty() {
-        return false;
-    }
-    let Ok(events) = deps
-        .store
-        .events_for_task_by_kinds(task_id, &[EventKind::GateResult], 1)
-    else {
-        return false;
-    };
-    let Some(last) = events.first() else {
-        return false;
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&last.payload_json) else {
-        return false;
-    };
-    val.get("status").and_then(|v| v.as_str()) == Some("CLEAR")
-        && val.get("tree_fp").and_then(|v| v.as_str()) == Some(receipt.tree_fp.as_str())
-        && val.get("config_hash").and_then(|v| v.as_str()) == Some(receipt.config_hash.as_str())
-}
-
-fn already_emitted_proof_recorded(deps: &Deps, task_id: &str, tree_fp: &str) -> bool {
-    if tree_fp.is_empty() {
-        return false;
-    }
-    let Ok(events) = deps
-        .store
-        .events_for_task_by_kinds(task_id, &[EventKind::ProofRecorded], 1)
-    else {
-        return false;
-    };
-    let Some(last) = events.first() else {
-        return false;
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&last.payload_json) else {
-        return false;
-    };
-    val.get("tree_fp").and_then(|v| v.as_str()) == Some(tree_fp)
-}
-
-fn emit_verified_proof_event_if_present(
-    deps: &Deps,
-    task_id: &str,
-    worktree_path: &Path,
-    receipt: &Receipt,
-) -> PortResult<()> {
-    if receipt.tree_fp.is_empty() || already_emitted_proof_recorded(deps, task_id, &receipt.tree_fp)
-    {
-        return Ok(());
-    }
-    let Ok(rec) = crate::proof::show_proof(
-        worktree_path,
-        &deps.settings.data_dir,
-        Some(&receipt.tree_fp),
-    ) else {
-        return Ok(());
-    };
-    let flow_names: Vec<&str> = rec.flows.iter().map(|f| f.name.as_str()).collect();
-    let payload = json!({
-        "ok": true,
-        "tree_fp": rec.tree_fp,
-        "source_tool": rec.source_tool,
-        "device_serial": rec.device_serial,
-        "width": rec.width,
-        "height": rec.height,
-        "flows": flow_names,
-        "summary": format!("verified proof ({}x{})", rec.width, rec.height),
-    });
-    deps.emit(EventKind::ProofRecorded, task_id, payload)
 }
 
 pub(crate) fn settle(
@@ -526,6 +357,16 @@ pub(crate) fn settle(
             }
         }
         Verdict::Red(receipt) => {
+            if is_transient_slot_starvation(&receipt) {
+                let why = receipt.reasons.join("; ");
+                let fast_exit = is_fast_slot_exit(&receipt);
+                return Ok(Resolution::Retry(GateRetryKind::SlotStarvation {
+                    why,
+                    fast_exit,
+                    receipt: Box::new(receipt),
+                    batch_group: judged.batch_group,
+                }));
+            }
             emit_gate(&receipt)?;
             if is_proof_only_block(&receipt)
                 && let Some(msg) = crate::proof::proof_only_block_message(
@@ -553,25 +394,31 @@ pub(crate) fn settle(
             Ok(Resolution::Failed(Box::new(signal)))
         }
         Verdict::Unverified(receipt) => {
-            emit_gate(&receipt)?;
             if is_tree_changed_unverified(&receipt) {
+                emit_gate(&receipt)?;
                 return tree_changed_failure(deps, &task.id, &job.worktree.path, receipt);
             }
-            if is_transient_oracle(&receipt)
-                && let Some(retry) = retry_transient(round, &task.id, &receipt.reasons.join("; "))
-            {
-                return Ok(retry);
+            if is_transient_oracle(&receipt) {
+                let why = format!("the gate could not verify: {}", receipt.reasons.join("; "));
+                return Ok(Resolution::Retry(GateRetryKind::Transient {
+                    why,
+                    receipt: Some(Box::new(receipt)),
+                    batch_group: judged.batch_group,
+                }));
             }
+            emit_gate(&receipt)?;
             blocked(format!(
                 "the gate could not verify: {}",
                 receipt.reasons.join("; ")
             ))
         }
         Verdict::Error(error) => {
-            if !is_config_error(&error)
-                && let Some(retry) = retry_transient(round, &task.id, &error)
-            {
-                return Ok(retry);
+            if !is_config_error(&error) {
+                return Ok(Resolution::Retry(GateRetryKind::Transient {
+                    why: format!("the gate could not run: {error}"),
+                    receipt: None,
+                    batch_group: judged.batch_group,
+                }));
             }
             blocked(format!("the gate could not run: {error}"))
         }

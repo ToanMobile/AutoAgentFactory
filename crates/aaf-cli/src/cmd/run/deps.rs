@@ -153,6 +153,14 @@ pub(super) fn build_deps(
     // the path `tasks.repo_root` holds, so the run history finds it.
     // Always attach live cross-repo gating audit reserve so every repository
     // sharing the machine account pool cooperates under `_reserve.lock`.
+    let oauth_min_ttl_secs = if sandboxed
+        && run_provider == Some(ProviderKind::ClaudeCode)
+        && cfg.global.safety.deny_macos_keychain != aaf_domain::keychain::KeychainPolicy::Always
+    {
+        aaf_engine::accounts::oauth_ttl::required_ttl_secs(cfg.repo.run.run_timeout_secs)
+    } else {
+        0
+    };
     let selecting = SelectingPool::new(
         RouterPool {
             accounts: Arc::new(db.clone()),
@@ -166,6 +174,7 @@ pub(super) fn build_deps(
         repo,
         Arc::new(db.clone()),
     )
+    .with_oauth_min_ttl_secs(oauth_min_ttl_secs)
     .with_gating_audit_reserve(super::audit_reserve::gating_authors_provider(
         ctx,
         repo,

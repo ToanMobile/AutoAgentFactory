@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::supervisor_mode::{RunnerMode, runner_args};
+use crate::cmd::run::binary_watch::{FileStamp, binary_stamp, is_valid_binary};
 use crate::ctx::Ctx;
 
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
@@ -36,6 +37,18 @@ pub(super) struct WorkerSlot {
     pub(super) repo_name: String,
     pub(super) spawned_at: Instant,
     pub(super) mode: RunnerMode,
+    pub(super) exe_stamp: Option<FileStamp>,
+}
+
+pub(super) fn exe_is_ready(exe: &Path) -> bool {
+    is_valid_binary(exe)
+}
+
+pub(super) fn exe_stamp_changed(exe: Option<&Path>, spawned: &Option<FileStamp>) -> bool {
+    let (Some(path), Some(before)) = (exe, spawned) else {
+        return false;
+    };
+    binary_stamp(path).is_some_and(|now| &now != before)
 }
 
 pub(super) fn normalize_repo_key(raw: &str) -> String {
@@ -265,6 +278,7 @@ pub(super) fn spawn_repo_runner(
     let mut cmd = Command::new(exe);
     cmd.args(runner_args(mode))
         .current_dir(repo_root)
+        .env("AAF_SUPERVISED", "1")
         .stdin(Stdio::null());
     for (k, v) in runner_env(ctx) {
         cmd.env(k, v);
@@ -278,12 +292,14 @@ pub(super) fn spawn_repo_runner(
     } else {
         cmd.stdout(Stdio::null()).stderr(Stdio::null());
     }
+    let exe_stamp = binary_stamp(exe);
     let child = cmd.spawn().map_err(|e| e.to_string())?;
     Ok(WorkerSlot {
         child,
         repo_name,
         spawned_at: Instant::now(),
         mode,
+        exe_stamp,
     })
 }
 

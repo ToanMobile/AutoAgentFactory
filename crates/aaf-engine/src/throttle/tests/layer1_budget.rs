@@ -106,6 +106,7 @@ fn both_layers_together_keep_the_limit_to_the_millisecond() {
             cwd: work.path(),
             wait_limit_secs: Some(3),
             exec_timeout: None,
+            estimate_rss_bytes: None,
             inherit_stdin: false,
         };
         let got = throttle

@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use aaf_domain::ports::{
-    KvStore, META_CONSECUTIVE_ROOT_FAILS, META_FACTORY_FROZEN, PortError, PortResult,
+    KvStore, META_CONSECUTIVE_NO_CHANGE_ROOTS, META_CONSECUTIVE_ROOT_FAILS, META_FACTORY_FROZEN,
+    PortError, PortResult,
 };
 
 /// Cooldown before a frozen repository allows one half-open probe task.
@@ -163,5 +164,6 @@ pub fn unfreeze_repo(store: &dyn KvStore, repo_root: &str) -> PortResult<()> {
     store.set_meta(&repo_probe_count_key(repo_root), "0")?;
     store.set_meta(META_FACTORY_FROZEN, "0")?;
     store.set_meta(META_CONSECUTIVE_ROOT_FAILS, "0")?;
+    store.set_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS, "")?;
     Ok(())
 }

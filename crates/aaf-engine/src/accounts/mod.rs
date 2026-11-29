@@ -4,6 +4,7 @@
 
 pub mod discovery;
 pub mod lease;
+pub mod oauth_ttl;
 pub mod router;
 pub mod selection;
 

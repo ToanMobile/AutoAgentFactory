@@ -128,6 +128,7 @@ pub fn recover(deps: &Deps, reap: &dyn Fn(&str) -> PortResult<()>) -> PortResult
 /// worktree entries at scheduler startup without network, DB writes, or
 /// `.run.lock`. Non-fatal warnings are returned rather than aborting startup.
 pub(super) fn startup_sweep(deps: &Deps) -> Vec<String> {
+    let _ = crate::throttle::prune_stale_markers(&deps.settings.data_dir);
     let mut warnings = Vec::new();
     let mut seen_raw = HashSet::new();
     let repo = Some(deps.settings.repo_root.as_str());
@@ -405,16 +406,19 @@ impl<'a> Scheduler<'a> {
             let tries = self.state.oauth_retries.entry(task_id.clone()).or_default();
             *tries = tries.saturating_add(1);
             let tries = *tries;
-            let wait = if tries <= MAX_TRANSIENT_RETRIES + 1 {
-                i64::try_from(transient_backoff_secs(tries - 1)).unwrap_or(60)
-            } else {
-                outage_wait_secs(tries - 1)
-            };
+            const MAX_AUTO_OAUTH_RETRIES: u32 = 3;
+            if tries > MAX_AUTO_OAUTH_RETRIES {
+                // Stop unbounded 0-wall/0-token OAuth retry loops in Mode::Auto
+                // by blocking only this task (not halting healthy sibling tasks).
+                self.state.oauth_retries.remove(&task_id);
+                self.notify_outage(&task_id, tries, 0, &detail)?;
+                unblock::block_untried(self.deps, &task_id, &detail)?;
+                self.summary.blocked.push(task_id);
+                return Ok(());
+            }
+            let wait = i64::try_from(transient_backoff_secs(tries - 1)).unwrap_or(60);
             let deadline = hint_until.max(self.deps.now() + wait);
             self.state.task_wait_until.insert(task_id.clone(), deadline);
-            if tries == MAX_TRANSIENT_RETRIES + 2 {
-                self.notify_outage(&task_id, tries, wait, &detail)?;
-            }
             return Ok(());
         }
         if matches!(self.mode, Mode::Once | Mode::Drain) {

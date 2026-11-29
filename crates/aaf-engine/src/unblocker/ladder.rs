@@ -13,8 +13,9 @@ use aaf_domain::budget::{BudgetCheck, RootBudget, can_spawn_subtask};
 use aaf_domain::config::UnblockerConfig;
 use aaf_domain::event::{EventKind, FactoryEvent};
 use aaf_domain::ports::{
-    BudgetStore, Clock, EventSink, KvStore, META_CONSECUTIVE_ROOT_FAILS, META_FACTORY_FROZEN,
-    META_FACTORY_UNFROZEN_AT, PortError, PortResult, TaskStore,
+    BudgetStore, Clock, EventSink, KvStore, META_CONSECUTIVE_NO_CHANGE_ROOTS,
+    META_CONSECUTIVE_ROOT_FAILS, META_FACTORY_FROZEN, META_FACTORY_UNFROZEN_AT, PortError,
+    PortResult, TaskStore,
 };
 use aaf_domain::task::Task;
 
@@ -373,8 +374,7 @@ impl<'a> Ladder<'a> {
                 | BlockedReason::AuditRejected { .. }
         ) {
             let why = reason_text(&reason).to_string();
-            let (t, r, a) = self.escalate(reason, why);
-            return Ok(WalkOutcome::Decision(t, r, a));
+            return Ok(self.escalate_outcome(reason, why));
         }
 
         let t3 = UnblockTier::T3FreshContext;
@@ -407,17 +407,22 @@ impl<'a> Ladder<'a> {
         }
 
         let t4 = UnblockTier::T4Decompose;
+        if super::is_clean_no_change_reason(&reason) {
+            return Ok(self.escalate_outcome(
+                reason,
+                "agent exited cleanly without changes after retry; needs human review".into(),
+            ));
+        }
         if tried(task, t4, digest) {
-            let (t, r, a) = self.escalate(reason, "decomposition did not fix this failure".into());
-            return Ok(WalkOutcome::Decision(t, r, a));
+            return Ok(
+                self.escalate_outcome(reason, "decomposition did not fix this failure".into())
+            );
         }
         if !can_spawn_subtask(task.depth, self.cfg.max_subtask_depth) {
-            let (t, r, a) = self.escalate(reason, "subtask depth limit reached".into());
-            return Ok(WalkOutcome::Decision(t, r, a));
+            return Ok(self.escalate_outcome(reason, "subtask depth limit reached".into()));
         }
         let Some(proposer) = proposer else {
-            let (t, r, a) = self.escalate(reason, "no subtask proposer available".into());
-            return Ok(WalkOutcome::Decision(t, r, a));
+            return Ok(self.escalate_outcome(reason, "no subtask proposer available".into()));
         };
         let plans = match proposer.propose(task, &reason, digest) {
             // Proposers are untrusted too: re-validate whatever they return.
@@ -457,13 +462,11 @@ impl<'a> Ladder<'a> {
                 ));
             }
             Err(e) => {
-                let (t, r, a) = self.escalate(reason, format!("subtask proposer failed: {e}"));
-                return Ok(WalkOutcome::Decision(t, r, a));
+                return Ok(self.escalate_outcome(reason, format!("subtask proposer failed: {e}")));
             }
         };
         if plans.is_empty() {
-            let (t, r, a) = self.escalate(reason, "no valid subtask plan was proposed".into());
-            return Ok(WalkOutcome::Decision(t, r, a));
+            return Ok(self.escalate_outcome(reason, "no valid subtask plan was proposed".into()));
         }
         let text = format!("split into {} subtasks", plans.len());
         self.note(task, t4, digest, &text, now)?;
@@ -474,13 +477,9 @@ impl<'a> Ladder<'a> {
         ))
     }
 
-    fn escalate(
-        &self,
-        reason: BlockedReason,
-        why: String,
-    ) -> (UnblockTier, BlockedReason, UnblockAction) {
+    fn escalate_outcome(&self, reason: BlockedReason, why: String) -> WalkOutcome {
         let why = format!("{why}; last failure: {}", reason.kind());
-        (
+        WalkOutcome::Decision(
             UnblockTier::T5Escalate,
             reason,
             UnblockAction::EscalateHuman { why },
@@ -505,6 +504,7 @@ impl<'a> Ladder<'a> {
     pub fn record_root_result(&self, root_id: &str, success: bool) -> Result<bool, PortError> {
         if success {
             self.kv.set_meta(META_CONSECUTIVE_ROOT_FAILS, "0")?;
+            self.kv.set_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS, "")?;
             return self.is_frozen();
         }
         let fails = self.consecutive_fails()?.saturating_add(1);
@@ -547,6 +547,7 @@ impl<'a> Ladder<'a> {
         let now = self.clock.now();
         self.kv.set_meta(META_FACTORY_FROZEN, "0")?;
         self.kv.set_meta(META_CONSECUTIVE_ROOT_FAILS, "0")?;
+        self.kv.set_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS, "")?;
         self.kv
             .set_meta(META_FACTORY_UNFROZEN_AT, &now.to_string())?;
         self.events

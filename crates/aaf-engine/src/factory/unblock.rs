@@ -359,6 +359,9 @@ pub(crate) fn handle_with_opt(
                 } else if matches!(decision.reason, BlockedReason::AuditRejected { .. }) {
                     // Audit/score-gate exhaustion hands over to human review without freezing the factory.
                     block(deps, &task, &decision.reason, "audit_rejected", &why, false)?;
+                } else if crate::unblocker::is_clean_no_change_reason(&decision.reason) {
+                    let reason = BlockedReason::NeedsHuman { why: why.clone() };
+                    block_clean_no_change(deps, &task, &reason, &why)?;
                 } else {
                     let reason = BlockedReason::NeedsHuman { why: why.clone() };
                     block(deps, &task, &reason, "needs_human", &why, true)?;
@@ -500,6 +503,9 @@ pub(super) fn block(
         )?,
     }
     if counts {
+        let _ = deps
+            .store
+            .set_meta(aaf_domain::ports::META_CONSECUTIVE_NO_CHANGE_ROOTS, "");
         ladder(deps).record_root_result(&task.root_id, false)?;
     }
     Ok(())
@@ -515,6 +521,57 @@ pub(crate) fn block_untried(deps: &Deps, task_id: &str, why: &str) -> PortResult
         why: why.to_string(),
     };
     block(deps, &task, &reason, "needs_human", why, false)
+}
+
+/// Tracks distinct clean 0-diff root escalations separately from coding
+/// failures so neither a single already-fixed root (even split across multiple
+/// subtasks or manually unblocked repeatedly) nor one unrelated failure can
+/// freeze the factory, while `global_freeze_consecutive_fails.max(3)` distinct
+/// consecutive clean 0-diff roots still trip the global freeze breaker.
+fn block_clean_no_change(
+    deps: &Deps,
+    task: &Task,
+    reason: &BlockedReason,
+    why: &str,
+) -> PortResult<()> {
+    use aaf_domain::ports::META_CONSECUTIVE_NO_CHANGE_ROOTS;
+
+    let mut roots: Vec<String> = deps
+        .store
+        .get_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS)?
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "0")
+        .map(ToString::to_string)
+        .collect();
+    let threshold = deps
+        .settings
+        .repo
+        .unblocker
+        .global_freeze_consecutive_fails
+        .max(3);
+    let threshold_usize = usize::try_from(threshold).unwrap_or(3);
+    let is_new_root = !roots.iter().any(|r| r == &task.root_id);
+    if is_new_root {
+        roots.push(task.root_id.clone());
+        if roots.len() > threshold_usize {
+            roots.drain(0..roots.len() - threshold_usize);
+        }
+        deps.store
+            .set_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS, &roots.join(","))?;
+    }
+    let already_frozen = ladder(deps).is_frozen()?;
+    let trips_freeze = !already_frozen && roots.len() >= threshold_usize;
+    block(deps, task, reason, "needs_human", why, false)?;
+    if trips_freeze {
+        for _ in 0..threshold {
+            if ladder(deps).record_root_result(&task.root_id, false)? {
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A root task that reached its merge point resets the consecutive-failure

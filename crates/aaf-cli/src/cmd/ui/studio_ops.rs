@@ -176,6 +176,8 @@ pub(super) fn collect_ops_diagnostics(input: &OpsInput<'_>) -> Value {
     let mut stuck_gating_tasks: Vec<Value> = Vec::new();
     let mut stale_review_tasks: Vec<Value> = Vec::new();
 
+    let mut gate_active_cache: HashMap<String, Option<aaf_engine::throttle::GateActiveInfo>> =
+        HashMap::new();
     for t in input.tasks {
         task_meta.insert(
             t.id.as_str(),
@@ -213,7 +215,44 @@ pub(super) fn collect_ops_diagnostics(input: &OpsInput<'_>) -> Value {
                     rs.iter()
                         .any(|r| r.status == aaf_domain::run::RunStatus::Running)
                 });
-                if !factory_paused || has_run {
+                let gate_active = input.data_dir.and_then(|d| {
+                    gate_active_cache
+                        .entry(t.repo_root.clone())
+                        .or_insert_with(|| {
+                            aaf_engine::throttle::inspect_repo_gate_active(d, &t.repo_root)
+                        })
+                        .as_ref()
+                });
+                if let Some(info) = gate_active {
+                    if info.alive {
+                        // Healthy while actively gating or queued behind a sibling gate,
+                        // but still alert if stuck beyond 2 * STUCK_GATING_HIGH_SECS (1.5h).
+                        if age >= STUCK_GATING_HIGH_SECS.saturating_mul(2) {
+                            let cause = if info.contains_task(&t.id) {
+                                "gating_running"
+                            } else {
+                                "gating_queued_stale"
+                            };
+                            stuck_gating_tasks.push(json!({
+                                "task_id": t.id, "age_secs": age, "severity": "high", "cause": cause,
+                            }));
+                        }
+                    } else if has_run {
+                        stuck_gating_tasks.push(json!({
+                            "task_id": t.id,
+                            "age_secs": age,
+                            "severity": if age >= STUCK_GATING_HIGH_SECS { "high" } else { "medium" },
+                            "cause": "audit_or_worker_running",
+                        }));
+                    } else if !factory_paused {
+                        stuck_gating_tasks.push(json!({
+                            "task_id": t.id,
+                            "age_secs": age,
+                            "severity": "high",
+                            "cause": "orphaned_no_runner",
+                        }));
+                    }
+                } else if !factory_paused || has_run {
                     let sev = if age >= STUCK_GATING_HIGH_SECS {
                         "high"
                     } else {

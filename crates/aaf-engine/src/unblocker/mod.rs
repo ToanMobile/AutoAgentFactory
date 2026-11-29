@@ -9,7 +9,10 @@ pub mod classifier;
 pub mod ladder;
 pub mod proposer;
 
-pub use classifier::{FailureSignal, RerunResult, classify, failure_digest, is_pure_test_failure};
+pub use classifier::{
+    FailureSignal, NO_CHANGE_LOG_TAIL, NO_CHANGE_STUCK_DETAIL, RerunResult, classify,
+    failure_digest, is_clean_no_change_reason, is_pure_test_failure,
+};
 pub use ladder::{Ladder, QuotaRoute, UnblockDecision};
 pub use proposer::{
     AgentSubtaskProposer, PROPOSER_EXECUTOR, SubtaskProposer, parse_plans, validate_plans,

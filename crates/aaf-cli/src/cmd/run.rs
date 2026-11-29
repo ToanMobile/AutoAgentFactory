@@ -4,6 +4,7 @@
 
 mod adopt_wiring;
 mod audit_reserve;
+pub(crate) mod binary_watch;
 mod deps;
 pub(crate) mod detach;
 mod goal;
@@ -401,7 +402,13 @@ pub fn run(args: &RunArgs, ctx: &Ctx) -> CmdResult {
     }
     let _lock = lock;
     let stop_guard = stop::StopFileGuard::arm(&ctx.data_dir, &repo)?;
-    let should_stop = || stop_guard.should_stop();
+    let binary_watch = binary_watch::BinaryWatch::capture_if_supervised();
+    let should_stop = || {
+        stop_guard.should_stop()
+            || binary_watch
+                .as_ref()
+                .is_some_and(binary_watch::BinaryWatch::should_recycle)
+    };
     let meta_task_id = created_task_id
         .clone()
         .or_else(|| std::env::var(detach::DETACHED_TASK_ENV).ok());
@@ -425,6 +432,7 @@ pub fn run(args: &RunArgs, ctx: &Ctx) -> CmdResult {
         &db,
         Arc::clone(&deps.runner),
         Arc::clone(&deps.accounts),
+        sandboxed,
     )?;
     if router.default_implementer.provider_kind == Some(ProviderKind::Antigravity) {
         deps.accounts = Arc::clone(&router.default_implementer.accounts);
@@ -510,7 +518,7 @@ pub fn run(args: &RunArgs, ctx: &Ctx) -> CmdResult {
             {
                 eprintln!("aaf: issue import: {e}");
             }
-            full_gate_tick(&deps);
+            report::full_gate_tick(&deps);
             !stop::sleep_or_stop(AUTO_POLL, &should_stop)
         },
         // What an interrupted run left alive still carries its AAF_RUN_ID or
@@ -556,6 +564,11 @@ pub fn run(args: &RunArgs, ctx: &Ctx) -> CmdResult {
         .field("auto_split_count", json!(auto_split_count));
     out = attach_auto_handover_reports(out, &summary, ctx, &db, &cfg.repo);
     out = stop::apply_stopped_report(out, stop_guard.was_stopped(), &summary);
+    let recycled = !stop_guard.was_stopped()
+        && binary_watch
+            .as_ref()
+            .is_some_and(binary_watch::BinaryWatch::was_triggered);
+    out = binary_watch::apply_recycled_report(out, recycled, &summary);
     if summary.halted.is_some() {
         out = out.field("halt_recorded", json!(true));
     }
@@ -567,26 +580,4 @@ pub fn run(args: &RunArgs, ctx: &Ctx) -> CmdResult {
             .push_str(&format!("\nauto-split: {auto_split_count} root task(s)"));
     }
     Ok(out)
-}
-
-/// The idle full gate on the base branch (`[full_gate]`); only what it did
-/// is printed, a skip is silent.
-fn full_gate_tick(deps: &aaf_engine::factory::Deps) {
-    use aaf_engine::factory::full_gate::{self, Outcome};
-    match full_gate::tick(deps) {
-        Ok(Outcome::Skipped(_)) => {}
-        Ok(Outcome::DocsOnly { sha }) => eprintln!("aaf: full gate: {sha} changed only docs"),
-        Ok(Outcome::Green { sha }) => eprintln!("aaf: full gate: {sha} is green"),
-        Ok(Outcome::Flaky { sha, task_id }) => {
-            eprintln!("aaf: full gate: {sha} has a flaky test, task {task_id}")
-        }
-        Ok(Outcome::Unverified { sha, reasons }) => eprintln!(
-            "aaf: full gate: {sha} could not be verified: {}",
-            reasons.join("; ")
-        ),
-        Ok(Outcome::Red { sha, task_id }) => eprintln!(
-            "aaf: full gate: {sha} is red, task {task_id} opened; auto-merge held until green"
-        ),
-        Err(e) => eprintln!("aaf: full gate: {e}"),
-    }
 }

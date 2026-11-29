@@ -32,6 +32,8 @@ pub struct Router<'a> {
     clock: &'a dyn Clock,
     leases_dir: PathBuf,
     max_concurrent_per_account: u32,
+    oauth_min_ttl_secs: u64,
+    strict_oauth_ttl: bool,
 }
 
 impl<'a> Router<'a> {
@@ -49,7 +51,37 @@ impl<'a> Router<'a> {
             leases_dir: leases_dir.into(),
             // 0 would silently stall the whole factory.
             max_concurrent_per_account: max_concurrent_per_account.max(1),
+            oauth_min_ttl_secs: 0,
+            strict_oauth_ttl: false,
         }
+    }
+
+    /// Prefers Claude OAuth accounts with at least `secs` of remaining lifetime
+    /// (or already inside Claude CLI's refresh window), ranking danger-zone
+    /// accounts last by longest remaining TTL (or omitting them when
+    /// `strict_oauth_ttl` is set).
+    pub fn with_oauth_min_ttl_secs(mut self, secs: u64) -> Self {
+        self.oauth_min_ttl_secs = secs;
+        self
+    }
+
+    /// When `true`, omits danger-zone Claude OAuth accounts instead of falling
+    /// back to them (used by `Sticky` preferred-account pass so it fails over
+    /// to a durable peer).
+    pub fn with_strict_oauth_ttl(mut self, strict: bool) -> Self {
+        self.strict_oauth_ttl = strict;
+        self
+    }
+
+    fn probe_oauth_expiry(&self, profile: &AccountProfile) -> Option<i64> {
+        if Lease::all_slots_leased_ro(
+            &self.leases_dir,
+            &profile.id,
+            self.max_concurrent_per_account,
+        ) {
+            return None;
+        }
+        crate::executors::macos_oauth_refresh::claude_oauth_expiry_ms(Some(&profile.config_dir))
     }
 
     /// Upserts discovered accounts; existing cooldowns are kept by the store.
@@ -89,7 +121,13 @@ impl<'a> Router<'a> {
                 .tokens_since(&state.profile.id, now - FIVE_HOURS)?;
             candidates.push((used, state.profile));
         }
-        candidates.sort_by(|a, b| (a.0, &a.1.id).cmp(&(b.0, &b.1.id)));
+        super::oauth_ttl::filter_and_sort_candidates(
+            &mut candidates,
+            now,
+            self.oauth_min_ttl_secs,
+            self.strict_oauth_ttl,
+            &|p| self.probe_oauth_expiry(p),
+        );
         for (_, profile) in candidates {
             if let Some(lease) = self.acquire_slot(&profile.id)? {
                 return Ok(Some((profile, lease)));
@@ -144,7 +182,13 @@ impl<'a> Router<'a> {
             .len()
             .saturating_mul(self.max_concurrent_per_account as usize);
         if total_ready_slots < 2 {
-            candidates.sort_by(|a, b| (a.0, &a.1.id).cmp(&(b.0, &b.1.id)));
+            super::oauth_ttl::filter_and_sort_candidates(
+                &mut candidates,
+                now,
+                self.oauth_min_ttl_secs,
+                self.strict_oauth_ttl,
+                &|p| self.probe_oauth_expiry(p),
+            );
             for (_, profile) in candidates {
                 if let Some(lease) = self.acquire_slot(&profile.id)? {
                     return Ok(Some((profile, lease)));
@@ -152,7 +196,13 @@ impl<'a> Router<'a> {
             }
             return Ok(None);
         }
-        candidates.sort_by(|a, b| (a.0, &a.1.id).cmp(&(b.0, &b.1.id)));
+        super::oauth_ttl::filter_and_sort_candidates(
+            &mut candidates,
+            now,
+            self.oauth_min_ttl_secs,
+            self.strict_oauth_ttl,
+            &|p| self.probe_oauth_expiry(p),
+        );
         // Serialize the acquire + spare-slot probe across concurrent processes
         // so two repos starting simultaneously cannot both claim the last two
         // slots while each observing the other's slot as still free.

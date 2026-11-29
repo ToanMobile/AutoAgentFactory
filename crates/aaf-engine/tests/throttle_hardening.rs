@@ -257,6 +257,7 @@ fn gradle_pool_caps_concurrent_gradle_at_max_gradle_parallel() {
         cwd: wt3.path(),
         wait_limit_secs: Some(0),
         exec_timeout: None,
+        estimate_rss_bytes: None,
         inherit_stdin: false,
     };
     let got = throttle.run_slot(data.path(), &clock, &job).unwrap();
@@ -321,6 +322,7 @@ fn slot_wait_aborts_immediately_when_watched_parent_pid_differs() {
         cwd: wt.path(),
         wait_limit_secs: None, // unlimited wait, just like PID 17934!
         exec_timeout: None,
+        estimate_rss_bytes: None,
         inherit_stdin: false,
     };
     let started = Instant::now();

@@ -359,7 +359,12 @@ pub struct RouterPool {
 }
 
 impl RouterPool {
-    fn with_router<T>(&self, f: impl FnOnce(&Router<'_>) -> PortResult<T>) -> PortResult<T> {
+    fn with_router_ttl<T>(
+        &self,
+        oauth_min_ttl_secs: u64,
+        strict_oauth_ttl: bool,
+        f: impl FnOnce(&Router<'_>) -> PortResult<T>,
+    ) -> PortResult<T> {
         let view = ProviderView {
             inner: &*self.accounts,
             provider: self.provider,
@@ -370,7 +375,13 @@ impl RouterPool {
             &*self.clock,
             self.leases_dir.clone(),
             self.max_concurrent_per_account,
-        ))
+        )
+        .with_oauth_min_ttl_secs(oauth_min_ttl_secs)
+        .with_strict_oauth_ttl(strict_oauth_ttl))
+    }
+
+    fn with_router<T>(&self, f: impl FnOnce(&Router<'_>) -> PortResult<T>) -> PortResult<T> {
+        self.with_router_ttl(0, false, f)
     }
 
     /// The accounts of this pool's provider, with their cooldowns.
@@ -388,12 +399,21 @@ impl RouterPool {
         &self,
         allow: &dyn Fn(&AccountProfile) -> bool,
     ) -> PortResult<Option<Grant>> {
+        self.acquire_where_with_ttl(allow, 0, false)
+    }
+
+    pub fn acquire_where_with_ttl(
+        &self,
+        allow: &dyn Fn(&AccountProfile) -> bool,
+        oauth_min_ttl_secs: u64,
+        strict_oauth_ttl: bool,
+    ) -> PortResult<Option<Grant>> {
         if self.provider_accounts()?.is_empty() {
             // No account of this provider at all: the agent runs on its
             // default login and nothing is leased.
             return Ok(Some(Grant::new(None, None)));
         }
-        self.with_router(|router| {
+        self.with_router_ttl(oauth_min_ttl_secs, strict_oauth_ttl, |router| {
             let next = router
                 .next_where(allow)
                 .map_err(|e| PortError::Io(e.to_string()))?;
@@ -407,7 +427,7 @@ impl RouterPool {
         &self,
         allow: &dyn Fn(&AccountProfile) -> bool,
     ) -> PortResult<Option<Grant>> {
-        self.acquire_where_reserving_for_auditors(allow, &[])
+        self.acquire_where_reserving_for_auditors_with_ttl(allow, &[], 0, false)
     }
 
     /// Author-aware reservation: preserves at least one free non-author slot
@@ -417,10 +437,20 @@ impl RouterPool {
         allow: &dyn Fn(&AccountProfile) -> bool,
         excluded_auditors: &[Option<String>],
     ) -> PortResult<Option<Grant>> {
+        self.acquire_where_reserving_for_auditors_with_ttl(allow, excluded_auditors, 0, false)
+    }
+
+    pub fn acquire_where_reserving_for_auditors_with_ttl(
+        &self,
+        allow: &dyn Fn(&AccountProfile) -> bool,
+        excluded_auditors: &[Option<String>],
+        oauth_min_ttl_secs: u64,
+        strict_oauth_ttl: bool,
+    ) -> PortResult<Option<Grant>> {
         if self.provider_accounts()?.is_empty() {
             return Ok(Some(Grant::new(None, None)));
         }
-        self.with_router(|router| {
+        self.with_router_ttl(oauth_min_ttl_secs, strict_oauth_ttl, |router| {
             let next = router
                 .next_where_keeping_one_for_auditors(allow, excluded_auditors)
                 .map_err(|e| PortError::Io(e.to_string()))?;

@@ -57,7 +57,7 @@ fn round(world: &World, count: usize) -> Round {
             Ok(Resolution::NeedsPostAudit { .. }) => "needs-post-audit".to_string(),
             Ok(Resolution::Failed(signal)) if signal.gate.is_some() => "gate-failed".to_string(),
             Ok(Resolution::Failed(_)) => "failed".to_string(),
-            Ok(Resolution::Retry) => "retry".to_string(),
+            Ok(Resolution::Retry(_)) => "retry".to_string(),
             Err(error) => format!("error: {error}"),
         };
         answers

@@ -49,6 +49,8 @@ pub struct SlotJob<'a> {
     pub wait_limit_secs: Option<u64>,
     /// Longest runtime once admitted (`None` = unlimited).
     pub exec_timeout: Option<Duration>,
+    /// Cold-start RSS estimate when unmeasured (`None` runs alone until measured).
+    pub estimate_rss_bytes: Option<u64>,
     /// False gives the command an empty stdin: in a process group of its
     /// own it would be stopped for reading the terminal.
     pub inherit_stdin: bool,
@@ -85,6 +87,7 @@ struct Launch<'a> {
     timeout: Duration,
     idle_timeout: Option<Duration>,
     watch_parent_pid: Option<u32>,
+    estimate_rss_bytes: Option<u64>,
     output: Output,
 }
 
@@ -119,6 +122,7 @@ impl Throttle<'_> {
             timeout,
             idle_timeout,
             watch_parent_pid,
+            estimate_rss_bytes,
             output,
         } = launch;
         // Before the wait for a slot: a stopped orphan may keep memory that
@@ -173,7 +177,9 @@ impl Throttle<'_> {
         } else {
             0
         };
-        let Some(admitted) = self.admit_ask_within(data_dir, clock, &ask, &mut budget)? else {
+        let Some(admitted) =
+            self.admit_ask_within_estimate(data_dir, clock, &ask, &mut budget, estimate_rss_bytes)?
+        else {
             return Ok(None);
         };
         command
@@ -469,6 +475,7 @@ impl Throttle<'_> {
             timeout: job.timeout,
             idle_timeout,
             watch_parent_pid: None,
+            estimate_rss_bytes: None,
             output: Output::Tail(job.log_tail_bytes),
         };
         let run = self
@@ -574,6 +581,7 @@ impl Throttle<'_> {
             timeout: job.exec_timeout.unwrap_or(Duration::MAX),
             idle_timeout: None,
             watch_parent_pid,
+            estimate_rss_bytes: job.estimate_rss_bytes,
             output: Output::Passed,
         };
         let run = self.supervise(data_dir, clock, launch, inherited)?;

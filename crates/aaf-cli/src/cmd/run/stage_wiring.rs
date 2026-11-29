@@ -93,6 +93,18 @@ pub(super) fn build_pool_for_provider(
     key: &ProviderKey,
     strict_audit_reserve: bool,
 ) -> Arc<dyn AccountPool> {
+    build_pool_inner(ctx, repo, cfg, db, key, strict_audit_reserve, false)
+}
+
+fn build_pool_inner(
+    ctx: &Ctx,
+    repo: &Path,
+    cfg: &EffectiveConfig,
+    db: &Db,
+    key: &ProviderKey,
+    strict_audit_reserve: bool,
+    sandboxed_writer: bool,
+) -> Arc<dyn AccountPool> {
     let acc = &cfg.global.accounts;
     let provider = key.provider_kind();
     let is_agy = provider == Some(ProviderKind::Antigravity);
@@ -111,6 +123,14 @@ pub(super) fn build_pool_for_provider(
         provider,
     };
     let mut selecting = SelectingPool::new(rp, acc.selection, repo, db_arc);
+    if sandboxed_writer
+        && provider == Some(ProviderKind::ClaudeCode)
+        && cfg.global.safety.deny_macos_keychain != aaf_domain::keychain::KeychainPolicy::Always
+    {
+        let min_ttl =
+            aaf_engine::accounts::oauth_ttl::required_ttl_secs(cfg.repo.run.run_timeout_secs);
+        selecting = selecting.with_oauth_min_ttl_secs(min_ttl);
+    }
     selecting = if is_agy && strict_audit_reserve {
         let has_gating = super::audit_reserve::has_live_gating_for_provider(
             ctx,
@@ -174,6 +194,7 @@ pub(super) fn build_stage_router(
     db: &Db,
     default_runner: Arc<dyn AgentRunner>,
     default_accounts: Arc<dyn AccountPool>,
+    sandboxed: bool,
 ) -> Result<StageRouter, CmdError> {
     let (run, pipe, cross) = (&cfg.repo.run, &cfg.repo.pipeline, &cfg.repo.cross_audit);
     let exec_env = exec_env_for(ctx, cfg);
@@ -202,7 +223,7 @@ pub(super) fn build_stage_router(
         let strict = super::audit_reserve::is_auxiliary_auditor(ctx, cfg, &key);
         let p = pools
             .entry(key.clone())
-            .or_insert_with(|| build_pool_for_provider(ctx, repo, cfg, db, &key, strict));
+            .or_insert_with(|| build_pool_inner(ctx, repo, cfg, db, &key, strict, sandboxed));
         let target = if ro {
             StageTarget::new(eff, c, m, e, r, Arc::clone(p))
         } else {

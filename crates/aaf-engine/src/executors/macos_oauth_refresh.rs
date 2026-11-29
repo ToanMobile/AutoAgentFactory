@@ -250,6 +250,17 @@ fn should_manage_keychain_oauth(
         && !should_deny_macos_keychain(env.keychain_policy, executor, effective_env)
 }
 
+/// Read-only host check of Claude OAuth `expiresAt` (ms) in macOS Keychain for
+/// `config_dir` (returns `None` on non-macOS, when `AAF_DISABLE_OAUTH_REFRESH`
+/// is set, for API-key accounts, or if unreadable/no refresh token so non-OAuth
+/// setups are never blocked).
+pub fn claude_oauth_expiry_ms(config_dir: Option<&str>) -> Option<i64> {
+    if oauth_refresh_disabled() {
+        return None;
+    }
+    macos_impl::read_claude_oauth_expiry_for_dir(config_dir)
+}
+
 /// Proactively refreshes a Claude OAuth token on the host if its Keychain entry
 /// exists, has a refresh token, and is expired or expiring within 10 minutes.
 /// Returns the observed Keychain `expiresAt` (ms) after preflight.
@@ -359,6 +370,9 @@ use host as macos_impl;
 mod macos_impl {
     use super::*;
 
+    pub(super) fn read_claude_oauth_expiry_for_dir(_: Option<&str>) -> Option<i64> {
+        None
+    }
     pub(super) fn preflight_claude_impl(
         _: &str,
         _: &ExecEnv,

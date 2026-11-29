@@ -6,6 +6,7 @@
 pub mod admit;
 pub mod daemons;
 mod drain;
+pub mod gate_live;
 pub mod heavy;
 pub mod idle;
 pub mod inspect;
@@ -33,6 +34,9 @@ use aaf_domain::config::MachineConfig;
 
 pub use admit::{Ask, DRAIN_AFTER_SECS};
 pub use daemons::BuildDaemon;
+pub use gate_live::{
+    GateActiveGuard, GateActiveInfo, inspect_repo_gate_active, prune_stale_markers,
+};
 pub use heavy::{
     HeavyTool, heavy_tool, heavy_tool_argv, stats_command_family, stats_command_family_argv,
     unqueued_heavy_tool,
@@ -83,6 +87,13 @@ pub enum Progress<'a> {
         pr_number: u64,
         waited_secs: u64,
         timeout_secs: u64,
+    },
+    /// The command acquired a heavy slot after waiting; emitted before spawn
+    /// so downstream timeout classifiers distinguish wait-time stalls from hangs.
+    Admitted {
+        label: &'a str,
+        slot: usize,
+        waited_secs: u64,
     },
     /// The running command was stopped under critical memory pressure.
     Paused {

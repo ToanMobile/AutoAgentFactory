@@ -90,6 +90,14 @@ fn early_blocks(evidence: &Evidence<'_>) -> Vec<String> {
     reasons
 }
 
+pub(crate) fn command_timed_out_reason(name: &str) -> String {
+    format!("command {name} timed out")
+}
+
+pub(crate) fn command_failed_exit_reason(name: &str, code: i32) -> String {
+    format!("command {name} failed (exit {code})")
+}
+
 /// `Blocked` wins over `Unverified`; `Clear` needs no reason at all.
 pub(crate) fn decide(evidence: &Evidence<'_>) -> (GateStatus, Vec<String>) {
     let mut reasons = early_blocks(evidence);
@@ -98,9 +106,9 @@ pub(crate) fn decide(evidence: &Evidence<'_>) -> (GateStatus, Vec<String>) {
         Some(results) => {
             for result in results.iter().filter(|result| !result.passed()) {
                 reasons.push(if result.timed_out {
-                    format!("command {} timed out", result.name)
+                    command_timed_out_reason(&result.name)
                 } else if let Some(code) = result.exit_code {
-                    format!("command {} failed (exit {code})", result.name)
+                    command_failed_exit_reason(&result.name, code)
                 } else {
                     format!("command {} was killed by a signal", result.name)
                 });

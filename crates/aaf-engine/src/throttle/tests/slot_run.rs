@@ -52,6 +52,7 @@ fn job<'a>(cwd: &'a Path, argv: &'a [OsString], wait_limit_secs: Option<u64>) ->
         cwd,
         wait_limit_secs,
         exec_timeout: None,
+        estimate_rss_bytes: None,
         inherit_stdin: false,
     }
 }
@@ -286,9 +287,60 @@ fn measured_build_tool_shares_slots_when_exclusive_build_tools_is_false() {
         cwd: work.path(),
         wait_limit_secs: Some(1),
         exec_timeout: None,
+        estimate_rss_bytes: None,
         inherit_stdin: false,
     };
     assert!(run(&rig, data.path(), &unmeasured_job).is_none());
+
+    // With a cold-start estimate_rss_bytes, an unmeasured command takes a single
+    // shared slot instead of draining/locking all slots exclusively.
+    let estimated_job = SlotJob {
+        repo_id: REPO,
+        label: "qa-release-run",
+        argv: &argv(&["/bin/sh", "-c", "true"]),
+        cwd: work.path(),
+        wait_limit_secs: Some(0),
+        exec_timeout: None,
+        estimate_rss_bytes: Some(2 * 1024 * 1024 * 1024),
+        inherit_stdin: false,
+    };
+    let done = run(&rig, data.path(), &estimated_job);
+    assert!(done.is_some(), "estimated unmeasured job must share slot 1");
+    assert_eq!(done.unwrap().slot, 1);
+
+    // Overflowing / huge estimate (> 64 GiB) falls back to exclusive (refused while slot 0 held).
+    let huge_job = SlotJob {
+        repo_id: REPO,
+        label: "qa-huge",
+        argv: &argv(&["/bin/sh", "-c", "true"]),
+        cwd: work.path(),
+        wait_limit_secs: Some(0),
+        exec_timeout: None,
+        estimate_rss_bytes: Some(u64::MAX),
+        inherit_stdin: false,
+    };
+    assert!(run(&rig, data.path(), &huge_job).is_none());
+
+    // Tiny estimate (1 MiB) is clamped up to MIN_ESTIMATE_RSS_BYTES (2 GiB):
+    // when only 1 GiB is free, sharing MUST be refused.
+    let mut low_ram_rig = Rig::calm();
+    low_ram_rig.machine.max_heavy_parallel = 2;
+    low_ram_rig.machine.exclusive_build_tools = false;
+    low_ram_rig.probe.free.set(vec![Some(1024 * 1024 * 1024)]);
+    let tiny_job = SlotJob {
+        repo_id: REPO,
+        label: "qa-tiny-bypass",
+        argv: &argv(&["/bin/sh", "-c", "true"]),
+        cwd: work.path(),
+        wait_limit_secs: Some(0),
+        exec_timeout: None,
+        estimate_rss_bytes: Some(1024 * 1024),
+        inherit_stdin: false,
+    };
+    assert!(
+        run(&low_ram_rig, data.path(), &tiny_job).is_none(),
+        "--estimate-mb 1 must be clamped to >= 2 GiB and refused when only 1 GiB is free"
+    );
 }
 
 #[test]

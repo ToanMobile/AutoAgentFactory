@@ -33,9 +33,7 @@ use crate::git::TaskWorktree;
 use crate::hook_settings;
 use crate::plan_debate::prompt::format_plan_for_implementer;
 use crate::plan_debate::state::DebateRole;
-use crate::unblocker::{FailureSignal, PROPOSER_EXECUTOR};
-
-const NO_CHANGE: &str = "the agent run ended without changing anything on the branch";
+use crate::unblocker::{FailureSignal, NO_CHANGE_LOG_TAIL as NO_CHANGE, PROPOSER_EXECUTOR};
 
 pub(crate) fn run_job(
     deps: &Deps,
@@ -284,6 +282,17 @@ pub(super) fn begin_run_with(
 }
 
 pub(super) fn should_charge_wall(outcome: &AgentOutcome) -> bool {
+    // Host-side macOS Keychain OAuth refresh recovery is an infrastructure
+    // event outside the agent's control: record its tokens, but never burn the
+    // task's wall-clock budget for it unless the run also timed out.
+    if !outcome.timed_out
+        && outcome
+            .infra
+            .as_ref()
+            .is_some_and(|i| i.kind == aaf_domain::ports::InfraKind::OAuthRefreshed)
+    {
+        return false;
+    }
     outcome.timed_out
         || (outcome.infra.is_none() && outcome.limit_hit.is_none())
         || outcome.tokens_in > 0

@@ -267,8 +267,15 @@ pub(crate) fn run_auditor_turn(
         RunStatus::Failed
     };
     let tokens = (report.tokens_in, report.tokens_out);
-    let charge_wall =
-        any_timed_out || (infra.is_none() && limit_hit.is_none()) || tokens.0 > 0 || tokens.1 > 0;
+    let is_oauth_refreshed = !any_timed_out
+        && infra
+            .as_ref()
+            .is_some_and(|i| i.kind == InfraKind::OAuthRefreshed);
+    let charge_wall = !is_oauth_refreshed
+        && (any_timed_out
+            || (infra.is_none() && limit_hit.is_none())
+            || tokens.0 > 0
+            || tokens.1 > 0);
     worker::end_run(
         deps,
         task,

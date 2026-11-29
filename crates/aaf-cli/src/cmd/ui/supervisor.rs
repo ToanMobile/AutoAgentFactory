@@ -29,8 +29,9 @@ use super::supervisor_mode::{
 pub(super) use super::supervisor_ops::runner_env;
 use super::supervisor_ops::{
     PersistedState, WorkerSlot, collect_cost_paused_repos, collect_running_repo_paths,
-    is_repo_allowed, is_repo_lock_held, normalize_repo_key, read_persisted, spawn_repo_runner,
-    stop_children_unlocked, sync_caffeinate_child, write_persisted,
+    exe_is_ready, exe_stamp_changed, is_repo_allowed, is_repo_lock_held, normalize_repo_key,
+    read_persisted, spawn_repo_runner, stop_children_unlocked, sync_caffeinate_child,
+    write_persisted,
 };
 use crate::cmd::board::store::SharedRoDb;
 use crate::ctx::Ctx;
@@ -54,6 +55,7 @@ struct Inner {
 
 pub(super) struct UiSupervisor {
     ctx: Ctx,
+    exe_path: Option<PathBuf>,
     scoped_repo: Option<String>,
     ro_db: SharedRoDb,
     state_path: PathBuf,
@@ -85,6 +87,7 @@ impl UiSupervisor {
         });
         let sup = Arc::new(Self {
             ro_db: SharedRoDb::for_ctx(&ctx),
+            exe_path: std::env::current_exe().ok(),
             ctx,
             scoped_repo: scoped,
             state_path,
@@ -168,7 +171,7 @@ impl UiSupervisor {
     fn reap_workers(&self) {
         let rapid_ok = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            reap_finished_raw(&mut guard)
+            reap_finished_raw(&mut guard, self.exe_path.as_deref())
         };
         if rapid_ok.is_empty() {
             return;
@@ -405,7 +408,7 @@ fn tick(sup: &UiSupervisor) {
     };
     let mut candidate_repos: BTreeSet<String> = work.keys().cloned().collect();
 
-    let Ok(exe) = std::env::current_exe() else {
+    let Some(exe) = sup.exe_path.as_deref().filter(|p| exe_is_ready(p)) else {
         return;
     };
     let cost_paused_repos = collect_cost_paused_repos(&sup.ctx, &db, &candidate_repos);
@@ -436,7 +439,7 @@ fn tick(sup: &UiSupervisor) {
             RepoAction::RequestStop => {
                 let _ = request_graceful_stop(&sup.ctx.data_dir, &repo);
             }
-            RepoAction::Spawn(mode) => match spawn_repo_runner(&exe, &sup.ctx, &repo, mode) {
+            RepoAction::Spawn(mode) => match spawn_repo_runner(exe, &sup.ctx, &repo, mode) {
                 Ok(slot) => {
                     guard.workers.insert(repo, slot);
                 }
@@ -463,12 +466,13 @@ fn record_failure(inner: &mut Inner, repo: String, max_secs: u64) {
 
 /// Reaps exited workers. Returns repos that exited `0` faster than `RAPID_EXIT_SECS`
 /// so the caller can check outside the mutex whether work still remains.
-fn reap_finished_raw(inner: &mut Inner) -> Vec<String> {
+fn reap_finished_raw(inner: &mut Inner, exe: Option<&Path>) -> Vec<String> {
     let mut done = Vec::new();
     for (repo, slot) in &mut inner.workers {
         if let Ok(Some(status)) = slot.child.try_wait() {
             let rapid = slot.spawned_at.elapsed() < Duration::from_secs(RAPID_EXIT_SECS);
-            done.push((repo.clone(), status.success(), rapid));
+            let recycled = status.success() && exe_stamp_changed(exe, &slot.exe_stamp);
+            done.push((repo.clone(), status.success(), rapid && !recycled));
         }
     }
     let mut rapid_ok = Vec::new();
@@ -558,6 +562,7 @@ mod tests {
             repo_name: "demo-repo".into(),
             spawned_at,
             mode: RunnerMode::Drain,
+            exe_stamp: None,
         }
     }
 
@@ -570,7 +575,7 @@ mod tests {
         // 1. Rapid exit 0 while gating tasks remain -> backoff capped at GATING_MAX_BACKOFF_SECS.
         for _ in 0..5 {
             inner.workers.insert(repo.clone(), slot_at(Instant::now()));
-            assert_eq!(reap_finished_raw(&mut inner), vec![repo.clone()]);
+            assert_eq!(reap_finished_raw(&mut inner, None), vec![repo.clone()]);
             apply_rapid_exit_outcomes(&mut inner, vec![(repo.clone(), true, true)]);
         }
         assert_eq!(inner.failures.get(&repo), Some(&5));
@@ -579,7 +584,7 @@ mod tests {
 
         // 2. Rapid exit 0 when repo drained cleanly -> clears backoff.
         inner.workers.insert(repo.clone(), slot_at(Instant::now()));
-        assert_eq!(reap_finished_raw(&mut inner), vec![repo.clone()]);
+        assert_eq!(reap_finished_raw(&mut inner, None), vec![repo.clone()]);
         apply_rapid_exit_outcomes(&mut inner, vec![(repo.clone(), false, false)]);
         assert!(!inner.failures.contains_key(&repo) && !inner.backoff_until.contains_key(&repo));
 
@@ -589,7 +594,7 @@ mod tests {
             peer,
             slot_at(Instant::now() - Duration::from_secs(RAPID_EXIT_SECS + 1)),
         );
-        assert!(reap_finished_raw(&mut inner).is_empty());
+        assert!(reap_finished_raw(&mut inner, None).is_empty());
         assert!(!inner.backoff_until.contains_key(&repo));
     }
 }

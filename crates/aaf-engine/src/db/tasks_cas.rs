@@ -5,7 +5,9 @@ use aaf_domain::blocked::BlockedReason;
 use aaf_domain::budget::RootBudget;
 use aaf_domain::dag;
 use aaf_domain::event::{EventKind, FactoryEvent};
-use aaf_domain::ports::{META_CONSECUTIVE_ROOT_FAILS, PortError, PortResult};
+use aaf_domain::ports::{
+    META_CONSECUTIVE_NO_CHANGE_ROOTS, META_CONSECUTIVE_ROOT_FAILS, PortError, PortResult,
+};
 use aaf_domain::task::{Task, TaskState};
 use rusqlite::{OptionalExtension, params};
 
@@ -176,12 +178,16 @@ impl Db {
                 .map_err(sql_err)?;
             }
             if task_id == root_id {
-                tx.prepare_cached(
-                    "INSERT INTO meta (key, value) VALUES (?1, ?2) \
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                )
-                .and_then(|mut stmt| stmt.execute(params![META_CONSECUTIVE_ROOT_FAILS, "0"]))
-                .map_err(sql_err)?;
+                let mut stmt = tx
+                    .prepare_cached(
+                        "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    )
+                    .map_err(sql_err)?;
+                stmt.execute(params![META_CONSECUTIVE_ROOT_FAILS, "0"])
+                    .map_err(sql_err)?;
+                stmt.execute(params![META_CONSECUTIVE_NO_CHANGE_ROOTS, ""])
+                    .map_err(sql_err)?;
             }
             Ok(true)
         })

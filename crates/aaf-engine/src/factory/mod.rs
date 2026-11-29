@@ -169,6 +169,7 @@ pub trait Store:
         }
         if task.id == task.root_id {
             self.set_meta(aaf_domain::ports::META_CONSECUTIVE_ROOT_FAILS, "0")?;
+            self.set_meta(aaf_domain::ports::META_CONSECUTIVE_NO_CHANGE_ROOTS, "")?;
         }
         Ok(true)
     }

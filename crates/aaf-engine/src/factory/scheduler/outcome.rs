@@ -17,7 +17,7 @@ use aaf_domain::task::{Task, TaskState};
 use serde_json::json;
 
 use super::dispatch::WorkerLane;
-use super::{GateStats, MAX_GATE_RETRIES, Msg, Scheduler, TickBoard, judge_round};
+use super::{GateStats, Msg, Scheduler, TickBoard, judge_round};
 use crate::factory::finish::Resolution;
 use crate::factory::ports::{AccountPool, Purpose};
 use crate::factory::stage_router::{ProviderKey, StageRouter};
@@ -68,6 +68,9 @@ impl Scheduler<'_> {
     pub(super) fn clear_gating(&mut self, task_id: &str) {
         self.gating_in_flight.remove(task_id);
         self.state.gate_retries.remove(task_id);
+        self.state.gate_transient_retries.remove(task_id);
+        self.state.gate_slot_retries.remove(task_id);
+        self.state.gate_retry_after.remove(task_id);
         self.state.pre_audits.remove(task_id);
     }
 
@@ -261,25 +264,11 @@ impl Scheduler<'_> {
                     });
                 }
             }
-            Ok(Resolution::Retry) => {
+            Ok(Resolution::Retry(kind)) => {
                 if stopping {
                     self.clear_gating(&job.task_id);
                 } else {
-                    let count = self
-                        .state
-                        .gate_retries
-                        .entry(job.task_id.clone())
-                        .or_default();
-                    *count += 1;
-                    if *count > MAX_GATE_RETRIES {
-                        self.clear_gating(&job.task_id);
-                        let why =
-                            format!("gate/merge retried {MAX_GATE_RETRIES} times without landing");
-                        unblock::block_untried(self.deps, &job.task_id, &why)?;
-                        self.summary.blocked.push(job.task_id);
-                    } else {
-                        self.queue_gate(job)?;
-                    }
+                    self.handle_gate_retry(job, kind)?;
                 }
             }
             Err(error) => {
@@ -342,7 +331,7 @@ impl Scheduler<'_> {
             .copied()
             .chain(self.state.default_wait_until.values().copied())
             .min();
-        match earliest {
+        let mut wake = match earliest {
             Some(deadline) => {
                 let secs = deadline.saturating_sub(now);
                 if secs <= 0 {
@@ -352,7 +341,20 @@ impl Scheduler<'_> {
                 }
             }
             None => MAX_WAKE,
+        };
+        if let Some(earliest_retry) = self
+            .state
+            .gate_retry_after
+            .values()
+            .map(|(at, _)| *at)
+            .min()
+        {
+            let rem = earliest_retry
+                .saturating_duration_since(std::time::Instant::now())
+                .clamp(MIN_WAKE, MAX_WAKE);
+            wake = wake.min(rem);
         }
+        wake
     }
 }
 

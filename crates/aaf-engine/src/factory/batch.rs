@@ -160,7 +160,14 @@ impl Batcher<'_> {
         match verdict {
             Verdict::Red(receipt) => {
                 all = false;
-                self.bisect(&merged, &receipt);
+                if super::finish::is_transient_slot_starvation(&receipt) {
+                    // Never bisect transient heavy-slot starvation: solo runs would
+                    // succeed once the slot frees and fabricate a phantom combination
+                    // conflict (`fails only in combination with: ...`).
+                    self.spread(&merged, &Verdict::Red(receipt), base);
+                } else {
+                    self.bisect(&merged, &receipt);
+                }
             }
             Verdict::Clear(_) => self.spread(&merged, &verdict, base),
             Verdict::Unverified(_) | Verdict::Error(_) => {

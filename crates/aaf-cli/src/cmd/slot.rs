@@ -49,6 +49,9 @@ pub struct SlotArgs {
     /// Kill the command's process group with exit 124 if it runs longer than this.
     #[arg(long, value_name = "SECS")]
     exec_timeout: Option<u64>,
+    /// Cold-start memory estimate in MiB so an unmeasured host command takes one shared slot instead of draining all slots.
+    #[arg(long, value_name = "MIB")]
+    estimate_mb: Option<u64>,
     /// Keep waiting for a slot even if the spawning parent process exits.
     #[arg(long)]
     detach: bool,
@@ -263,6 +266,10 @@ fn run_command(args: &SlotArgs, ctx: &Ctx) -> Result<i32, CmdError> {
         cwd: &ctx.cwd,
         wait_limit_secs: args.timeout,
         exec_timeout: args.exec_timeout.map(Duration::from_secs),
+        estimate_rss_bytes: args
+            .estimate_mb
+            .filter(|&mb| mb > 0)
+            .map(|mb| mb.saturating_mul(1024 * 1024)),
         inherit_stdin: !ctx.stdin_is_tty,
     };
     let watch_parent_pid = if args.detach {
@@ -426,6 +433,7 @@ mod tests {
             label: Some("sleep-test".into()),
             timeout: None,
             exec_timeout: Some(1),
+            estimate_mb: None,
             detach: false,
             command: vec![
                 program.clone(),
@@ -440,6 +448,7 @@ mod tests {
             label: Some("fast-test".into()),
             timeout: None,
             exec_timeout: Some(5),
+            estimate_mb: None,
             detach: false,
             command: vec![
                 program.clone(),

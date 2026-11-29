@@ -119,6 +119,11 @@ pub(crate) fn progress_line(event: &Progress<'_>) -> String {
             "PR #{pr_number}: waiting for another merge in this repo to finish, \
              {waited_secs}s (timeout {timeout_secs}s)"
         ),
+        Progress::Admitted {
+            label,
+            slot,
+            waited_secs,
+        } => format!("{label}: admitted to heavy slot {slot} after {waited_secs}s"),
         Progress::Paused { label, slot } => {
             format!("{label}: paused under critical memory pressure (slot {slot})")
         }

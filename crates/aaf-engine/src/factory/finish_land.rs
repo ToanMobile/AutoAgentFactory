@@ -452,6 +452,18 @@ pub(super) fn merge(
             MergeOutcome::GateFailed => {
                 let receipt = last_receipt.lock().ok().and_then(|mut slot| slot.take());
                 if let Some(receipt) = receipt {
+                    if super::finish::is_transient_slot_starvation(&receipt) {
+                        let why = receipt.reasons.join("; ");
+                        let fast_exit = super::finish::is_fast_slot_exit(&receipt);
+                        return Ok(Resolution::Retry(
+                            super::finish::GateRetryKind::SlotStarvation {
+                                why,
+                                fast_exit,
+                                receipt: Box::new(receipt),
+                                batch_group: None,
+                            },
+                        ));
+                    }
                     deps.emit(
                         EventKind::GateResult,
                         &task.id,
@@ -482,7 +494,7 @@ pub(super) fn merge(
             }
         }
     }
-    Ok(Resolution::Retry)
+    Ok(Resolution::Retry(super::finish::GateRetryKind::MergeRace))
 }
 
 pub(crate) fn close(deps: &Deps, task: &Task) -> PortResult<()> {

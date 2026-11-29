@@ -6,9 +6,39 @@ use std::path::Path;
 use aaf_domain::ports::Clock;
 
 use super::heavy::HeavyTool;
+use super::paths::is_guest;
 use super::queue::{self, WaitTicket};
 use super::slots::{self, Admission, Busy, DrainGuard, MachineView};
 use super::{Admitted, Backoff, Budget, FRONT_OF_QUEUE_CAP, Pressure, Progress, Throttle, stats};
+
+/// Floor for host `--estimate-mb` cold-start reservations (2 GiB) so a tiny
+/// hint can never bypass shared memory headroom checks.
+pub const MIN_ESTIMATE_RSS_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Ceiling for host `--estimate-mb` (64 GiB); larger or overflowing values fall
+/// back to exclusive (`Unmeasured`) admission instead of wrapping/stalling.
+pub const MAX_ESTIMATE_RSS_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+
+fn resolve_admission_peak(
+    data_dir: &Path,
+    ask: &Ask<'_>,
+    label: &str,
+    estimate_rss_bytes: Option<u64>,
+) -> Option<u64> {
+    let recorded = stats::recorded_peak_for(data_dir, ask.repo_id, label, ask.tool, ask.cmd_family);
+    // Sandboxed guests must never self-declare memory size to bypass Unmeasured.
+    if is_guest(data_dir) {
+        return recorded;
+    }
+    let Some(raw) = estimate_rss_bytes.filter(|&bytes| bytes > 0) else {
+        return recorded;
+    };
+    if raw > MAX_ESTIMATE_RSS_BYTES {
+        return None;
+    }
+    let clamped = raw.max(MIN_ESTIMATE_RSS_BYTES);
+    // An estimate may only raise a reservation, never shrink a measured peak.
+    Some(recorded.map_or(clamped, |peak| peak.max(clamped)))
+}
 
 /// A waiting command reports at most this often while nothing changes.
 const PROGRESS_EVERY_SECS: i64 = 10;
@@ -107,6 +137,19 @@ impl Throttle<'_> {
         clock: &dyn Clock,
         ask: &Ask<'_>,
         budget: &mut Budget,
+    ) -> io::Result<Option<Admitted>> {
+        self.admit_ask_within_estimate(data_dir, clock, ask, budget, None)
+    }
+
+    /// Like [`Throttle::admit_ask_within`], using `estimate_rss_bytes` as a
+    /// cold-start peak RSS seed when no prior measurement exists yet.
+    pub(super) fn admit_ask_within_estimate(
+        &self,
+        data_dir: &Path,
+        clock: &dyn Clock,
+        ask: &Ask<'_>,
+        budget: &mut Budget,
+        estimate_rss_bytes: Option<u64>,
     ) -> io::Result<Option<Admitted>> {
         let label = ask.label;
         let started = clock.now();
@@ -218,13 +261,7 @@ impl Throttle<'_> {
             let slot = loop {
                 // Read again on every attempt: a sibling task of the same repo
                 // may record the first measurement while this one waits.
-                let peak = stats::recorded_peak_for(
-                    data_dir,
-                    ask.repo_id,
-                    label,
-                    ask.tool,
-                    ask.cmd_family,
-                );
+                let peak = resolve_admission_peak(data_dir, ask, label, estimate_rss_bytes);
                 let admission = match peak {
                     Some(peak_rss_bytes) if !ask.exclusive => {
                         Admission::Measured { peak_rss_bytes }
@@ -394,9 +431,17 @@ impl Throttle<'_> {
                     continue;
                 }
             }
+            let waited_secs = if ever_waited { waited(clock.now()) } else { 0 };
+            if ever_waited {
+                (self.progress)(&Progress::Admitted {
+                    label,
+                    slot: slot.index(),
+                    waited_secs,
+                });
+            }
             return Ok(Some(Admitted {
                 slot,
-                waited_secs: if ever_waited { waited(clock.now()) } else { 0 },
+                waited_secs,
                 degraded,
             }));
         }

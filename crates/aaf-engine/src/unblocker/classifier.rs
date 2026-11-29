@@ -15,6 +15,16 @@ pub use diag::{GATE_DIAG_MAX_CHARS, extract_gate_diagnostics};
 
 /// Consecutive identical failure digests after which a task counts as stuck.
 pub const STUCK_REPEAT_THRESHOLD: u32 = 3;
+/// Fixed `log_tail` recorded when an agent exits 0 without changing the branch.
+pub const NO_CHANGE_LOG_TAIL: &str = "the agent run ended without changing anything on the branch";
+/// Exact `BlockedReason::Stuck` detail for clean zero-diff runs.
+pub const NO_CHANGE_STUCK_DETAIL: &str =
+    "no_change: the agent run ended without changing anything on the branch";
+
+/// True iff `reason` was produced by the clean zero-diff classifier branch.
+pub fn is_clean_no_change_reason(reason: &BlockedReason) -> bool {
+    matches!(reason, BlockedReason::Stuck { detail } if detail == NO_CHANGE_STUCK_DETAIL)
+}
 
 const SUMMARY_MAX_CHARS: usize = 200;
 const DIGEST_TAIL_LINES: usize = 20;
@@ -248,6 +258,15 @@ pub fn classify(signal: &FailureSignal) -> BlockedReason {
         && let Some(detail) = transient_infra_detail(outcome)
     {
         return BlockedReason::Infra { detail };
+    }
+    if signal
+        .outcome
+        .as_ref()
+        .is_some_and(|o| o.succeeded() && o.log_tail.trim() == NO_CHANGE_LOG_TAIL)
+    {
+        return BlockedReason::Stuck {
+            detail: NO_CHANGE_STUCK_DETAIL.to_string(),
+        };
     }
     let digest = failure_digest(signal);
     if signal.same_failure_count >= STUCK_REPEAT_THRESHOLD {

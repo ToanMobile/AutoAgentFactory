@@ -11,8 +11,8 @@ use aaf_domain::gate::{
     Receipt, StoreComplianceReport,
 };
 use aaf_domain::ports::{
-    AgentOutcome, AgentRequest, AgentRunner, Clock, LimitHit, META_CONSECUTIVE_ROOT_FAILS,
-    PortResult, TaskStore,
+    AgentOutcome, AgentRequest, AgentRunner, Clock, EventSink, LimitHit,
+    META_CONSECUTIVE_ROOT_FAILS, PortResult, TaskStore,
 };
 use aaf_domain::proof_flow_config::ProofFlow;
 use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
@@ -342,4 +342,257 @@ fn settle_blocks_offline_emulator_without_rework_or_strike_but_reworks_app_prose
     )
     .unwrap();
     assert!(matches!(res_app, Resolution::Failed(_)));
+}
+
+#[test]
+fn settle_retries_transient_slot_starvation_without_rework_or_strike() {
+    use aaf_domain::ports::KvStore;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Db::open(&tmp.path().join("aaf.db")).unwrap();
+    let deps = Deps {
+        store: Arc::new(db.clone()),
+        clock: Arc::new(DummyClock),
+        runner: Arc::new(DummyRunner),
+        accounts: Arc::new(DummyPool),
+        git: Arc::new(DummyGit),
+        gate: Arc::new(DummyGate),
+        notifier: Arc::new(DummyNotifier),
+        settings: Settings {
+            repo_root: "/repo".into(),
+            repo: RepoConfig::default(),
+            max_parallel: 1,
+            auto_merge: true,
+            sandboxed: false,
+            hook_required: false,
+            agent_path: Default::default(),
+            mobile: false,
+            data_dir: tmp.path().to_path_buf(),
+            home: tmp.path().to_path_buf(),
+            owner_github_allowlist: Vec::new(),
+        },
+    };
+    let stats = GateStats::default();
+    let mut round = Round::solo(&stats);
+    let mk_task = |id: &str| {
+        let mut t = Task::new_root(
+            id,
+            "/repo",
+            id,
+            ImmutableSpec {
+                description: "d".into(),
+                acceptance: vec!["a".into()],
+            },
+            Priority::P2,
+            1_000,
+        );
+        t.state = TaskState::Gating;
+        db.insert_task(&t).unwrap();
+    };
+    let mk_job = |id: &str| GateJob {
+        task_id: id.into(),
+        worktree: TaskWorktree {
+            path: tmp.path().join(id),
+            branch: format!("aaf/{id}"),
+        },
+        audited: true,
+        cached_receipt: None,
+    };
+
+    // 1. Timed out while waiting on `aaf slot` -> Retry 3x, then block_untried (0 strikes).
+    mk_task("t-slot-wait");
+    let slot_wait_receipt = || {
+        let mut rec = receipt_with_durations(&[1_800_000]);
+        rec.status = GateStatus::Blocked;
+        rec.reasons = vec!["command test_scoped timed out".into()];
+        rec.commands = vec![CommandResult {
+            name: "test_scoped".into(),
+            command: "bash scripts/aaf_scoped_test.sh".into(),
+            exit_code: None,
+            timed_out: true,
+            duration_ms: 1_800_000,
+            log_tail:
+                "aaf slot: ./gradlew: waiting for a heavy slot (every heavy slot is taken), 1787s\n"
+                    .into(),
+        }];
+        rec
+    };
+    let res = settle(
+        &deps,
+        &mk_job("t-slot-wait"),
+        Judged {
+            task_id: "t-slot-wait".into(),
+            verdict: Verdict::Red(slot_wait_receipt()),
+            batch_group: None,
+        },
+        None,
+        &mut round,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            res,
+            Resolution::Retry(super::GateRetryKind::SlotStarvation {
+                fast_exit: false,
+                ..
+            })
+        ),
+        "slot starvation must return typed SlotStarvation retry, not rework"
+    );
+    // Retried slot starvation MUST NOT emit a GateResult event (protects first_pass_gate).
+    let gate_events = db
+        .events_for_task_by_kinds(
+            "t-slot-wait",
+            &[aaf_domain::event::EventKind::GateResult],
+            10,
+        )
+        .unwrap();
+    assert!(
+        gate_events.is_empty(),
+        "retried slot starvation must not poison GateResult telemetry"
+    );
+    assert_eq!(db.get_meta(META_CONSECUTIVE_ROOT_FAILS).unwrap(), None);
+
+    // 2. Explicit EX_TEMPFAIL (75) from `aaf slot --timeout` -> Retry (using real runner reason format!).
+    mk_task("t-slot-75");
+    let mut rec75 = receipt_with_durations(&[300_000]);
+    rec75.status = GateStatus::Blocked;
+    rec75.reasons = vec!["command test_scoped failed (exit 75)".into()];
+    rec75.commands = vec![CommandResult {
+        name: "test_scoped".into(),
+        command: "bash scripts/aaf_scoped_test.sh".into(),
+        exit_code: Some(75),
+        timed_out: false,
+        duration_ms: 300_000,
+        log_tail: "aaf slot: ./gradlew: no heavy slot within 300s; the command was not started\n"
+            .into(),
+    }];
+    let res75 = settle(
+        &deps,
+        &mk_job("t-slot-75"),
+        Judged {
+            task_id: "t-slot-75".into(),
+            verdict: Verdict::Red(rec75),
+            batch_group: None,
+        },
+        None,
+        &mut round,
+    )
+    .unwrap();
+    assert!(matches!(
+        res75,
+        Resolution::Retry(super::GateRetryKind::SlotStarvation {
+            fast_exit: false,
+            ..
+        })
+    ));
+
+    // 2b. Silent hang AFTER `aaf slot` admitted the command -> real failure, NOT starvation!
+    mk_task("t-admitted-hang");
+    let mut rec_adm = receipt_with_durations(&[1_800_000]);
+    rec_adm.status = GateStatus::Blocked;
+    rec_adm.reasons = vec!["command test_scoped timed out".into()];
+    rec_adm.commands = vec![CommandResult {
+        name: "test_scoped".into(),
+        command: "bash scripts/aaf_scoped_test.sh".into(),
+        exit_code: None,
+        timed_out: true,
+        duration_ms: 1_800_000,
+        log_tail: "aaf slot: ./gradlew: waiting for a heavy slot (every heavy slot is taken), 10s\naaf slot: ./gradlew: admitted to heavy slot 0 after 12s\n".into(),
+    }];
+    let res_adm = settle(
+        &deps,
+        &mk_job("t-admitted-hang"),
+        Judged {
+            task_id: "t-admitted-hang".into(),
+            verdict: Verdict::Red(rec_adm),
+            batch_group: None,
+        },
+        None,
+        &mut round,
+    )
+    .unwrap();
+    assert!(matches!(res_adm, Resolution::Failed(_)));
+
+    // 2c. Mixed receipt with `commands skipped:` MUST NOT be treated as pure starvation.
+    mk_task("t-mixed-skip");
+    let mut rec_skip = slot_wait_receipt();
+    rec_skip
+        .reasons
+        .push("commands skipped: an earlier stage already blocks".into());
+    let res_skip = settle(
+        &deps,
+        &mk_job("t-mixed-skip"),
+        Judged {
+            task_id: "t-mixed-skip".into(),
+            verdict: Verdict::Red(rec_skip),
+            batch_group: None,
+        },
+        None,
+        &mut round,
+    )
+    .unwrap();
+    assert!(matches!(res_skip, Resolution::Failed(_)));
+
+    // 3. Real hung test timeout (not waiting on `aaf slot`) -> Resolution::Failed.
+    mk_task("t-real-timeout");
+    let mut rec_real = receipt_with_durations(&[1_800_000]);
+    rec_real.status = GateStatus::Blocked;
+    rec_real.reasons = vec!["command test_scoped timed out".into()];
+    rec_real.commands = vec![CommandResult {
+        name: "test_scoped".into(),
+        command: "bash scripts/aaf_scoped_test.sh".into(),
+        exit_code: None,
+        timed_out: true,
+        duration_ms: 1_800_000,
+        log_tail: "> Task :app:testDebugUnitTest\nDeadlockTest > hangsForever() STARTED\n".into(),
+    }];
+    let res_real = settle(
+        &deps,
+        &mk_job("t-real-timeout"),
+        Judged {
+            task_id: "t-real-timeout".into(),
+            verdict: Verdict::Red(rec_real),
+            batch_group: None,
+        },
+        None,
+        &mut round,
+    )
+    .unwrap();
+    assert!(matches!(res_real, Resolution::Failed(_)));
+}
+
+#[test]
+fn should_charge_wall_exempts_oauth_refreshed_only_when_not_timed_out() {
+    use aaf_domain::ports::{InfraFailure, InfraKind};
+
+    let base = AgentOutcome {
+        exit_code: Some(1),
+        timed_out: false,
+        tokens_in: 200_000,
+        tokens_out: 15_000,
+        log_tail: String::new(),
+        final_text: String::new(),
+        limit_hit: None,
+        infra: Some(InfraFailure {
+            kind: InfraKind::OAuthRefreshed,
+            raw: "oauth refreshed".into(),
+        }),
+    };
+    assert!(!crate::factory::worker::should_charge_wall(&base));
+
+    let timed_out_oauth = AgentOutcome {
+        timed_out: true,
+        ..base.clone()
+    };
+    assert!(crate::factory::worker::should_charge_wall(&timed_out_oauth));
+
+    let network_infra = AgentOutcome {
+        infra: Some(InfraFailure {
+            kind: InfraKind::Network,
+            raw: "503".into(),
+        }),
+        ..base
+    };
+    assert!(crate::factory::worker::should_charge_wall(&network_infra));
 }

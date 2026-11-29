@@ -168,3 +168,52 @@ fn cost_paused_suppresses_idle_stuck_gating_but_keeps_active_stale_and_probe() {
             .is_empty()
     );
 }
+
+#[test]
+fn active_gate_heartbeat_suppresses_false_idle_gating_only_for_that_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = 200_000_i64;
+    let empty_runs = HashMap::new();
+    let active_diag = json!({
+        "burn_rate": {
+            "cost_paused_until": null,
+            "daily_token_cap": 0,
+            "tokens_last_24h": 0,
+            "factory_frozen": false,
+            "global_frozen": false,
+            "repo_probing": false
+        }
+    });
+    let mut t1 = gating_task("t-repo-a-1", now - 2_000);
+    t1.repo_root = "/repo-a".into();
+    let mut t2 = gating_task("t-repo-a-2", now - 2_500);
+    t2.repo_root = "/repo-a".into();
+    let mut t3 = gating_task("t-repo-b-1", now - 2_500);
+    t3.repo_root = "/repo-b".into();
+    let tasks = vec![t1, t2, t3];
+
+    let _guard = aaf_engine::throttle::GateActiveGuard::enter(dir.path(), "/repo-a", "t-repo-a-1");
+    let report = empty_report(ReportWindow {
+        since: Some(now - 86_400),
+        now,
+    });
+    let out = collect_ops_diagnostics(&OpsInput {
+        data_dir: Some(dir.path()),
+        tasks: &tasks,
+        runs_by_task: &empty_runs,
+        events: &[],
+        accounts: &[],
+        report: &report,
+        token_diagnostics: &active_diag,
+        breakdown: &[],
+        blocked_upstream: &[],
+        since: Some(now - 86_400),
+        now,
+    });
+    let stuck = out["speed"]["stuck_gating_tasks"].as_array().unwrap();
+    // Both repo-a tasks (running + queued behind sibling) are healthy -> 0 anomalies for repo-a.
+    // Only repo-b (no active gate marker) reports idle_post_gate_no_run.
+    assert_eq!(stuck.len(), 1, "{stuck:?}");
+    assert_eq!(stuck[0]["task_id"], "t-repo-b-1");
+    assert_eq!(stuck[0]["cause"], "idle_post_gate_no_run");
+}

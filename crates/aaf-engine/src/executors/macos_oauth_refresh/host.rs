@@ -1,20 +1,49 @@
 //! macOS host-side OAuth refresh execution under minimal Seatbelt + file locks.
 
+use std::collections::HashMap;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::seatbelt::{build_host_sandbox_cmd, lookup_env, validate_host_bin};
 use super::{ExecEnv, claude_keychain_service, parse_claude_oauth_expiry_ms, sha256_prefix_hex};
 use crate::process::run_with_timeout;
 
 /// Refresh Claude OAuth proactively when the Keychain access token expires
-/// within 10 minutes.
-const CLAUDE_REFRESH_LEAD_MS: i64 = 10 * 60 * 1000;
+/// within 4 minutes (safely inside Claude Code CLI's ~5m auto-refresh window).
+const CLAUDE_REFRESH_LEAD_MS: i64 = 4 * 60 * 1000;
+
+/// Process-local TTL for read-only Keychain expiry probes so the scheduler
+/// loop does not spawn `/usr/bin/security` on every poll tick.
+const EXPIRY_CACHE_TTL: Duration = Duration::from_secs(30);
+
+type ExpiryCache = Mutex<HashMap<String, (Instant, Option<i64>)>>;
+static CLAUDE_EXPIRY_CACHE: OnceLock<ExpiryCache> = OnceLock::new();
+
+fn expiry_cache() -> &'static ExpiryCache {
+    CLAUDE_EXPIRY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn update_expiry_cache(service: &str, value: Option<i64>) {
+    let mut guard = match expiry_cache().lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    guard.insert(service.to_string(), (Instant::now(), value));
+}
+
+fn invalidate_expiry_cache(service: &str) {
+    let mut guard = match expiry_cache().lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    guard.remove(service);
+}
 
 /// Minimum remaining lifetime required after a host refresh to treat it as valid.
 const CLAUDE_REFRESH_MIN_VALID_MS: i64 = 60 * 1000;
@@ -327,6 +356,30 @@ fn run_claude_host_ping(
         .is_some_and(|fin| fin.status.is_some_and(|st| st.success()))
 }
 
+pub(super) fn read_claude_oauth_expiry_for_dir(config_dir: Option<&str>) -> Option<i64> {
+    let env = ExecEnv::from_process();
+    let home = matches_real_host_home(&env)?;
+    if config_dir.is_none() && !home.join(".claude").is_dir() {
+        return None;
+    }
+    let service = claude_keychain_service(config_dir);
+    {
+        let guard = match expiry_cache().lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if let Some(&(at, cached)) = guard.get(&service)
+            && at.elapsed() < EXPIRY_CACHE_TTL
+        {
+            return cached;
+        }
+    }
+    let fresh =
+        read_claude_expiry_ms(&env, &service).and_then(|(exp, has_ref)| has_ref.then_some(exp));
+    update_expiry_cache(&service, fresh);
+    fresh
+}
+
 pub(super) fn preflight_claude_impl(
     claude_bin: &str,
     env: &ExecEnv,
@@ -339,11 +392,14 @@ pub(super) fn preflight_claude_impl(
     }
     let service = claude_keychain_service(config_dir);
     let (expires_at, has_refresh) = read_claude_expiry_ms(env, &service)?;
+    update_expiry_cache(&service, has_refresh.then_some(expires_at));
     if !has_refresh || expires_at > now_ms().saturating_add(CLAUDE_REFRESH_LEAD_MS) {
         return Some(expires_at);
     }
     let lock_name = format!("claude-{}.lock", sha256_prefix_hex(&service, 8));
-    let Some(mut lock) = CrossProcessLock::try_acquire(env, &lock_name) else {
+    let Some(mut lock) =
+        CrossProcessLock::acquire_with_timeout(env, &lock_name, REACTIVE_LOCK_TIMEOUT)
+    else {
         return Some(expires_at);
     };
     if let Some(Stamp::Err(ts)) = lock.read_stamp()
@@ -351,20 +407,27 @@ pub(super) fn preflight_claude_impl(
     {
         return Some(expires_at);
     }
-    let before = read_claude_expiry_ms(env, &service).map(|(e, _)| e);
+    let before_pair = read_claude_expiry_ms(env, &service);
+    let before = before_pair.map(|(e, _)| e);
     if before.is_some_and(|e| e > now_ms().saturating_add(CLAUDE_REFRESH_LEAD_MS)) {
+        update_expiry_cache(&service, before_pair.and_then(|(e, r)| r.then_some(e)));
         return before;
     }
-    let _ = run_claude_host_ping(claude_bin, env, &home, task_cwd, config_dir);
-    let after = read_claude_expiry_ms(env, &service).map(|(e, _)| e);
-    let refreshed = after.is_some_and(|e| {
-        e > now_ms().saturating_add(CLAUDE_REFRESH_MIN_VALID_MS) && before.is_none_or(|b| e > b)
-    });
-    lock.write_stamp(if refreshed {
-        Stamp::Ok(now_secs())
-    } else {
-        Stamp::Err(now_secs())
-    });
+    let ping_ok = run_claude_host_ping(claude_bin, env, &home, task_cwd, config_dir);
+    invalidate_expiry_cache(&service);
+    let after_pair = read_claude_expiry_ms(env, &service);
+    let after = after_pair.map(|(e, _)| e);
+    update_expiry_cache(&service, after_pair.and_then(|(e, r)| r.then_some(e)));
+    let now = now_ms();
+    let still_valid = after.is_some_and(|e| e > now.saturating_add(CLAUDE_REFRESH_MIN_VALID_MS));
+    let refreshed = still_valid && before.is_none_or(|b| after.is_some_and(|e| e > b));
+    if refreshed {
+        lock.write_stamp(Stamp::Ok(now_secs()));
+    } else if !(ping_ok && still_valid) {
+        // Avoid poisoning preflight with a 5m Err backoff when Claude CLI exited 0
+        // on a still-valid token whose own refresh threshold had not been crossed yet.
+        lock.write_stamp(Stamp::Err(now_secs()));
+    }
     after
 }
 
@@ -390,6 +453,7 @@ pub(super) fn refresh_claude_now_impl(
     if let Some((exp, _)) = current
         && exp > lead_cut
     {
+        update_expiry_cache(&service, Some(exp));
         // Only treat as recovered if a peer strictly advanced expiry since pre-run.
         return pre_run_expiry_ms.is_some_and(|before| exp > before);
     }
@@ -402,9 +466,12 @@ pub(super) fn refresh_claude_now_impl(
     // Re-read Keychain regardless of ping exit code: Claude may have saved the
     // refreshed token before a subsequent inference call failed.
     let _ = run_claude_host_ping(claude_bin, env, &home, task_cwd, config_dir);
+    invalidate_expiry_cache(&service);
+    let after = read_claude_expiry_ms(env, &service);
+    update_expiry_cache(&service, after.and_then(|(e, r)| r.then_some(e)));
     let min_valid = now_ms().saturating_add(CLAUDE_REFRESH_MIN_VALID_MS);
-    let refreshed = read_claude_expiry_ms(env, &service).is_some_and(|(after, _)| {
-        after > min_valid && baseline.map_or(current.is_none(), |b| after > b)
+    let refreshed = after.is_some_and(|(after_ms, _)| {
+        after_ms > min_valid && baseline.map_or(current.is_none(), |b| after_ms > b)
     });
     lock.write_stamp(if refreshed {
         Stamp::Ok(now_secs())

@@ -5,6 +5,7 @@ mod adopt;
 mod cost_guard;
 mod dispatch;
 pub(super) mod dual_coord;
+mod gate_retry;
 mod halt;
 mod outcome;
 
@@ -155,6 +156,9 @@ pub(super) struct LoopState {
     pub(super) started: HashSet<String>,
     pub(super) restarts: HashMap<(String, ProviderKey), usize>,
     gate_retries: HashMap<String, u32>,
+    gate_transient_retries: HashMap<String, u32>,
+    gate_slot_retries: HashMap<String, u32>,
+    pub(super) gate_retry_after: HashMap<String, (Instant, GateJob)>,
     pub(super) transient_retries: HashMap<String, u32>,
     pub(super) oauth_retries: HashMap<String, u32>,
     pub(super) default_wait_until: HashMap<ProviderKey, i64>,
@@ -251,6 +255,8 @@ impl<'a> Scheduler<'a> {
             let paused = gate == CostGate::Paused;
             let halted = self.summary.halted.is_some();
             let stopping = self.is_stopping();
+            let abort_retries = stopping || frozen || halted || paused;
+            self.dispatch_due_gate_retries(abort_retries)?;
             if !frozen && !halted && !paused && !stopping {
                 let _woken = self
                     .deps
@@ -264,14 +270,17 @@ impl<'a> Scheduler<'a> {
             }
             let coding_limit = self.coding_parallel_limit();
             let aux_limit = self.aux_parallel_limit();
-            if self.state.total_active() > 0 || self.state.in_gate > 0 {
-                let poll_for_work = self.mode == Mode::Auto
+            let pending_gate_retries = !abort_retries && !self.state.gate_retry_after.is_empty();
+            if self.state.total_active() > 0 || self.state.in_gate > 0 || pending_gate_retries {
+                let poll_for_work = pending_gate_retries
+                    || self.mode == Mode::Auto
                     || (self.mode == Mode::Drain && !self.state.jobs.is_empty());
                 let msg = if poll_for_work
                     && !frozen
                     && !halted
                     && !stopping
-                    && (self.state.coding_active < coding_limit
+                    && (pending_gate_retries
+                        || self.state.coding_active < coding_limit
                         || self.state.aux_active < aux_limit)
                 {
                     match self.msg_rx.recv_timeout(self.next_wake_duration()) {

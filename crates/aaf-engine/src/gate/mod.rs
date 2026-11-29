@@ -9,7 +9,7 @@ pub mod confine;
 pub mod docs_fast;
 mod entry;
 pub mod head_lock;
-mod helpers;
+pub(crate) mod helpers;
 pub mod hidden;
 pub mod oracle;
 pub mod oracle_classify;

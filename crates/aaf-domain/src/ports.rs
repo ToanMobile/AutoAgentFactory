@@ -211,6 +211,9 @@ pub const META_FACTORY_UNFROZEN_AT: &str = "factory_unfrozen_at";
 pub const META_COST_PAUSED_UNTIL: &str = "cost_paused_until";
 /// `meta` key: count of consecutive failed root tasks.
 pub const META_CONSECUTIVE_ROOT_FAILS: &str = "consecutive_root_fails";
+/// `meta` key: comma-separated distinct root IDs that consecutively escalated
+/// with clean 0-diff `NO_CHANGE` (deduplicated per root_id).
+pub const META_CONSECUTIVE_NO_CHANGE_ROOTS: &str = "consecutive_no_change_roots";
 
 /// Filesystem confinement requested for one agent run.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

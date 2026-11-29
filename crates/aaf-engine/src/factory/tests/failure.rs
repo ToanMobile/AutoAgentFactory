@@ -539,3 +539,54 @@ fn proof_only_gate_block_without_host_capture_stops_for_human_without_rework_or_
         world.task("t1").blocked_reason
     );
 }
+
+#[test]
+fn repeated_clean_no_change_skips_proposer_and_does_not_freeze_factory() {
+    let mut world = World::new();
+    world.repo.unblocker.global_freeze_consecutive_fails = 1;
+    world.add("t1");
+    world.git.0.lock().unwrap().no_changes.insert("t1".into());
+    // 1st clean 0-diff -> T3 retry; 2nd -> direct T5 NeedsHuman, no proposer, no freeze.
+    let s1 = world.once();
+    assert_eq!(s1.requeued, vec!["t1"]);
+    let s2 = world.once();
+    assert_eq!(s2.blocked, vec!["t1"]);
+    assert!(!s2.frozen && !is_frozen(&world.db).unwrap());
+    assert!(
+        world
+            .db
+            .runs_for_task("t1")
+            .unwrap()
+            .iter()
+            .all(|r| r.executor != "unblock-proposer")
+    );
+    // Repeated manual unblock of the SAME root `t1` deduplicates and never self-freezes.
+    for _ in 0..2 {
+        world
+            .db
+            .set_state("t1", TaskState::Ready, None, 2000)
+            .unwrap();
+        world
+            .db
+            .append_context_note("t1", "unblocked: retry", 2000)
+            .unwrap();
+        let (_, _) = (world.once(), world.once());
+        assert!(!is_frozen(&world.db).unwrap());
+    }
+    // 3 consecutive distinct clean 0-diff roots trip the global freeze breaker; unfreeze resets it.
+    for id in ["t2", "t3"] {
+        world.add(id);
+        world.git.0.lock().unwrap().no_changes.insert(id.into());
+        let (_, _) = (world.once(), world.once());
+    }
+    assert!(is_frozen(&world.db).unwrap());
+    crate::unblocker::ladder::unfreeze_repo(&world.db, &world.deps().settings.repo_root).unwrap();
+    assert_eq!(
+        world
+            .db
+            .get_meta(aaf_domain::ports::META_CONSECUTIVE_NO_CHANGE_ROOTS)
+            .unwrap()
+            .as_deref(),
+        Some("")
+    );
+}
