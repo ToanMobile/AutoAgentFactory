@@ -1,6 +1,8 @@
 ---
 name: qa-review
-description: AutoAgentFactory automated Pre-PR diff audit, 7 Golden Standards (/100) + MechanicalScore evaluation, acceptance-criteria traceability, edge-case probing, and secret screening (overrides interactive QA skills when AAF_RUN_ID is set).
+description: Automated Pre-PR diff audit, 7 Golden Standards (/100) + MechanicalScore, acceptance-criteria traceability, edge cases, and secret screening.
+triggers: audit, review, pr, diff, acceptance, checklist, golden, mechanical, score
+paths: crates/**, src/**, app/**, lib/**
 ---
 
 # AutoAgentFactory Pre-PR QA Review
@@ -8,7 +10,7 @@ description: AutoAgentFactory automated Pre-PR diff audit, 7 Golden Standards (/
 ## Headless / `AAF_RUN_ID` Mode (Overrides Interactive QA Flows)
 
 When `AAF_RUN_ID` is set, you are running headlessly with no human present. This automated audit discipline **overrides** any user-level interactive Q&A or acceptance-matrix `qa-review` skill:
-- **NEVER** stop to ask clarifying questions, **NEVER** request human confirmation, and **NEVER** invoke blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`).
+- **NEVER** stop to ask clarifying questions, **NEVER** request human confirmation, and **NEVER** invoke blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`, `aaf merge`, `aaf board add|ready|rework|adopt|unblock|unfreeze|approve-plan|undo|steer|split|dep|import-issues|sync-github|cancel`, `aaf skills sync`, `aaf memory add|prune`, `aaf gc`, `aaf handover --out/--open`, `aaf run`, `aaf init`, `aaf plan`, `aaf sop run|init|approve|send-back`, `aaf cockpit|telegram|ui|update|upgrade`).
 - Audit your own diff autonomously against every acceptance criterion below, fix any gap directly in code and tests, run the project's test/lint suite, and commit cleanly on the task branch; the factory runs `aaf gate` and independent cross-audit automatically.
 
 1. **Acceptance Criteria & Diff Completeness**

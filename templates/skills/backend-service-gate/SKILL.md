@@ -1,6 +1,9 @@
 ---
 name: backend-service-gate
 description: Backend/Rust service reliability, bounded timeouts, schema migrations, resource cleanup, and structured PII-free logging.
+triggers: backend, rust, api, database, sqlite, migration, timeout, idempotency, server
+paths: crates/**, src/**, migrations/**, server/**, api/**
+profiles: backend, rust
 ---
 
 # Backend & Systems Service Gate
@@ -17,4 +20,4 @@ description: Backend/Rust service reliability, bounded timeouts, schema migratio
 
 ## Headless / `AAF_RUN_ID` Mode
 
-When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`). Run the repository's own unit, integration, and lint commands directly (wrapping heavy builds via `aaf slot -- <cmd>`) and commit cleanly on the task branch so the factory executes `aaf gate` and cross-audit automatically.
+When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`, `aaf merge`, `aaf board add|ready|rework|adopt|unblock|unfreeze|approve-plan|undo|steer|split|dep|import-issues|sync-github|cancel`, `aaf skills sync`, `aaf memory add|prune`, `aaf gc`, `aaf handover --out/--open`, `aaf run`, `aaf init`, `aaf plan`, `aaf sop run|init|approve|send-back`, `aaf cockpit|telegram|ui|update|upgrade`). Run the repository's own unit, integration, and lint commands directly (wrapping heavy builds synchronously via `aaf slot -- <cmd>`, never polling `Monitor`) and commit cleanly on the task branch so the factory executes `aaf gate` and cross-audit automatically.

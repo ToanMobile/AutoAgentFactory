@@ -1,6 +1,9 @@
 ---
 name: store-compliance
-description: Pre-submission checklist for App Store and Google Play. Use before a release build, a store upload, or a change to manifests, Info.plist, permissions, target SDK, sign-in, payments or account handling in an Android, iOS, Flutter, React Native or Expo app.
+description: App Store and Google Play release checklist for manifests, Info.plist, permissions, target SDK, sign-in, billing, and privacy compliance.
+triggers: playstore, appstore, release, manifest, plist, permission, targetsdk, privacy, billing, compliance
+paths: app/**, android/**, ios/**, Assets/**, AndroidManifest.xml, Info.plist
+profiles: android, ios, flutter, react-native, expo, unity
 ---
 
 # Store compliance
@@ -19,7 +22,7 @@ Skip it for a repo with no mobile target; the gate reports `NOT_APPLICABLE` ther
 
 ## Headless / `AAF_RUN_ID` Mode
 
-When `AAF_RUN_ID` is set, do **not** run `aaf gate` or `aaf approve` (blocked inside the sandbox; the factory runs `aaf gate` automatically after your turn), and do **not** stop to ask questions or wait for human decisions. Inspect manifests, plists, privacy manifests, and source code directly, fix every actionable source-level CRITICAL/WARN issue autonomously, verify with the project's local build/test commands, and list any external store-console items (Play Console declarations, demo account, regional billing enrollment) in your final summary without blocking.
+When `AAF_RUN_ID` is set, do **not** run blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`, `aaf merge`, `aaf board add|ready|rework|adopt|unblock|unfreeze|approve-plan|undo|steer|split|dep|import-issues|sync-github|cancel`, `aaf skills sync`, `aaf memory add|prune`, `aaf gc`, `aaf handover --out/--open`, `aaf run`, `aaf init`, `aaf plan`, `aaf sop run|init|approve|send-back`, `aaf cockpit|telegram|ui|update|upgrade`), and do **not** stop to ask questions or wait for human decisions. Inspect manifests, plists, privacy manifests, and source code directly, fix every actionable source-level CRITICAL/WARN issue autonomously, verify with the project's local build/test commands, and list any external store-console items (Play Console declarations, demo account, regional billing enrollment) in your final summary without blocking.
 
 ## Run the gate (Operator / Interactive Session)
 

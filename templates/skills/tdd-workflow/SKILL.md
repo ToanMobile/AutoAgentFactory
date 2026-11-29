@@ -1,6 +1,8 @@
 ---
 name: tdd-workflow
 description: Paired RED->GREEN regression oracle discipline, surviving-mutant guard, anti-tautology checks, and safe test authoring.
+triggers: test, tdd, regression, oracle, red, green, unit, assert, vacuous, mutant
+paths: crates/**, tests/**, src/**, app/**, lib/**
 ---
 
 # TDD Workflow & Paired Oracle Discipline
@@ -20,4 +22,4 @@ description: Paired RED->GREEN regression oracle discipline, surviving-mutant gu
 
 ## Headless / `AAF_RUN_ID` Mode
 
-When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`). Run the project's own test runner directly for the RED -> GREEN cycle, keep head-locked existing tests untouched unless required by the task spec, and finish cleanly on the task branch so the factory executes `aaf gate` and cross-audit automatically.
+When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`, `aaf merge`, `aaf board add|ready|rework|adopt|unblock|unfreeze|approve-plan|undo|steer|split|dep|import-issues|sync-github|cancel`, `aaf skills sync`, `aaf memory add|prune`, `aaf gc`, `aaf handover --out/--open`, `aaf run`, `aaf init`, `aaf plan`, `aaf sop run|init|approve|send-back`, `aaf cockpit|telegram|ui|update|upgrade`). Run the project's own test runner directly for the RED -> GREEN cycle, keep head-locked existing tests untouched unless required by the task spec, and finish cleanly on the task branch so the factory executes `aaf gate` and cross-audit automatically.

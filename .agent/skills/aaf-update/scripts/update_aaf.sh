@@ -14,6 +14,7 @@ AAF_BUILD_TARGET="${AAF_BUILD_TARGET:-$HOME/.cache/aaf-update/target}"
 LOCAL_BUILD=0
 DO_PULL=0
 FORCE_UI_RESTART="${AAF_FORCE_UI_RESTART:-0}"
+MIGRATE_DEFAULTS=0
 BUMP_PART=""
 RELEASE_PART=""
 CHECK_REPOS=()
@@ -44,6 +45,7 @@ Options:
   --check-repos <p1> [p2...]   Run read-only `aaf doctor` on listed repos
   --sync-skills <p1> [p2...]   Run `aaf skills sync` on listed repos
   --sync-hooks <p1> [p2...]    Run `aaf init --hook-host all` on listed repos
+  --migrate-defaults           Opt-in: run `aaf doctor --fix` across known repos to drop legacy init defaults
   --force-restart-ui           Restart Cockpit UI service even if active workers are running
   -h, --help                   Show this help
 EOF
@@ -113,6 +115,11 @@ while [[ $# -gt 0 ]]; do
       shift
       mode=""
       ;;
+    --migrate-defaults)
+      MIGRATE_DEFAULTS=1
+      shift
+      mode=""
+      ;;
     -h|--help)
       usage
       exit 0
@@ -138,10 +145,22 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+canonicalize_path() {
+  local p="$1"
+  if [[ -d "$p" ]]; then
+    (cd "$p" >/dev/null 2>&1 && pwd -P)
+  else
+    printf '%s\n' "${p%/}"
+  fi
+}
+
+BLACKLIST_REPO="$(canonicalize_path "/Volumes/Data/Toan/agent-workbench")"
+
 guard_not_blacklisted() {
-  local target="$1"
-  if [[ "$target" == *"/agent-workbench"* ]]; then
-    echo "error: refusing to touch blacklisted repo: $target" >&2
+  local target
+  target="$(canonicalize_path "$1")"
+  if [[ "$target" == "$BLACKLIST_REPO" || "$target" == "$BLACKLIST_REPO/"* || "$target" == *"/agent-workbench"* ]]; then
+    echo "error: refusing to touch blacklisted repo: $1 ($target)" >&2
     exit 2
   fi
 }
@@ -203,7 +222,11 @@ if [[ -n "$RELEASE_PART" ]]; then
     exit 2
   fi
   echo "==> Bumped [workspace.package] version -> ${NEW_SEMVER} (syncing Cargo.lock)..."
-  (cd "$AAF_REPO" && cargo update --workspace --offline >/dev/null)
+  if ! (cd "$AAF_REPO" && cargo update --workspace --offline >/dev/null); then
+    git -C "$AAF_REPO" checkout -- Cargo.toml Cargo.lock
+    echo "error: cargo update --workspace --offline failed; restored Cargo.toml & Cargo.lock" >&2
+    exit 2
+  fi
   # A release ships only a tree with a CLEAR `--release` receipt: the full
   # lint, build and test suite. A receipt already signed for this exact tree
   # is reused, so a re-run after a green gate costs nothing.
@@ -217,7 +240,11 @@ if [[ -n "$RELEASE_PART" ]]; then
   git -C "$AAF_REPO" add Cargo.toml Cargo.lock
   git -C "$AAF_REPO" commit -m "chore(release): ${NEW_TAG}"
   git -C "$AAF_REPO" tag -a "${NEW_TAG}" -m "Release ${NEW_TAG}"
-  git -C "$AAF_REPO" push origin main "${NEW_TAG}"
+  if ! git -C "$AAF_REPO" push origin main "${NEW_TAG}"; then
+    git -C "$AAF_REPO" tag -d "${NEW_TAG}" >/dev/null 2>&1 || true
+    echo "error: git push failed; deleted local tag ${NEW_TAG}. Commit 'chore(release): ${NEW_TAG}' remains locally — run 'git reset --hard HEAD~1' to revert or re-tag and push manually." >&2
+    exit 1
+  fi
   echo "    GitHub Release workflow triggered for ${NEW_TAG}: https://github.com/ToanMobile/AutoAgentFactory/releases/tag/${NEW_TAG}"
 fi
 
@@ -228,7 +255,8 @@ if [[ "$LOCAL_BUILD" -eq 1 ]]; then
     git -C "$AAF_REPO" pull --ff-only
   fi
   SRC="$AAF_REPO"
-  echo "==> Building the local checkout as it is (--local)"
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/aaf-update/target-local}"
+  echo "==> Building the local checkout as it is (--local, target=$CARGO_TARGET_DIR)"
 else
   if [[ -n "$BUMP_PART" ]]; then
     echo "error: --bump edits Cargo.toml in the checkout; use it together with --local" >&2
@@ -237,6 +265,10 @@ else
   # Default: always build the newest origin/<branch>, whatever the local
   # checkout is on and whatever is uncommitted there. The build happens in a
   # separate detached worktree, so the working checkout is never touched.
+  if [[ "$(canonicalize_path "$AAF_BUILD_SRC")" == "$(canonicalize_path "$AAF_REPO")" ]]; then
+    echo "error: refusing to use AAF_BUILD_SRC == AAF_REPO ($AAF_REPO)" >&2
+    exit 2
+  fi
   echo "==> Fetching origin/$AAF_BRANCH..."
   git -C "$AAF_REPO" fetch --quiet origin "$AAF_BRANCH"
   TARGET_REV="$(git -C "$AAF_REPO" rev-parse "origin/$AAF_BRANCH")"
@@ -276,21 +308,19 @@ if [[ -f "$BUILD_SEQ_FILE" ]]; then
 fi
 NEXT_SEQ=$((PREV_SEQ + 1))
 
-echo "==> Installing aaf & aaf-hook into ~/.cargo/bin (build #${NEXT_SEQ})..."
-AAF_BUILD_NUMBER="$NEXT_SEQ" cargo install --path "$SRC/crates/aaf-cli" --locked --force
-cargo install --path "$SRC/crates/aaf-hook" --locked --force
-printf '%s\n' "$NEXT_SEQ" > "$BUILD_SEQ_FILE"
-
 CARGO_BIN="${CARGO_HOME:-$HOME/.cargo}/bin"
-AAF_BIN="$CARGO_BIN/aaf"
-HOOK_BIN="$CARGO_BIN/aaf-hook"
-[[ -x "$AAF_BIN" ]] || AAF_BIN="$(command -v aaf || echo "$HOME/.cargo/bin/aaf")"
-[[ -x "$HOOK_BIN" ]] || HOOK_BIN="$(command -v aaf-hook || echo "$HOME/.cargo/bin/aaf-hook")"
+mkdir -p "$CARGO_BIN"
+STAGE_ROOT="$(mktemp -d "$CARGO_BIN/.aaf-stage.XXXXXX")"
+trap 'rm -rf "$STAGE_ROOT"' EXIT
 
-# Sign macOS binaries with a stable certificate + fixed identifier so macOS TCC
-# keys permissions by Designated Requirement instead of per-build CDHash (prevents
-# repeated "aaf would like to access files..." prompts after every rebuild).
-# Override via AAF_CODESIGN_IDENTITY=<hash-or-name> or disable with AAF_CODESIGN_IDENTITY=-.
+echo "==> Staging aaf & aaf-hook (build #${NEXT_SEQ}) before atomic install..."
+AAF_BUILD_NUMBER="$NEXT_SEQ" cargo install --path "$SRC/crates/aaf-cli" --root "$STAGE_ROOT" --locked --force
+cargo install --path "$SRC/crates/aaf-hook" --root "$STAGE_ROOT" --locked --force
+
+STAGED_AAF="$STAGE_ROOT/bin/aaf"
+STAGED_HOOK="$STAGE_ROOT/bin/aaf-hook"
+
+# Sign staged macOS binaries BEFORE atomic swap so live binaries are always signed & verified.
 if [[ "$(uname -s)" == "Darwin" && "${AAF_CODESIGN_IDENTITY:-}" != "-" ]] && command -v codesign >/dev/null 2>&1; then
   SIGN_ID="${AAF_CODESIGN_IDENTITY:-}"
   SIGN_LABEL="$SIGN_ID"
@@ -302,10 +332,10 @@ if [[ "$(uname -s)" == "Darwin" && "${AAF_CODESIGN_IDENTITY:-}" != "-" ]] && com
     fi
   fi
   if [[ -n "$SIGN_ID" ]]; then
-    echo "==> Signing macOS binaries for persistent TCC identity ($SIGN_LABEL)..."
-    if codesign --force --sign "$SIGN_ID" --identifier "com.autoagentfactory.aaf" "$AAF_BIN" \
-      && codesign --force --sign "$SIGN_ID" --identifier "com.autoagentfactory.aaf-hook" "$HOOK_BIN" \
-      && codesign --verify --strict "$AAF_BIN" "$HOOK_BIN" 2>/dev/null; then
+    echo "==> Signing staged macOS binaries for persistent TCC identity ($SIGN_LABEL)..."
+    if codesign --force --sign "$SIGN_ID" --identifier "com.autoagentfactory.aaf" "$STAGED_AAF" \
+      && codesign --force --sign "$SIGN_ID" --identifier "com.autoagentfactory.aaf-hook" "$STAGED_HOOK" \
+      && codesign --verify --strict "$STAGED_AAF" "$STAGED_HOOK" 2>/dev/null; then
       echo "    codesign: OK (com.autoagentfactory.aaf & com.autoagentfactory.aaf-hook)"
     else
       echo "    [WARN] codesign with '$SIGN_LABEL' failed; continuing with linker ad-hoc signature" >&2
@@ -315,25 +345,35 @@ if [[ "$(uname -s)" == "Darwin" && "${AAF_CODESIGN_IDENTITY:-}" != "-" ]] && com
   fi
 fi
 
-NEW_VER="$("$AAF_BIN" --version)"
-
-echo "==> Installed binaries:"
-echo "    previous : $PREV_VER"
-echo "    aaf      : $AAF_BIN ($NEW_VER)"
-echo "    aaf-hook : $HOOK_BIN"
-
-echo "==> Smoke checking aaf-hook fail-closed guards..."
+echo "==> Smoke checking staged aaf-hook fail-closed guards BEFORE live install..."
 set +e
-printf 'not-json' | "$HOOK_BIN" >/dev/null 2>&1
+printf 'not-json' | "$STAGED_HOOK" >/dev/null 2>&1
 rc_bad=$?
-printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git push --force"}}' | "$HOOK_BIN" >/dev/null 2>&1
+printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git push --force"}}' | "$STAGED_HOOK" >/dev/null 2>&1
 rc_force=$?
 set -e
 if [[ "$rc_bad" -ne 2 || "$rc_force" -ne 2 ]]; then
-  echo "error: aaf-hook smoke check failed (bad_json=$rc_bad, force_push=$rc_force; expected 2, 2)" >&2
+  echo "error: staged aaf-hook smoke check failed (bad_json=$rc_bad, force_push=$rc_force; expected 2, 2); live binaries untouched" >&2
   exit 1
 fi
-echo "    aaf-hook smoke: PASS (exit 2 on invalid JSON & git push --force)"
+NEW_VER="$("$STAGED_AAF" --version)"
+echo "    staged aaf-hook smoke: PASS (exit 2 on invalid JSON & git push --force)"
+
+AAF_BIN="$CARGO_BIN/aaf"
+HOOK_BIN="$CARGO_BIN/aaf-hook"
+[[ -x "$AAF_BIN" ]] && cp -f "$AAF_BIN" "$CARGO_BIN/aaf.prev" 2>/dev/null || true
+[[ -x "$HOOK_BIN" ]] && cp -f "$HOOK_BIN" "$CARGO_BIN/aaf-hook.prev" 2>/dev/null || true
+mv -f "$STAGED_HOOK" "$HOOK_BIN"
+mv -f "$STAGED_AAF" "$AAF_BIN"
+
+SEQ_TMP="${BUILD_SEQ_FILE}.tmp.$$"
+printf '%s\n' "$NEXT_SEQ" > "$SEQ_TMP"
+mv -f "$SEQ_TMP" "$BUILD_SEQ_FILE"
+
+echo "==> Installed binaries (previous copies saved as aaf.prev / aaf-hook.prev):"
+echo "    previous : $PREV_VER"
+echo "    aaf      : $AAF_BIN ($NEW_VER)"
+echo "    aaf-hook : $HOOK_BIN"
 
 echo "==> Machine check (aaf executors list):"
 "$AAF_BIN" executors list
@@ -389,7 +429,8 @@ PY
   if [[ "$running_check_failed" -eq 1 && "$FORCE_UI_RESTART" != "1" ]]; then
     echo "==> [WARN] Could not verify active workers in ${aaf_db_path} — binaries updated, skipping Cockpit UI restart to avoid interrupting live runs (pass --force-restart-ui or AAF_FORCE_UI_RESTART=1 to restart anyway)." >&2
   elif [[ -n "$running_summary" && "$FORCE_UI_RESTART" != "1" ]]; then
-    echo "==> Active running worker(s): ${running_summary} — binaries updated, skipping Cockpit UI restart to avoid killing in-flight runs (pass --force-restart-ui or AAF_FORCE_UI_RESTART=1 to restart anyway)."
+    echo "==> Active running worker(s): ${running_summary} — binaries updated, skipping Cockpit UI restart to avoid killing in-flight runs."
+    echo "    [INFO] UI binary stale until restart: installed=${NEW_VER}, previous=${PREV_VER} (pass --force-restart-ui or restart when idle)."
   else
     if [[ -n "$running_summary" ]]; then
       echo "    [WARN] Active running worker(s): ${running_summary} — proceeding with forced UI restart (--force-restart-ui)." >&2
@@ -402,7 +443,7 @@ PY
         install_flags+=(--allow-actions)
       fi
       if [[ -f "$plist_file" ]]; then
-        for env_key in AAF_WORKTREE_DIR AAF_DATA_DIR AAF_CONFIG_DIR AAF_SEED_CACHE JAVA_HOME ANDROID_HOME ANDROID_SDK_ROOT GRADLE_USER_HOME; do
+        for env_key in AAF_WORKTREE_DIR AAF_DATA_DIR AAF_CONFIG_DIR AAF_SEED_CACHE JAVA_HOME ANDROID_HOME ANDROID_SDK_ROOT ANDROID_USER_HOME GRADLE_USER_HOME; do
           if [[ -z "${!env_key:-}" ]]; then
             if saved_val="$(/usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:${env_key}" "$plist_file" 2>/dev/null)" && [[ -n "$saved_val" ]]; then
               service_env+=("${env_key}=${saved_val}")
@@ -435,12 +476,11 @@ PY
   fi
 fi
 
-# Repos `aaf init`-ed before auto-merge / automatic parallelism became the
-# default still carry `auto_merge = false` / `max_parallel = 1`. Drop exactly
-# those old values (hand-set ones stay) in every repo aaf has tasks for.
-echo "==> Migrating old init defaults in known repos (aaf doctor --fix)..."
-(cd / && AAF_DOCTOR_FIX_SKIP="/agent-workbench" "$AAF_BIN" doctor --fix | grep ' fix: ') \
-  || echo "    nothing to change"
+if [[ "$MIGRATE_DEFAULTS" -eq 1 ]]; then
+  echo "==> Migrating old init defaults in known repos (--migrate-defaults: aaf doctor --fix)..."
+  doc_out="$(cd / && AAF_DOCTOR_FIX_SKIP="$BLACKLIST_REPO" "$AAF_BIN" doctor --fix)"
+  printf '%s\n' "$doc_out" | grep ' fix: ' || echo "    nothing to change"
+fi
 
 if [[ ${#CHECK_REPOS[@]} -gt 0 ]]; then
   for r in "${CHECK_REPOS[@]}"; do

@@ -1,6 +1,9 @@
 ---
 name: qa-visual
 description: Post-render empirical layout measurement, viewport/device capture, and visual evidence verification for Mobile and Web UI.
+triggers: visual, layout, screenshot, overflow, contrast, viewport, alignment, ui
+paths: app/**, src/**, lib/**, ios/**, android/**, web/**
+profiles: android, ios, flutter, react-native, expo, web
 ---
 
 # Visual & Layout QA — Post-Render Verification
@@ -23,3 +26,7 @@ Inspect real rendered views across states (`logged-out`, `populated`, `empty`, `
 
 - Report exact measurements (viewport/device id, failing element, measured contrast, artifact SHA-256).
 - Never weaken lint thresholds, suppress layout assertions, crop screenshots to hide defects, or attach blank/stale captures.
+
+## 4. Headless / `AAF_RUN_ID` Mode
+
+When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`, `aaf merge`, `aaf board add|ready|rework|adopt|unblock|unfreeze|approve-plan|undo|steer|split|dep|import-issues|sync-github|cancel`, `aaf skills sync`, `aaf memory add|prune`, `aaf gc`, `aaf handover --out/--open`, `aaf run`, `aaf init`, `aaf plan`, `aaf sop run|init|approve|send-back`, `aaf cockpit|telegram|ui|update|upgrade`). Capture screenshots via `mobile-mcp` if available in the session (otherwise run automated UI/layout tests and note host capture needs in your summary) and commit cleanly on the task branch.

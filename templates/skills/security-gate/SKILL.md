@@ -1,6 +1,8 @@
 ---
 name: security-gate
 description: Trust-boundary, sandboxing, allowlist, path safety, and secret-hygiene checklist for AAF and target apps.
+triggers: security, sandbox, symlink, traversal, secret, token, auth, webview, intent, permission
+paths: crates/**, src/**, app/**, android/**, ios/**
 ---
 
 # Security Gate Checklist
@@ -19,4 +21,4 @@ description: Trust-boundary, sandboxing, allowlist, path safety, and secret-hygi
 
 ## Headless / `AAF_RUN_ID` Mode
 
-When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf approve`, `aaf gate`). Enforce every trust-boundary, path-safety, and secret-hygiene requirement directly in code and tests, avoid editing head-locked files unless strictly required by the task spec, and let the factory's automated gate and cross-audit verify the change.
+When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`, `aaf merge`, `aaf board add|ready|rework|adopt|unblock|unfreeze|approve-plan|undo|steer|split|dep|import-issues|sync-github|cancel`, `aaf skills sync`, `aaf memory add|prune`, `aaf gc`, `aaf handover --out/--open`, `aaf run`, `aaf init`, `aaf plan`, `aaf sop run|init|approve|send-back`, `aaf cockpit|telegram|ui|update|upgrade`). Enforce every trust-boundary, path-safety, and secret-hygiene requirement directly in code and tests, avoid editing head-locked files unless strictly required by the task spec, and let the factory's automated gate and cross-audit verify the change.

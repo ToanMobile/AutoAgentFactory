@@ -1,14 +1,6 @@
 ---
 name: aaf_clean
-description: >-
-  Dọn dẹp toàn diện cho AutoAgentFactory (AAF) và các repo đang phát triển: chạy
-  `aaf gc --all --merged-branches`, xoá các worktree sạch/đã merge (`.aaf-worktrees`,
-  `.claude/worktrees`, `aaf-wt/target-*` & `aaf-wt/aaf-*` nhàn rỗi), xoá tất cả
-  local git branch thừa đã được merge vào `main`/`master`/`develop`, và tuỳ chọn
-  dọn cache build an toàn — nhưng bảo toàn 100% worktree/branch đang làm dở
-  (`dirty`, `locked`, chưa merge) và tiến trình `aaf`/`cargo`/`gradle` đang chạy.
-  Kích hoạt khi gõ `/aaf_clean`, `/aff_clean`, `/aaf-clean`, "dọn dẹp aaf",
-  "dọn worktree aaf", hoặc "dọn branch đã merge".
+description: Dọn an toàn worktree sạch đã merge, local branch thừa, aaf-wt nhàn rỗi và cache build cho AAF; bảo toàn 100% dirty, locked và agent-workbench.
 ---
 
 # AAF Clean (`/aaf_clean` / `/aff_clean`)
@@ -52,17 +44,17 @@ bash ~/.gemini/config/skills/aaf_clean/scripts/aaf_clean.sh --include-caches
 
 ## 2. Quy trình script thực hiện
 
-1. **Chạy `aaf gc`**: Gọi `aaf gc --all --merged-branches` (hoặc `--repo <PATH> --merged-branches`, kèm `--dry-run` nếu có) để dọn `.aaf-worktrees`, batch mồ côi, snapshot refs và log cũ chuẩn của AutoAgentFactory.
+1. **Chạy `aaf gc` theo từng repo đã lọc blacklist**: Quét danh sách repo hợp lệ (lọc bỏ tuyệt đối `/Volumes/Data/Toan/agent-workbench` qua `pwd -P`) rồi gọi `aaf gc --repo <PATH> --merged-branches` (kèm `--dry-run` nếu có) — không gọi `aaf gc --all` trần và không nuốt lỗi.
 2. **Dọn `aaf-wt/target-*` & `aaf-wt/aaf-*` nhàn rỗi** (tại `/Volumes/Data/Toan/aaf-wt`, bỏ qua khi có `--repo`):
-   - Kiểm tra `pgrep` và `lsof` (giới hạn ranh giới đường dẫn chính xác) xem có tiến trình nào đang giữ file bên trong không.
+   - Kiểm tra `pgrep` (fail-closed), `CARGO_TARGET_DIR` trong env tiến trình, và `lsof` (gồm `cargo`, `rustc`, `rust-analyzer`, `sccache`, `build-script-build`, `aaf`, `gradle`, ...) xem có tiến trình nào đang giữ không.
    - Kiểm tra đệ quy bên trong xem có file nào mới sửa trong `--min-age-mins` (mặc định 120 phút) không.
-   - Với `aaf-*` phải sạch (`dirty = 0`), không `locked`, không thuộc repo blacklisted, và đã merge vào `origin/main`/`main`/`origin/master`/`master`/`origin/develop`/`develop`; dùng `git worktree remove` trên repo cha nếu là linked worktree.
+   - Với `aaf-*`: dùng `git rev-parse --path-format=absolute --git-common-dir`, bỏ qua standalone clone, chỉ xóa linked worktree bằng `git worktree remove` khi sạch (`dirty = 0`), không `locked`, không thuộc repo blacklisted, và đã merge; **tuyệt đối không** fallback sang `rm -rf` nếu Git từ chối.
 3. **Dọn `.claude/worktrees` sạch & đã merge** (quét các repo dưới `/Volumes/Data/{Toan,GalaxyHolding,Projects}`, trừ `agent-workbench`):
    - Fail-closed: chỉ xoá khi worktree **không bị `locked`**, không có tiến trình đang chạy bên trong, không mới sửa trong `--min-age-mins`, `git status --porcelain` trống (`dirty = 0`), **VÀ** `HEAD` đã merge vào `base_branch` (`merge-base --is-ancestor`, hoặc không có merge commit và 0 commit chưa merge qua `git cherry`).
 4. **Dọn local git branch thừa đã merge**:
    - Xác định `base_branch` (`main` / `master` / `develop` / `origin/HEAD`).
-   - Dùng `git for-each-ref --merged` và `git worktree list --porcelain` để xoá các local branch đã merge hoàn toàn, **bảo toàn** `main`, `master`, `develop`, `release/*` và mọi nhánh đang được check out ở bất kỳ worktree nào.
-5. **Dọn cache hệ thống & `/private/tmp` tuỳ chọn (`--include-caches`)**: Chỉ chạy khi không truyền `--repo`; kiểm tra tiến trình `gradle`, `xcodebuild`/`Xcode`, `npm`/`uv` đang rảnh, và dọn các thư mục tạm thuộc `$USER` trong `/private/tmp` (kể cả thư mục con trong `/private/tmp/claude-501`) đã ngưng hoạt động > 180 phút, không có tiến trình giữ (`com.apple.*`, `powerlog*`, `android-*`, `ccd-*`, `claude`... luôn được giữ nguyên).
+   - Dùng `git for-each-ref --merged` và `git worktree list --porcelain` để xoá các local branch đã merge hoàn toàn và cũ hơn `--min-age-mins`, **bảo toàn** `main`, `master`, `develop`, `release/*`, `aaf/*`, `audit/*` và mọi nhánh đang được check out ở bất kỳ worktree nào.
+5. **Dọn cache hệ thống & `/private/tmp` tuỳ chọn (`--include-caches`)**: Chỉ chạy khi không truyền `--repo`; tôn trọng `$GRADLE_USER_HOME`, kiểm tra tiến trình `gradle`, `xcodebuild`/`Xcode`, `npm`/`uv` đang rảnh, và dọn các thư mục tạm thuộc `$USER` trong `/private/tmp` (kể cả thư mục con trong `/private/tmp/claude-$(id -u)`) đã ngưng hoạt động > 180 phút, không có tiến trình giữ (`com.apple.*`, `powerlog*`, `android-*`, `ccd-*`, `claude`... luôn được giữ nguyên).
 6. **Báo cáo dung lượng**: In `aaf_wt_matched`, `worktrees_matched`, `merged_branches_matched` và dung lượng trống trước/sau (`df -h`).
 
 ---

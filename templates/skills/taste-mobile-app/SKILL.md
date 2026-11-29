@@ -1,6 +1,9 @@
 ---
 name: taste-mobile-app
 description: Native mobile art direction and screen architecture for Jetpack Compose, SwiftUI, Flutter, and React Native/Expo.
+triggers: compose, swiftui, flutter, react-native, mobile, screen, navigation, sheet, onboarding
+paths: app/**, android/**, ios/**, lib/**, src/**
+profiles: android, ios, flutter, react-native, expo
 ---
 
 # Taste Mobile App — Native Screen Architecture
@@ -24,4 +27,4 @@ Owns **mobile-specific art direction, platform idioms, and 4-state screen archit
 
 ## Headless / `AAF_RUN_ID` Mode
 
-When `AAF_RUN_ID` is set, **never** ask clarifying questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf proof record`, `aaf approve`). Infer product intent, art direction, and the `Expression`/`Motion`/`Density` dials directly from the repo, task spec, and `DESIGN.md`/`MOBILE-DESIGN.md`, implement all 4 screen states and tests autonomously, and finish cleanly on the task branch.
+When `AAF_RUN_ID` is set, **never** ask clarifying questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`, `aaf merge`, `aaf board add|ready|rework|adopt|unblock|unfreeze|approve-plan|undo|steer|split|dep|import-issues|sync-github|cancel`, `aaf skills sync`, `aaf memory add|prune`, `aaf gc`, `aaf handover --out/--open`, `aaf run`, `aaf init`, `aaf plan`, `aaf sop run|init|approve|send-back`, `aaf cockpit|telegram|ui|update|upgrade`). Infer product intent, art direction, and the `Expression`/`Motion`/`Density` dials directly from the repo, task spec, and `DESIGN.md`/`MOBILE-DESIGN.md`, implement all 4 screen states and tests autonomously, and finish cleanly on the task branch.

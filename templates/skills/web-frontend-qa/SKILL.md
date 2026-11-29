@@ -1,6 +1,9 @@
 ---
 name: web-frontend-qa
 description: Web frontend TypeScript strictness, WCAG AA accessibility, Core Web Vitals, XSS/CSRF defense, and browser QA.
+triggers: web, frontend, typescript, react, next, html, css, wcag, lcp, cls, xss, csrf
+paths: web/**, frontend/**, src/**, app/**, public/**
+profiles: web
 ---
 
 # Web Frontend QA
@@ -18,4 +21,4 @@ description: Web frontend TypeScript strictness, WCAG AA accessibility, Core Web
 
 ## Headless / `AAF_RUN_ID` Mode
 
-When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`). Run the repo's lint, typecheck, unit, and end-to-end commands directly (wrapping heavy builds via `aaf slot -- <cmd>`), fix every finding autonomously, and finish cleanly on the task branch so the factory executes `aaf gate` and cross-audit automatically.
+When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`, `aaf merge`, `aaf board add|ready|rework|adopt|unblock|unfreeze|approve-plan|undo|steer|split|dep|import-issues|sync-github|cancel`, `aaf skills sync`, `aaf memory add|prune`, `aaf gc`, `aaf handover --out/--open`, `aaf run`, `aaf init`, `aaf plan`, `aaf sop run|init|approve|send-back`, `aaf cockpit|telegram|ui|update|upgrade`). Run the repo's lint, typecheck, unit, and end-to-end commands directly (wrapping heavy builds synchronously via `aaf slot -- <cmd>`, never polling `Monitor`), fix every finding autonomously, and finish cleanly on the task branch so the factory executes `aaf gate` and cross-audit automatically.

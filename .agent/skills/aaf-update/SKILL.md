@@ -1,11 +1,6 @@
 ---
 name: aaf-update
-description: >-
-  Cập nhật và cài đặt bản mới nhất của AutoAgentFactory (`aaf` & `aaf-hook`)
-  toàn máy để tất cả repo tự dùng bản mới ngay lập tức, kèm kiểm tra `aaf doctor`
-  và tuỳ chọn sync skills hoặc multi-host hooks sang từng repo. Dùng khi người
-  dùng nói "update aaf", "cập nhật aaf", "cài lại aaf", "build aaf",
-  "sync aaf all repo", hoặc "/aaf-update".
+description: Build, ký macOS TCC, smoke-test và cài đặt nguyên tử aaf & aaf-hook toàn máy từ origin/main hoặc local worktree, kèm đồng bộ global skills.
 ---
 
 # AAF Global Update (`aaf-update`)
@@ -30,15 +25,12 @@ bash ~/.gemini/config/skills/aaf-update/scripts/update_aaf.sh
 
 Script tự động thực hiện 5 bước, **không cần cờ nào**:
 1. `git fetch origin main` rồi build **đúng bản mới nhất của `origin/main`** (mọi thứ đã merge, kể cả web UI Cockpit/Studio nhúng trong binary) trong worktree riêng `~/.cache/aaf-update/src`. Checkout `AutoAgentFactory` đang ở nhánh nào, có file chưa commit gì cũng **không bị đụng**. Cache build ở `~/.cache/aaf-update/target` nên lần sau nhanh.
-2. Cài đè 2 binary vào `~/.cargo/bin`:
-   - `cargo install --path <src>/crates/aaf-cli --locked --force`
-   - `cargo install --path <src>/crates/aaf-hook --locked --force`
-3. Xác minh binary cài đặt thành công:
-   - `which aaf aaf-hook` & `aaf --version`
-   - `aaf executors list`
-   - Smoke check `aaf-hook` fail-closed (payload JSON lỗi → exit `2`; `git push --force` → exit `2`).
-4. Tự khởi động lại (hoặc cài lần đầu trên macOS) dịch vụ nền `com.autoagentfactory.ui` (`aaf ui --service` trên `127.0.0.1:4317`, giữ nguyên `--allow-actions` nếu đã bật) và kiểm tra `/api/health` để `http://127.0.0.1:4317/health` luôn dùng bản UI mới nhất (đặt `AAF_SKIP_UI_SERVICE=1` nếu muốn bỏ qua).
-5. Tự đồng bộ symlink các global skill (`aaf-update`, `aaf-audit`, `aaf-workflow`) qua `scripts/link-global-skills.sh` và báo cáo ngắn gọn version, đường dẫn binary và kết quả kiểm tra.
+2. Build vào thư mục stage tạm, ký macOS TCC (`codesign`) và **smoke-test `aaf-hook` fail-closed trước khi thay binary live** (payload JSON lỗi → exit `2`; `git push --force` → exit `2`), sau đó lưu bản cũ thành `aaf.prev` / `aaf-hook.prev` rồi `mv -f` nguyên tử vào `~/.cargo/bin`.
+3. Xác minh binary cài đặt thành công (`aaf --version`, `aaf executors list`).
+4. Tự khởi động lại dịch vụ nền `com.autoagentfactory.ui` (`aaf ui --service`, bảo toàn các biến môi trường gồm cả `GRADLE_USER_HOME` & `ANDROID_USER_HOME`) nếu không có worker nào đang chạy — nếu có worker đang chạy, script bỏ qua restart và in rõ cảnh báo `UI binary stale until restart` (truyền `--force-restart-ui` để ép restart hoặc `AAF_SKIP_UI_SERVICE=1` để bỏ qua).
+5. Tự đồng bộ symlink toàn bộ **6 global skill** (`aaf-update`, `aaf-audit`, `aaf_heath`, `aaf_clean`, `aaf-studio-reset`, `aaf-workflow`) qua `scripts/link-global-skills.sh` vào Antigravity, Claude (`~/.claude` & `~/.claude-max`) và Codex.
+
+*(Lưu ý: không tự chạy `aaf doctor --fix` sửa config các repo khác trừ khi truyền rõ `--migrate-defaults`.)*
 
 ---
 
@@ -48,9 +40,10 @@ Script tự động thực hiện 5 bước, **không cần cờ nào**:
 |---|---|
 | **Tăng version + tạo tag + push GitHub Release + cài toàn máy** *(chỉ chạy khi user yêu cầu tường minh)* | `bash .../update_aaf.sh --release patch` (hoặc `minor` / `major`) |
 | Build nhánh khác thay vì `origin/main` | `bash .../update_aaf.sh --branch <tên-nhánh>` |
-| Build đúng checkout local như đang có (kể cả chưa commit) | `bash .../update_aaf.sh --local` (thêm `--pull` để fast-forward trước) |
+| Build đúng checkout local (dùng `CARGO_TARGET_DIR` riêng, kể cả chưa commit) | `bash .../update_aaf.sh --local` (thêm `--pull` để fast-forward trước) |
 | Chỉ nâng SemVer cục bộ (`Cargo.toml` + `Cargo.lock`, không commit/push) | `bash .../update_aaf.sh --local --bump patch` (hoặc `minor` / `major`) |
 | Kiểm tra `aaf doctor` trên nhiều repo sau khi cài | `bash .../update_aaf.sh --check-repos <repo1> [repo2...]` |
+| Opt-in dọn init defaults cũ (`aaf doctor --fix`) trên các repo đã biết | `bash .../update_aaf.sh --migrate-defaults` |
 | Chỉ đồng bộ lại `.claude/skills` (khi skill pack đổi) | `bash .../update_aaf.sh --sync-skills <repo1> [repo2...]` |
 | Đăng ký thêm hook Codex + Gemini cho repo | `bash .../update_aaf.sh --sync-hooks <repo1> [repo2...]` |
 

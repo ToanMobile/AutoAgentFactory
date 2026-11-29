@@ -47,7 +47,7 @@ if UI_RESP="$(curl -fsS --max-time 3 "$UI_HEALTH_URL" 2>&1)"; then
   if [[ -r "$UI_TOKEN_FILE" ]]; then
     UI_TOK="$(tr -d '\r\n' < "$UI_TOKEN_FILE")"
     for attempt in 1 2; do
-      HTTP_CODE="$(curl -sS --max-time 25 -o "$STUDIO_REPORT_TMP" -w "%{http_code}" -H "Authorization: Bearer $UI_TOK" "$UI_BASE_URL/api/report?since=24" 2>"$TMP_DIR/curl.err")"
+      HTTP_CODE="$(printf 'header = "Authorization: Bearer %s"\n' "$UI_TOK" | curl -sS --max-time 25 --config - -o "$STUDIO_REPORT_TMP" -w "%{http_code}" "$UI_BASE_URL/api/report?since=24" 2>"$TMP_DIR/curl.err")"
       CURL_RC=$?
       if [[ "$CURL_RC" -eq 0 && "$HTTP_CODE" == "200" && -s "$STUDIO_REPORT_TMP" ]]; then
         STUDIO_SYNC_OK=1
@@ -62,7 +62,7 @@ if UI_RESP="$(curl -fsS --max-time 3 "$UI_HEALTH_URL" 2>&1)"; then
     if [[ "$STUDIO_SYNC_OK" -ne 1 ]]; then
       echo "health_sync: FAILED ($STUDIO_SYNC_ERR) — fallback to SQLite/FS probes"
     fi
-    curl -fsS --max-time 5 -H "Authorization: Bearer $UI_TOK" "$UI_BASE_URL/api/status" > "$UI_STATUS_TMP" 2>/dev/null || true
+    printf 'header = "Authorization: Bearer %s"\n' "$UI_TOK" | curl -fsS --max-time 5 --config - "$UI_BASE_URL/api/status" > "$UI_STATUS_TMP" 2>/dev/null || true
     unset UI_TOK
   else
     STUDIO_SYNC_ERR="no_token_file ($UI_TOKEN_FILE)"
@@ -74,8 +74,12 @@ fi
 
 echo "=== SYSTEM MEMORY & SWAP ==="
 SWAP_LINE="$(sysctl -n vm.swapusage 2>/dev/null || true)"
-MEM_FREE_PCT="$(memory_pressure 2>/dev/null | awk -F': ' '/System-wide memory free percentage/{gsub(/%/,"",$2); print $2}' | tail -n 1 || true)"
-MEM_FREE_PCT="$(safe_int "${MEM_FREE_PCT:-100}")"
+MEM_FREE_RAW="$(memory_pressure 2>/dev/null | awk -F': ' '/System-wide memory free percentage/{gsub(/%/,"",$2); print $2}' | tail -n 1 || true)"
+if [[ -n "$MEM_FREE_RAW" ]]; then
+  MEM_FREE_PCT="$(safe_int "$MEM_FREE_RAW")"
+else
+  MEM_FREE_PCT="-1"
+fi
 LOAD_AVG="$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | xargs || true)"
 echo "swap: ${SWAP_LINE:-unavailable} | memory_free_pct: ${MEM_FREE_PCT}% | loadavg: ${LOAD_AVG:-n/a}"
 
@@ -96,7 +100,7 @@ echo "ui_pid=${UI_PID:-none} ui_rss=$((UI_RSS_KB / 1024))MB ui_fds=${UI_FDS} act
 
 echo "=== DEEP ANALYSIS (AAF HEALTH SINGLE-SOURCE-OF-TRUTH + OS TRENDS) ==="
 python3 - "$AAF_DB" "$AAF_DATA_DIR" "$STUDIO_REPORT_TMP" "$STUDIO_SYNC_OK" "$STUDIO_SYNC_ERR" "$METRICS_FILE" "$UI_OK" "${UI_PID:-0}" "$UI_RSS_KB" "$UI_FDS" "$AAF_RUN_COUNT" "$SWAP_LINE" "$MEM_FREE_PCT" "$STATUS_TMP" "$PROC_TMP" "$WORKTREES_DIR" "$UI_LOG" "$UI_STATUS_TMP" <<'PY'
-import fcntl, json, os, re, sqlite3, sys, tempfile, time
+import fcntl, json, os, pathlib, re, sqlite3, sys, tempfile, time
 from datetime import datetime
 
 (
@@ -111,7 +115,7 @@ ui_pid = int(ui_pid_s or 0)
 ui_rss_kb = int(ui_rss_kb_s or 0)
 ui_fds = int(ui_fds_s or 0)
 aaf_run_cnt = int(aaf_run_cnt_s or 0)
-mem_free_pct = float(mem_free_s or 100)
+mem_free_pct = float(mem_free_s) if mem_free_s and mem_free_s != "-1" else None
 
 status_out = open(status_file, encoding="utf-8", errors="replace").read() if os.path.exists(status_file) else ""
 proc_lines = open(proc_file, encoding="utf-8", errors="replace").read().splitlines() if os.path.exists(proc_file) else []
@@ -361,118 +365,123 @@ if os.path.isdir(worktrees_dir):
 print(f"-- Footprint: aaf.db={db_kb}KB wal={wal_kb}KB streams={streams_kb}KB receipts={receipts_kb}KB worktrees={wt_cnt} dirs ({worktrees_dir}) --")
 
 if os.path.exists(db_path):
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
-    c = conn.cursor()
+    try:
+        db_uri = pathlib.Path(db_path).resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(db_uri, uri=True, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        c = conn.cursor()
 
-    r_tot = c.execute("SELECT count(*) n, COALESCE(sum(tokens_in),0) tin, COALESCE(sum(tokens_out),0) tout FROM runs").fetchone()
-    runs_total, tot_in, tot_out = r_tot["n"], r_tot["tin"], r_tot["tout"]
-    running_runs_cnt = c.execute("SELECT count(*) n FROM runs WHERE status = 'running'").fetchone()["n"]
-    if running_runs_cnt > 0 and aaf_run_cnt == 0:
-        anomalies.append(f"orphan_running_runs_no_aaf_run: {running_runs_cnt} run(s) marked 'running' in DB with 0 active 'aaf run' process")
+        r_tot = c.execute("SELECT count(*) n, COALESCE(sum(tokens_in),0) tin, COALESCE(sum(tokens_out),0) tout FROM runs").fetchone()
+        runs_total, tot_in, tot_out = r_tot["n"], r_tot["tin"], r_tot["tout"]
+        running_runs_cnt = c.execute("SELECT count(*) n FROM runs WHERE status = 'running'").fetchone()["n"]
+        if running_runs_cnt > 0 and aaf_run_cnt == 0:
+            anomalies.append(f"orphan_running_runs_no_aaf_run: {running_runs_cnt} run(s) marked 'running' in DB with 0 active 'aaf run' process")
 
-    print("-- Active / Attention tasks (blocked, review, gating, running) --")
-    rows = list(c.execute("""
-        SELECT id, repo_root, state, title, updated_at, blocked_reason, unblock_cycles
-        FROM tasks
-        WHERE archived_at IS NULL AND state IN ('blocked','review','gating','running')
-        ORDER BY CASE state WHEN 'blocked' THEN 0 WHEN 'review' THEN 1 WHEN 'gating' THEN 2 ELSE 3 END, updated_at DESC
-        LIMIT 30
-    """))
-    if not rows:
-        print("  (none)")
-    factory_blocked = []
-    fb_stuck_high, fb_stuck_warn = [], []
-    for r in rows:
-        repo = os.path.basename(r["repo_root"] or "")
-        br_raw = r["blocked_reason"] or ""
-        br_kind = ""
-        br_why = ""
-        if br_raw:
-            try:
-                parsed_br = json.loads(br_raw)
-                if isinstance(parsed_br, dict):
-                    br_kind = parsed_br.get("kind", "")
-                    br_why = str(parsed_br.get("why", ""))
-                else:
-                    br_kind = str(parsed_br)
-            except Exception:
-                br_kind = br_raw[:40]
-        if r["state"] == "blocked" and (
-            br_kind not in ("needs_human", "dependency")
-            or (br_kind == "needs_human" and br_why.startswith("factory error:"))
-        ):
-            factory_blocked.append(f"{r['id']}({br_kind or 'blocked'})")
-        if studio_ok != 1 and r["state"] == "gating" and r["updated_at"]:
-            age = max(0, now - int(r["updated_at"]))
-            if age >= 2700:
-                fb_stuck_high.append(f"{r['id']}({fmt_dur(age)})")
-            elif age >= 1200:
-                fb_stuck_warn.append(f"{r['id']}({fmt_dur(age)})")
-        br = f" | blocked={br_kind}" if br_kind else ""
-        cyc = f" | cyc={r['unblock_cycles']}" if r["unblock_cycles"] else ""
-        print(f"  [{r['state']}] {r['id']} ({repo}) upd={fmt_ts(r['updated_at'])}{cyc}{br} :: {(r['title'] or '')[:60]}")
-    if factory_blocked:
-        anomalies.append(f"factory_blocked_tasks: {', '.join(factory_blocked[:6])}")
-    if studio_ok != 1:
-        if fb_stuck_high:
-            anomalies.append(f"fallback:stuck_gating_tasks (high): {', '.join(fb_stuck_high[:6])}")
-        elif fb_stuck_warn:
-            warnings.append(f"fallback:stuck_gating_tasks (medium): {', '.join(fb_stuck_warn[:6])}")
-        fb_stalled, fb_long = [], []
-        for rr in c.execute("SELECT id, task_id, started_at FROM runs WHERE status = 'running'"):
-            age = max(0, now - int(rr["started_at"] or now))
-            if age >= 1500:
-                fb_long.append((age >= 2400, f"{rr['task_id']}/{rr['id'][:10]}({fmt_dur(age)})"))
-            sp = os.path.join(data_dir, "streams", f"{rr['id']}.jsonl")
-            idle = max(0, now - int(os.path.getmtime(sp))) if os.path.exists(sp) else age
-            if idle >= 300:
-                fb_stalled.append((idle >= 600, f"{rr['task_id']}/{rr['id'][:10]}(idle={fmt_dur(idle)})"))
-        if any(h for h, _ in fb_stalled):
-            anomalies.append("fallback:stalled_worker (high): " + ", ".join(x for _, x in fb_stalled[:6]))
-        elif fb_stalled:
-            warnings.append("fallback:stalled_worker (medium): " + ", ".join(x for _, x in fb_stalled[:6]))
-        if any(h for h, _ in fb_long):
-            anomalies.append("fallback:long_running_worker (high): " + ", ".join(x for _, x in fb_long[:6]))
-        elif fb_long:
-            warnings.append("fallback:long_running_worker (medium): " + ", ".join(x for _, x in fb_long[:6]))
-        q_dir = os.path.join(data_dir, "throttle", "queue")
-        if os.path.isdir(q_dir):
-            waits = [max(0, now - int(os.path.getmtime(os.path.join(q_dir, f)))) for f in os.listdir(q_dir) if f.endswith(".wait")]
-            if waits and max(waits) >= 300:
-                anomalies.append(f"fallback:heavy_slot_queue_stalled: {len(waits)} waiter(s), oldest={fmt_dur(max(waits))}")
+        print("-- Active / Attention tasks (blocked, review, gating, running) --")
+        rows = list(c.execute("""
+            SELECT id, repo_root, state, title, updated_at, blocked_reason, unblock_cycles
+            FROM tasks
+            WHERE archived_at IS NULL AND state IN ('blocked','review','gating','running')
+            ORDER BY CASE state WHEN 'blocked' THEN 0 WHEN 'review' THEN 1 WHEN 'gating' THEN 2 ELSE 3 END, updated_at DESC
+            LIMIT 30
+        """))
+        if not rows:
+            print("  (none)")
+        factory_blocked = []
+        fb_stuck_high, fb_stuck_warn = [], []
+        for r in rows:
+            repo = os.path.basename(r["repo_root"] or "")
+            br_raw = r["blocked_reason"] or ""
+            br_kind = ""
+            br_why = ""
+            if br_raw:
+                try:
+                    parsed_br = json.loads(br_raw)
+                    if isinstance(parsed_br, dict):
+                        br_kind = parsed_br.get("kind", "")
+                        br_why = str(parsed_br.get("why", ""))
+                    else:
+                        br_kind = str(parsed_br)
+                except Exception:
+                    br_kind = br_raw[:40]
+            if r["state"] == "blocked" and (
+                br_kind not in ("needs_human", "dependency")
+                or (br_kind == "needs_human" and br_why.startswith("factory error:"))
+            ):
+                factory_blocked.append(f"{r['id']}({br_kind or 'blocked'})")
+            if studio_ok != 1 and r["state"] == "gating" and r["updated_at"]:
+                age = max(0, now - int(r["updated_at"]))
+                if age >= 2700:
+                    fb_stuck_high.append(f"{r['id']}({fmt_dur(age)})")
+                elif age >= 1200:
+                    fb_stuck_warn.append(f"{r['id']}({fmt_dur(age)})")
+            br = f" | blocked={br_kind}" if br_kind else ""
+            cyc = f" | cyc={r['unblock_cycles']}" if r["unblock_cycles"] else ""
+            print(f"  [{r['state']}] {r['id']} ({repo}) upd={fmt_ts(r['updated_at'])}{cyc}{br} :: {(r['title'] or '')[:60]}")
+        if factory_blocked:
+            anomalies.append(f"factory_blocked_tasks: {', '.join(factory_blocked[:6])}")
+        if studio_ok != 1:
+            if fb_stuck_high:
+                anomalies.append(f"fallback:stuck_gating_tasks (high): {', '.join(fb_stuck_high[:6])}")
+            elif fb_stuck_warn:
+                warnings.append(f"fallback:stuck_gating_tasks (medium): {', '.join(fb_stuck_warn[:6])}")
+            fb_stalled, fb_long = [], []
+            for rr in c.execute("SELECT id, task_id, started_at FROM runs WHERE status = 'running'"):
+                age = max(0, now - int(rr["started_at"] or now))
+                if age >= 1500:
+                    fb_long.append((age >= 2400, f"{rr['task_id']}/{rr['id'][:10]}({fmt_dur(age)})"))
+                sp = os.path.join(data_dir, "streams", f"{rr['id']}.jsonl")
+                idle = max(0, now - int(os.path.getmtime(sp))) if os.path.exists(sp) else age
+                if idle >= 300:
+                    fb_stalled.append((idle >= 600, f"{rr['task_id']}/{rr['id'][:10]}(idle={fmt_dur(idle)})"))
+            if any(h for h, _ in fb_stalled):
+                anomalies.append("fallback:stalled_worker (high): " + ", ".join(x for _, x in fb_stalled[:6]))
+            elif fb_stalled:
+                warnings.append("fallback:stalled_worker (medium): " + ", ".join(x for _, x in fb_stalled[:6]))
+            if any(h for h, _ in fb_long):
+                anomalies.append("fallback:long_running_worker (high): " + ", ".join(x for _, x in fb_long[:6]))
+            elif fb_long:
+                warnings.append("fallback:long_running_worker (medium): " + ", ".join(x for _, x in fb_long[:6]))
+            q_dir = os.path.join(data_dir, "throttle", "queue")
+            if os.path.isdir(q_dir):
+                waits = [max(0, now - int(os.path.getmtime(os.path.join(q_dir, f)))) for f in os.listdir(q_dir) if f.endswith(".wait")]
+                if waits and max(waits) >= 300:
+                    anomalies.append(f"fallback:heavy_slot_queue_stalled: {len(waits)} waiter(s), oldest={fmt_dur(max(waits))}")
 
-    print("-- Recently completed tasks (done in last 24h) --")
-    done_rows = list(c.execute("""
-        SELECT id, repo_root, title, updated_at, archived_at FROM tasks
-        WHERE state = 'done' AND updated_at >= ?
-        ORDER BY updated_at DESC LIMIT 10
-    """, (now - 86400,)))
-    if not done_rows:
-        print("  (none)")
-    for r in done_rows:
-        tag = "done·archived" if r["archived_at"] else "done"
-        print(f"  [{tag}] {r['id']} ({os.path.basename(r['repo_root'] or '')}) @ {fmt_ts(r['updated_at'])} :: {(r['title'] or '')[:60]}")
+        print("-- Recently completed tasks (done in last 24h) --")
+        done_rows = list(c.execute("""
+            SELECT id, repo_root, title, updated_at, archived_at FROM tasks
+            WHERE state = 'done' AND updated_at >= ?
+            ORDER BY updated_at DESC LIMIT 10
+        """, (now - 86400,)))
+        if not done_rows:
+            print("  (none)")
+        for r in done_rows:
+            tag = "done·archived" if r["archived_at"] else "done"
+            print(f"  [{tag}] {r['id']} ({os.path.basename(r['repo_root'] or '')}) @ {fmt_ts(r['updated_at'])} :: {(r['title'] or '')[:60]}")
 
-    r_1h = c.execute("SELECT COALESCE(sum(tokens_in + tokens_out), 0) tot_1h FROM runs WHERE COALESCE(ended_at, started_at) >= ?", (now - 3600,)).fetchone()
-    if r_1h["tot_1h"] > spike_limit_1h:
-        anomalies.append(f"token_burn_spike_1h: {r_1h['tot_1h']:,} total tokens in last 1h (>{spike_limit_1h:,})")
+        r_1h = c.execute("SELECT COALESCE(sum(tokens_in + tokens_out), 0) tot_1h FROM runs WHERE COALESCE(ended_at, started_at) >= ?", (now - 3600,)).fetchone()
+        if r_1h["tot_1h"] > spike_limit_1h:
+            anomalies.append(f"token_burn_spike_1h: {r_1h['tot_1h']:,} total tokens in last 1h (>{spike_limit_1h:,})")
 
-    cooling = list(c.execute("SELECT name, provider, cooldown_until FROM accounts WHERE cooldown_until IS NOT NULL AND cooldown_until > ?", (now,)))
-    if cooling:
-        print("-- Accounts in Cooldown --")
-        for a in cooling:
-            print(f"  {a['name']} ({a['provider']}) cooldown remaining {fmt_dur(int(a['cooldown_until']) - now)}")
-        warnings.append(f"accounts_in_cooldown: {len(cooling)} ({','.join(a['name'] for a in cooling)})")
+        cooling = list(c.execute("SELECT name, provider, cooldown_until FROM accounts WHERE cooldown_until IS NOT NULL AND cooldown_until > ?", (now,)))
+        if cooling:
+            print("-- Accounts in Cooldown --")
+            for a in cooling:
+                print(f"  {a['name']} ({a['provider']}) cooldown remaining {fmt_dur(int(a['cooldown_until']) - now)}")
+            warnings.append(f"accounts_in_cooldown: {len(cooling)} ({','.join(a['name'] for a in cooling)})")
 
-    print("-- Latest 6 runs --")
-    for r in c.execute("SELECT id, task_id, executor, status, exit_code, tokens_in, tokens_out, started_at, ended_at FROM runs ORDER BY started_at DESC LIMIT 6"):
-        dur = f"{max(0, int(r['ended_at']) - int(r['started_at']))}s" if (r["started_at"] and r["ended_at"]) else (f"{max(0, now - int(r['started_at']))}s+" if (r["started_at"] and r["status"] == "running") else "-")
-        print(f"  {r['id'][:10]} task={r['task_id']} exec={r['executor']} st={r['status']} rc={r['exit_code']} dur={dur} tok={r['tokens_in']}/{r['tokens_out']} start={fmt_ts(r['started_at'])}")
+        print("-- Latest 6 runs --")
+        for r in c.execute("SELECT id, task_id, executor, status, exit_code, tokens_in, tokens_out, started_at, ended_at FROM runs ORDER BY started_at DESC LIMIT 6"):
+            dur = f"{max(0, int(r['ended_at']) - int(r['started_at']))}s" if (r["started_at"] and r["ended_at"]) else (f"{max(0, now - int(r['started_at']))}s+" if (r["started_at"] and r["status"] == "running") else "-")
+            print(f"  {r['id'][:10]} task={r['task_id']} exec={r['executor']} st={r['status']} rc={r['exit_code']} dur={dur} tok={r['tokens_in']}/{r['tokens_out']} start={fmt_ts(r['started_at'])}")
 
-    print("-- Latest 8 events --")
-    for r in c.execute("SELECT id, task_id, kind, created_at, substr(payload_json, 1, 150) as p FROM events ORDER BY id DESC LIMIT 8"):
-        print(f"  #{r['id']} [{r['kind']}] task={r['task_id']} @ {fmt_ts(r['created_at'])} :: {r['p']}")
+        print("-- Latest 8 events --")
+        for r in c.execute("SELECT id, task_id, kind, created_at, substr(payload_json, 1, 150) as p FROM events ORDER BY id DESC LIMIT 8"):
+            print(f"  #{r['id']} [{r['kind']}] task={r['task_id']} @ {fmt_ts(r['created_at'])} :: {r['p']}")
+
+    except Exception as exc:
+        anomalies.append(f"sqlite_probe_failed: {exc}")
 
 # C. OS-level checks outside Health API (supervisor backoff, disk space, Gradle/Kotlin daemons, orphan workers, 5-tick RSS/FD trend, macOS pressure, recent ui.log panics)
 if ui_status_file and os.path.isfile(ui_status_file):
@@ -532,14 +541,18 @@ if gradle_gb > 10.0 or (aaf_run_cnt == 0 and gradle_cnt > 0 and gradle_gb > 3.0)
 elif gradle_cnt >= 4 or gradle_gb > 6.0:
     warnings.append(f"gradle_daemons_high: {gradle_cnt} Gradle/Kotlin daemon(s) using {gradle_gb:.2f} GiB RSS")
 
-wt_needle = os.path.basename(worktrees_dir.rstrip("/")) or ".aaf-worktrees"
-orphan_workers = [ln.strip()[:120] for ln in proc_lines[1:] if (worktrees_dir in ln or wt_needle in ln) and "aaf_health_check" not in ln and aaf_run_cnt == 0]
+wt_prefix = worktrees_dir.rstrip("/") + "/"
+orphan_workers = [
+    ln.strip()[:120]
+    for ln in proc_lines[1:]
+    if wt_prefix in ln and "aaf_health_check" not in ln and aaf_run_cnt == 0
+]
 if orphan_workers:
-    anomalies.append(f"orphan_worker_process: {len(orphan_workers)} proc(s) alive under {wt_needle} with 0 aaf run")
+    anomalies.append(f"orphan_worker_process: {len(orphan_workers)} proc(s) alive under {wt_prefix} with 0 aaf run")
 
 if ui_log_path and os.path.isfile(ui_log_path):
     try:
-        if (now - int(os.path.getmtime(ui_log_path))) <= 2100:
+        if (now - int(os.path.getmtime(ui_log_path))) <= 3900:
             with open(ui_log_path, "rb") as uf:
                 uf.seek(0, os.SEEK_END)
                 size = uf.tell()
@@ -584,7 +597,7 @@ if len(history) >= 2:
     d_rss = (ui_rss_kb - prev.get("ui_rss_kb", ui_rss_kb)) / 1024.0 if ui_pid == prev.get("ui_pid") else 0.0
     d_fds = (ui_fds - prev.get("ui_fds", ui_fds)) if ui_pid == prev.get("ui_pid") else 0
     print(f"  since_prev ({dt_s}s): delta_tok=+{d_tok:,} ui_rss_delta={d_rss:+.1f}MB ui_fds_delta={d_fds:+d} samples={len(history)}")
-    if dt_s <= 3600 and d_tok > 900000:
+    if dt_s <= 4500 and d_tok > 900000:
         anomalies.append(f"token_spike_since_prev_tick: +{d_tok:,} total tokens in {dt_s}s")
 else:
     print("  baseline recorded (sample #1)")
@@ -601,15 +614,17 @@ if len(same_pid) >= 5:
     if all(fd_vals[i] < fd_vals[i+1] for i in range(4)) and fd_growth >= 32:
         anomalies.append(f"ui_fd_leak_trend: pid={ui_pid} FDs rose 5 ticks straight (+{fd_growth} to {fd_vals[-1]})")
 
-if studio_ok != 1:
-    if ui_rss_kb > 262144:
-        anomalies.append(f"ui_memory_high: pid={ui_pid} RSS={ui_rss_kb/1024:.1f}MB (>256MB)")
-    if ui_fds > 256:
-        anomalies.append(f"ui_fds_high: pid={ui_pid} open_fds={ui_fds} (>256)")
-    if wal_kb > 65536:
-        anomalies.append(f"sqlite_wal_bloat: aaf.db-wal={wal_kb/1024:.1f}MB (>64MB)")
+has_code = lambda needle: any(needle in a for a in anomalies)
+if ui_rss_kb > 262144 and not has_code("ui_memory_high"):
+    anomalies.append(f"ui_memory_high: pid={ui_pid} RSS={ui_rss_kb/1024:.1f}MB (>256MB)")
+if ui_fds > 256 and not has_code("ui_fds_high"):
+    anomalies.append(f"ui_fds_high: pid={ui_pid} open_fds={ui_fds} (>256)")
+if wal_kb > 65536 and not has_code("sqlite_wal_bloat"):
+    anomalies.append(f"sqlite_wal_bloat: aaf.db-wal={wal_kb/1024:.1f}MB (>64MB)")
 
-if mem_free_pct < 15.0:
+if mem_free_pct is None:
+    warnings.append("memory_pressure_unavailable: macOS memory_pressure returned no reading")
+elif mem_free_pct < 15.0:
     anomalies.append(f"system_memory_pressure: free={mem_free_pct:.0f}% (<15%)")
 if swap_used_mb > 6144.0:
     warnings.append(f"high_swap_usage: {swap_used_mb:.0f}MB used (>6GB)")

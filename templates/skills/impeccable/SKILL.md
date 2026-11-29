@@ -1,6 +1,9 @@
 ---
 name: impeccable
 description: Surface-mode selection, refinement vs. redesign discipline, and iterative UI craft/polish passes for Web and Native Mobile.
+triggers: polish, craft, redesign, refine, aesthetic, typography, surface, ui, visual
+paths: app/**, src/**, lib/**, ios/**, android/**, web/**
+profiles: android, ios, flutter, react-native, expo, web
 ---
 
 # Impeccable — Surface Modes & Craft Passes
@@ -33,4 +36,4 @@ Owns **surface-mode framing and iterative critique/distillation/polish passes** 
 
 ## 5. Headless / `AAF_RUN_ID` Mode
 
-When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`). Choose the surface mode and refinement vs. redesign scope autonomously from the task spec and existing `DESIGN.md`/`PRODUCT.md`, skip paid external image-generation APIs, and finish cleanly on the task branch.
+When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`, `aaf merge`, `aaf board add|ready|rework|adopt|unblock|unfreeze|approve-plan|undo|steer|split|dep|import-issues|sync-github|cancel`, `aaf skills sync`, `aaf memory add|prune`, `aaf gc`, `aaf handover --out/--open`, `aaf run`, `aaf init`, `aaf plan`, `aaf sop run|init|approve|send-back`, `aaf cockpit|telegram|ui|update|upgrade`). Choose the surface mode and refinement vs. redesign scope autonomously from the task spec and existing `DESIGN.md`/`PRODUCT.md`, skip paid external image-generation APIs, and finish cleanly on the task branch.

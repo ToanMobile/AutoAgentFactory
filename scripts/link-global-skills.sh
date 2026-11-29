@@ -16,6 +16,7 @@ SKILLS=(
   "aaf-update:$REPO_ROOT/.agent/skills/aaf-update"
   "aaf-audit:$REPO_ROOT/.agent/skills/aaf-audit"
   "aaf_heath:$REPO_ROOT/.agent/skills/aaf_heath"
+  "aaf_clean:$REPO_ROOT/.agent/skills/aaf_clean"
   "aaf-studio-reset:$REPO_ROOT/.agent/skills/aaf-studio-reset"
   "aaf-workflow:$REPO_ROOT/templates/skills/aaf-workflow"
 )
@@ -25,6 +26,17 @@ HOST_DIRS=(
   "$HOME/.claude/skills"
   "$HOME/.codex/skills"
 )
+if [[ -d "$HOME/.claude-max" ]]; then
+  HOST_DIRS+=("$HOME/.claude-max/skills")
+fi
+if [[ -n "${CLAUDE_CONFIG_DIR:-}" && -d "$CLAUDE_CONFIG_DIR" ]]; then
+  custom_claude_skills="$CLAUDE_CONFIG_DIR/skills"
+  already=0
+  for d in "${HOST_DIRS[@]}"; do
+    [[ "$d" == "$custom_claude_skills" ]] && already=1
+  done
+  [[ "$already" -eq 0 ]] && HOST_DIRS+=("$custom_claude_skills")
+fi
 
 for host_dir in "${HOST_DIRS[@]}"; do
   mkdir -p "$host_dir"
@@ -43,8 +55,9 @@ for host_dir in "${HOST_DIRS[@]}"; do
       fi
       rm -f "$dst"
     elif [[ -e "$dst" ]]; then
-      # Replace old standalone copies that were previously left outside Git.
-      rm -rf "$dst"
+      bak="${dst}.bak.$(date +%s)"
+      mv "$dst" "$bak"
+      echo "backed up existing non-symlink: $dst -> $bak"
     fi
     ln -s "$src" "$dst"
     echo "linked: $dst -> $src"

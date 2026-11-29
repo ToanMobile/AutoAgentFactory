@@ -1,6 +1,9 @@
 ---
 name: unity-game-craft
 description: Unity 6 C# hot-path zero-GC engineering, deterministic EditMode tests, safe-area layout, and .meta/asmdef hygiene.
+triggers: unity, csharp, editmode, asmdef, shader, prefab, safearea, zero-gc, coroutine
+paths: Assets/**, Packages/**, ProjectSettings/**
+profiles: unity
 ---
 
 # Unity Game Craft
@@ -23,3 +26,7 @@ Avoid managed heap allocations inside `Update`, `FixedUpdate`, `LateUpdate`, and
 
 - Respect `Screen.safeArea` insets across notched portrait/landscape devices and use 9-slice sprites instead of stretched panels.
 - Isolate ads SDK consent, IAP receipt validation boundaries, and Addressables memory budgets behind testable interfaces.
+
+## 4. Headless / `AAF_RUN_ID` Mode & Sandbox Build Rules
+
+When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`, `aaf merge`, `aaf board add|ready|rework|adopt|unblock|unfreeze|approve-plan|undo|steer|split|dep|import-issues|sync-github|cancel`, `aaf skills sync`, `aaf memory add|prune`, `aaf gc`, `aaf handover --out/--open`, `aaf run`, `aaf init`, `aaf plan`, `aaf sop run|init|approve|send-back`, `aaf cockpit|telegram|ui|update|upgrade`). Keep `GRADLE_USER_HOME` and `ANDROID_USER_HOME` as pinned by the sandbox for Android Unity exports, wrap heavy builds/EditMode runs synchronously via `aaf slot -- <cmd>` (never poll with `Monitor` waiting for `aaf slot`), and commit cleanly on the task branch.

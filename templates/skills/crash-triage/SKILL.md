@@ -1,6 +1,8 @@
 ---
 name: crash-triage
 description: Root-cause crash, ANR, and native failure triage with paired RED->GREEN regression oracles.
+triggers: crash, anr, panic, exception, stacktrace, crashlytics, sigsegv, bug, triage
+paths: crates/**, src/**, app/**, lib/**, android/**, ios/**
 ---
 
 # Crash & Production Triage
@@ -19,4 +21,4 @@ description: Root-cause crash, ANR, and native failure triage with paired RED->G
 
 ## Headless / `AAF_RUN_ID` Mode
 
-When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf board trace`, `aaf gate`, `aaf approve`). Diagnose from the prompt notes, stack traces, and repository tests directly, land the paired RED -> GREEN regression fix on the task branch, and let the factory run `aaf gate` automatically.
+When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`, `aaf merge`, `aaf board add|ready|rework|adopt|unblock|unfreeze|approve-plan|undo|steer|split|dep|import-issues|sync-github|cancel`, `aaf skills sync`, `aaf memory add|prune`, `aaf gc`, `aaf handover --out/--open`, `aaf run`, `aaf init`, `aaf plan`, `aaf sop run|init|approve|send-back`, `aaf cockpit|telegram|ui|update|upgrade`). Diagnose from the prompt notes, stack traces, and repository tests directly, land the paired RED -> GREEN regression fix on the task branch, and let the factory run `aaf gate` automatically.
