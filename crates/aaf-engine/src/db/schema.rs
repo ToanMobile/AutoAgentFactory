@@ -156,6 +156,55 @@ const MIGRATIONS: &[&str] = &[
         ON tasks(repo_root, state, priority, created_at)
         WHERE archived_at IS NULL;
     ",
+    // v8: structured per-repository cross-task memory with injection and
+    // once-per-task reinforcement ledgers (`aaf 0.7.0`).
+    "
+    CREATE TABLE IF NOT EXISTS repo_memories (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo_root      TEXT    NOT NULL,
+        category       TEXT    NOT NULL
+                       CHECK (category IN ('convention','pitfall','path','test')),
+        scope_glob     TEXT    NOT NULL
+                       CHECK (length(scope_glob) BETWEEN 1 AND 128),
+        key            TEXT    NOT NULL
+                       CHECK (length(key) BETWEEN 1 AND 64),
+        content        TEXT    NOT NULL
+                       CHECK (length(content) BETWEEN 1 AND 512),
+        confidence     INTEGER NOT NULL
+                       CHECK (confidence BETWEEN 0 AND 100),
+        hits           INTEGER NOT NULL DEFAULT 0
+                       CHECK (hits >= 0),
+        source_kind    TEXT    NOT NULL
+                       CHECK (source_kind IN ('cli','gate_recovery','audit_rework')),
+        source_task_id TEXT,
+        created_at     INTEGER NOT NULL,
+        updated_at     INTEGER NOT NULL,
+        last_used_at   INTEGER,
+        expires_at     INTEGER,
+        CHECK (
+            (source_kind = 'cli' AND source_task_id IS NULL)
+            OR (source_kind <> 'cli' AND source_task_id IS NOT NULL)
+        ),
+        UNIQUE (repo_root, category, key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_repo_memories_repo
+        ON repo_memories(repo_root, confidence DESC, updated_at DESC, id ASC);
+    CREATE TABLE IF NOT EXISTS repo_memory_injections (
+        run_id     TEXT    NOT NULL,
+        memory_id  INTEGER NOT NULL REFERENCES repo_memories(id) ON DELETE CASCADE,
+        task_id    TEXT    NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (run_id, memory_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_repo_memory_injections_task
+        ON repo_memory_injections(task_id, memory_id);
+    CREATE TABLE IF NOT EXISTS repo_memory_reinforcements (
+        memory_id     INTEGER NOT NULL REFERENCES repo_memories(id) ON DELETE CASCADE,
+        task_id       TEXT    NOT NULL,
+        reinforced_at INTEGER NOT NULL,
+        PRIMARY KEY (memory_id, task_id)
+    );
+    ",
 ];
 
 /// Schema version this build reads and writes.

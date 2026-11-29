@@ -18,6 +18,10 @@ pub const REPO_CONFIG_REL: &str = ".autofactory/config.toml";
 /// Prefix for every task branch created by AAF (`aaf/<task_id>`).
 pub const BRANCH_PREFIX: &str = "aaf/";
 
+/// Version stamp of the Blind Parallel Dual-Review checklist folded into
+/// post-gate reuse fingerprints.
+pub const DUAL_CHECKLIST_VERSION: u8 = 2;
+
 /// Account history lookup implemented by SQLite storage and consumed by account routing.
 pub trait RunHistory: Send + Sync {
     /// Account of the newest run of any task of `repo_root`, among accounts of `provider`.

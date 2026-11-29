@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use crate::accounts_config::{AccountSelection, AccountsConfig, Billing};
+pub use crate::harness_config::{MemoryConfig, PromptConfig, SkillsConfig};
 pub use crate::land_mode::LandMode;
 pub use crate::oracle_config::OracleMode;
 pub use crate::pipeline::{
@@ -159,6 +160,12 @@ pub struct RepoConfig {
         skip_serializing_if = "crate::worktree_config::WorktreeConfig::is_empty"
     )]
     pub worktree: crate::worktree_config::WorktreeConfig,
+    #[serde(default)]
+    pub memory: MemoryConfig,
+    #[serde(default)]
+    pub skills: SkillsConfig,
+    #[serde(default)]
+    pub prompt: PromptConfig,
 }
 
 /// The full gate `aaf run --auto` runs on the base branch by itself. Both

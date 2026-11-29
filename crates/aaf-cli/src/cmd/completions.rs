@@ -47,7 +47,8 @@ pub const SUBCOMMANDS: &[(&str, &str)] = &[
     ("status", "Read-only cost, token, and task overview"),
     ("plan", "Build read-only planning prompt"),
     ("proof", "Record, verify, or show device proofs"),
-    ("skills", "List or sync bundled domain skills"),
+    ("skills", "List, sync, or match domain skills"),
+    ("memory", "Manage structured per-repo cross-task memories"),
     ("watch", "Live read-only terminal dashboard"),
     ("telegram", "Run outbound Telegram remote companion"),
     ("sop", "List or execute standard operating procedures"),
@@ -139,7 +140,10 @@ _aaf_completions() {{
             COMPREPLY=( $(compgen -W "record verify show --json --help" -- "$cur") )
             ;;
         skills)
-            COMPREPLY=( $(compgen -W "list sync --json --help" -- "$cur") )
+            COMPREPLY=( $(compgen -W "list sync match --json --help" -- "$cur") )
+            ;;
+        memory)
+            COMPREPLY=( $(compgen -W "add list show prune --json --help" -- "$cur") )
             ;;
         sop)
             COMPREPLY=( $(compgen -W "list show run init validate runs approve send-back --json --help" -- "$cur") )
@@ -222,7 +226,10 @@ _aaf() {{
                     _values 'proof subcommand' record verify show
                     ;;
                 skills)
-                    _values 'skills subcommand' list sync
+                    _values 'skills subcommand' list sync match
+                    ;;
+                memory)
+                    _values 'memory subcommand' add list show prune
                     ;;
                 sop)
                     _values 'sop subcommand' list show run init validate runs approve send-back
@@ -290,7 +297,8 @@ complete -c aaf -n '__fish_seen_subcommand_from status' -l approval -d 'Inspect 
 complete -c aaf -n '__fish_seen_subcommand_from board' -a 'add list show unblock unfreeze rework trace split dep graph approve-plan undo steer import-issues sync-github'
 complete -c aaf -n '__fish_seen_subcommand_from accounts' -a 'list next cooldown'
 complete -c aaf -n '__fish_seen_subcommand_from proof' -a 'record verify show'
-complete -c aaf -n '__fish_seen_subcommand_from skills' -a 'list sync'
+complete -c aaf -n '__fish_seen_subcommand_from skills' -a 'list sync match'
+complete -c aaf -n '__fish_seen_subcommand_from memory' -a 'add list show prune'
 complete -c aaf -n '__fish_seen_subcommand_from sop' -a 'list show run init validate runs approve send-back'
 complete -c aaf -n '__fish_seen_subcommand_from executors' -a 'list resolve roles mcp'
 complete -c aaf -n '__fish_seen_subcommand_from ui' -l port -r -d 'Listening port'
@@ -355,7 +363,8 @@ Register-ArgumentCompleter -Native -CommandName aaf -ScriptBlock {{
         'board'       {{ @('add', 'list', 'show', 'unblock', 'unfreeze', 'rework', 'trace', 'split', 'dep', 'graph', 'approve-plan', 'undo', 'steer', 'import-issues', 'sync-github', '--json') }}
         'accounts'    {{ @('list', 'next', 'cooldown', '--json') }}
         'proof'       {{ @('record', 'verify', 'show', '--json') }}
-        'skills'      {{ @('list', 'sync', '--json') }}
+        'skills'      {{ @('list', 'sync', 'match', '--json') }}
+        'memory'      {{ @('add', 'list', 'show', 'prune', '--json') }}
         'sop'         {{ @('list', 'show', 'run', 'init', 'validate', 'runs', 'approve', 'send-back', '--json', '--help') }}
         'executors'   {{ @('list', 'resolve', 'roles', 'mcp', '--json', '--help') }}
         'ui'          {{ @('--port', '--host', '--key', '--read-only', '--qr', '--open', '--all', '--repo', '--json', '--help') }}
@@ -408,6 +417,9 @@ mod tests {
                 "resolve",
                 "roles",
                 "mcp",
+                "memory",
+                "prune",
+                "match",
             ] {
                 assert!(s.contains(expected), "{shell:?} missing {expected}");
             }

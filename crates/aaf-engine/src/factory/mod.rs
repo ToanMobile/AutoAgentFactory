@@ -25,7 +25,9 @@ pub mod full_gate;
 mod git_real;
 mod git_real_base;
 mod infra_retry;
+mod memory_distill;
 mod merge_retry;
+mod middleware;
 pub(crate) mod plan_job;
 mod plan_legacy;
 pub mod ports;
@@ -207,6 +209,49 @@ pub trait Store:
         }
         Ok((total, earliest))
     }
+
+    fn list_repo_memories(
+        &self,
+        _repo_root: &str,
+    ) -> PortResult<Vec<aaf_domain::memory::RepoMemory>> {
+        Ok(Vec::new())
+    }
+
+    fn upsert_repo_memory(
+        &self,
+        mem: &aaf_domain::memory::NewRepoMemory,
+    ) -> PortResult<aaf_domain::memory::RepoMemory> {
+        Ok(aaf_domain::memory::RepoMemory {
+            id: 0,
+            repo_root: mem.repo_root.clone(),
+            category: mem.category,
+            scope_glob: mem.scope_glob.clone(),
+            key: mem.key.clone(),
+            content: mem.content.clone(),
+            confidence: mem.confidence,
+            hits: 0,
+            source_kind: mem.source_kind,
+            source_task_id: mem.source_task_id.clone(),
+            created_at: mem.now,
+            updated_at: mem.now,
+            last_used_at: None,
+            expires_at: mem.expires_at,
+        })
+    }
+
+    fn record_memory_injections(
+        &self,
+        _run_id: &str,
+        _task_id: &str,
+        _memory_ids: &[i64],
+        _now: i64,
+    ) -> PortResult<()> {
+        Ok(())
+    }
+
+    fn reinforce_memories_for_task(&self, _task_id: &str, _now: i64) -> PortResult<u64> {
+        Ok(0)
+    }
 }
 
 impl Store for crate::db::Db {
@@ -260,6 +305,36 @@ impl Store for crate::db::Db {
 
     fn cost_window_usage(&self, since: i64) -> PortResult<(u64, Option<i64>)> {
         crate::db::Db::cost_window_usage(self, since)
+    }
+
+    fn list_repo_memories(
+        &self,
+        repo_root: &str,
+    ) -> PortResult<Vec<aaf_domain::memory::RepoMemory>> {
+        aaf_domain::memory::MemoryStore::list_memories(self, repo_root)
+    }
+
+    fn upsert_repo_memory(
+        &self,
+        mem: &aaf_domain::memory::NewRepoMemory,
+    ) -> PortResult<aaf_domain::memory::RepoMemory> {
+        aaf_domain::memory::MemoryStore::upsert_memory(self, mem)
+    }
+
+    fn record_memory_injections(
+        &self,
+        run_id: &str,
+        task_id: &str,
+        memory_ids: &[i64],
+        now: i64,
+    ) -> PortResult<()> {
+        aaf_domain::memory::MemoryStore::record_memory_injections(
+            self, run_id, task_id, memory_ids, now,
+        )
+    }
+
+    fn reinforce_memories_for_task(&self, task_id: &str, now: i64) -> PortResult<u64> {
+        aaf_domain::memory::MemoryStore::reinforce_memories_for_task(self, task_id, now)
     }
 }
 

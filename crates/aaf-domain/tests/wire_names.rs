@@ -152,6 +152,8 @@ fn event_kind() {
         (EventKind::PrAdopted, "pr_adopted"),
         (EventKind::AdoptStep, "adopt_step"),
         (EventKind::AdoptAborted, "adopt_aborted"),
+        (EventKind::RunGuardBlocked, "run_guard_blocked"),
+        (EventKind::MemoryDistilled, "memory_distilled"),
     ];
     assert_eq!(cases.len(), EventKind::ALL.len());
     for (kind, name) in cases {

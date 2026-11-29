@@ -13,13 +13,14 @@ use std::path::{Path, PathBuf};
 
 /// `(module, space-separated modules it may use)`: the graph as of the last review.
 const ALLOWED: &[(&str, &str)] = &[
+    ("accounts", "executors"),
     ("cross_audit", "gate store_compliance"),
     ("detector", "process"),
     ("executors", "confine_core git process throttle"),
     (
         "factory",
         "accounts clock config cross_audit db executors gate gc git handover \
-         hook_settings plan_debate pr_ops process proof store_compliance throttle \
+         hook_settings plan_debate pr_ops process proof skills store_compliance throttle \
          unblocker webhook",
     ),
     ("gate", "confine_core git proof store_compliance throttle"),

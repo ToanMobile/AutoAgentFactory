@@ -59,8 +59,10 @@ enum Command {
     Plan(cmd::plan::PlanArgs),
     /// Record, verify, or inspect signed device-verification proofs.
     Proof(cmd::proof::ProofArgs),
-    /// List or sync bundled domain skills into `.claude/skills`.
+    /// List, sync, or progressively match domain skills.
     Skills(cmd::skills::SkillsArgs),
+    /// Add, list, show, or prune structured per-repository cross-task memories.
+    Memory(cmd::memory::MemoryArgs),
     /// List, inspect, scaffold, validate, run, and approve declarative SOP workflows.
     Sop(cmd::sop::SopArgs),
     /// Inspect installed coding-agent CLIs, fallback routing, role profiles, and `.mcp.json` hygiene.
@@ -105,6 +107,7 @@ impl Command {
             Command::Plan(_) => "plan",
             Command::Proof(_) => "proof",
             Command::Skills(_) => "skills",
+            Command::Memory(_) => "memory",
             Command::Sop(_) => "sop",
             Command::Executors(_) => "executors",
             Command::Telegram(_) => "telegram",
@@ -164,6 +167,7 @@ fn main() -> ExitCode {
         Command::Plan(args) => cmd::plan::run(args, &ctx),
         Command::Proof(args) => cmd::proof::run(args, &ctx),
         Command::Skills(args) => cmd::skills::run(args, &ctx),
+        Command::Memory(args) => cmd::memory::run(args, &ctx),
         Command::Sop(args) => cmd::sop::run(args, &ctx),
         Command::Executors(args) => cmd::executors::run(args, &ctx),
         Command::Telegram(args) => cmd::telegram::run(args, &ctx),

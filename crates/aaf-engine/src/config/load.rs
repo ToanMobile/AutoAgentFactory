@@ -105,6 +105,9 @@ struct LocalFile {
     proof: Option<toml::Value>,
     github: Option<toml::Value>,
     worktree: Option<toml::Value>,
+    memory: Option<toml::Value>,
+    skills: Option<toml::Value>,
+    prompt: Option<toml::Value>,
 }
 
 /// `AAF_CONFIG_DIR/config.toml`, else `$HOME/.config/autofactory/config.toml`.
@@ -425,6 +428,9 @@ fn apply_local_file(
         ("proof", &local.proof, REPO_CONFIG_REL),
         ("github", &local.github, REPO_CONFIG_REL),
         ("worktree", &local.worktree, REPO_CONFIG_REL),
+        ("memory", &local.memory, REPO_CONFIG_REL),
+        ("skills", &local.skills, REPO_CONFIG_REL),
+        ("prompt", &local.prompt, REPO_CONFIG_REL),
     ];
     for (section, value, owner) in tier_two_only {
         if value.is_some() {

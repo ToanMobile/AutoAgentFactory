@@ -1,5 +1,7 @@
 //! Embedded domain skills pack (`templates/skills/*/SKILL.md`) mapped by profile.
 
+pub mod scan;
+
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Component, Path, PathBuf};

@@ -11,6 +11,7 @@ mod adopt;
 mod cancel;
 mod done;
 mod history;
+mod memories;
 pub mod private;
 mod purge;
 mod queries;

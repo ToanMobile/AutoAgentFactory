@@ -41,7 +41,7 @@ pub const PLAN_OMISSION_ID: &str = "PLAN-OMISSION";
 pub const PLAN_SCOPE_ID: &str = "PLAN-SCOPE";
 pub const SCOPE_HARD_PREFIX: &str = "SCOPE-HARD-";
 /// Version hashed into `config_hash` for `dual_review` so checklist/policy changes invalidate cached partials.
-pub const DUAL_CHECKLIST_VERSION: u8 = 2;
+pub use aaf_domain::engine_contracts::DUAL_CHECKLIST_VERSION;
 pub const FINDINGS_BEGIN: &str = "<<<AAF_UNTRUSTED_FINDINGS_BEGIN>>>";
 pub const FINDINGS_END: &str = "<<<AAF_UNTRUSTED_FINDINGS_END>>>";
 

@@ -129,6 +129,57 @@ pub(super) fn clean_expired_artifacts(
         &mut report.removed_files,
         &mut report.warnings,
     );
+    prune_stale_memories(data_dir, opts, now, report);
+}
+
+fn prune_stale_memories(data_dir: &Path, opts: &GcOptions, now: SystemTime, report: &mut GcReport) {
+    let db_path = data_dir.join("aaf.db");
+    if !db_path.is_file() {
+        return;
+    }
+    let db = if opts.dry_run {
+        match crate::db::Db::open_read_only(&db_path) {
+            Ok(db) => db,
+            Err(err) => {
+                report
+                    .warnings
+                    .push(format!("memory prune (dry-run): {err}"));
+                return;
+            }
+        }
+    } else {
+        match crate::db::Db::open(&db_path) {
+            Ok(db) => db,
+            Err(err) => {
+                report.warnings.push(format!("memory prune: {err}"));
+                return;
+            }
+        }
+    };
+    let now_secs = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let mut repos: Vec<String> = report.repos_scanned.clone();
+    if let Some(root) = &opts.repo_root {
+        let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        repos.push(canonical.to_string_lossy().into_owned());
+    }
+    repos.sort();
+    repos.dedup();
+    for repo_root in repos {
+        if let Err(err) = aaf_domain::memory::MemoryStore::prune_memories(
+            &db,
+            &repo_root,
+            now_secs,
+            aaf_domain::memory::MEMORY_EVICT_BELOW_CONFIDENCE,
+            false,
+            opts.dry_run,
+        ) {
+            report
+                .warnings
+                .push(format!("memory prune ({repo_root}): {err}"));
+        }
+    }
 }
 
 /// Owner pid encoded in a merge-scratch dir name `<id>-pr<N>-<pid>-<seq>`.

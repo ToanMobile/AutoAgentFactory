@@ -132,6 +132,7 @@ pub fn names_action_in(tokens: &[&str], in_factory_run: bool) -> bool {
                 && (matches!(second, "approve" | "send-back") || is_dynamic_word(second)))
             || (first == "proof" && !matches!(second, "verify" | "show" | "list"))
             || (first == "skills" && is_dynamic_word(second))
+            || (first == "memory" && is_dynamic_word(second))
             || (first == "board"
                 && (matches!(
                     second,
@@ -186,6 +187,7 @@ pub fn names_action_in(tokens: &[&str], in_factory_run: bool) -> bool {
         (fold_name(first) == "aaf" && matches!(second, "run" | "init" | "plan" | "gc"))
             || (first == "sop" && matches!(second, "run" | "init"))
             || (first == "skills" && second == "sync")
+            || (first == "memory" && matches!(second, "add" | "prune"))
             || (first == "board"
                 && matches!(
                     second,
@@ -441,6 +443,15 @@ fn action(args: &[String], certain: bool, in_factory_run: bool) -> Option<&'stat
                     }
                 }
                 sub2 if unknown(sub2) => Some("skills <action chosen at run time>"),
+                _ => None,
+            }
+        }
+        "memory" => {
+            let (sub2, _) = first_positional(rest)?;
+            match sub2 {
+                "add" => in_factory_run.then_some("memory add"),
+                "prune" => in_factory_run.then_some("memory prune"),
+                sub2 if unknown(sub2) => Some("memory <action chosen at run time>"),
                 _ => None,
             }
         }

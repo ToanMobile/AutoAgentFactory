@@ -38,10 +38,14 @@ pub enum EventKind {
     AdoptStep,
     /// The adopt lane gave up on an adopted pull request (task `Cancelled`).
     AdoptAborted,
+    /// Hard pre-flight execution guardrail blocked a run before spawning.
+    RunGuardBlocked,
+    /// Verified post-CLEAR distillation wrote or reinforced a repo memory row.
+    MemoryDistilled,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 29] = [
+    pub const ALL: [EventKind; 31] = [
         EventKind::TaskCreated,
         EventKind::TaskStateChanged,
         EventKind::RunStarted,
@@ -71,6 +75,8 @@ impl EventKind {
         EventKind::PrAdopted,
         EventKind::AdoptStep,
         EventKind::AdoptAborted,
+        EventKind::RunGuardBlocked,
+        EventKind::MemoryDistilled,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -104,6 +110,8 @@ impl EventKind {
             EventKind::PrAdopted => "pr_adopted",
             EventKind::AdoptStep => "adopt_step",
             EventKind::AdoptAborted => "adopt_aborted",
+            EventKind::RunGuardBlocked => "run_guard_blocked",
+            EventKind::MemoryDistilled => "memory_distilled",
         }
     }
 

@@ -13,6 +13,7 @@ pub mod gate;
 pub mod gc;
 pub mod handover;
 pub mod init;
+pub mod memory;
 pub mod merge;
 pub mod notify;
 pub mod plan;

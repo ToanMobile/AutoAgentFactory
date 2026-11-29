@@ -1,6 +1,5 @@
 //! What an agent run is given: the prompt and the sandbox policy.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -221,13 +220,43 @@ pub fn build_prompt_with_context(task: &Task, branch: &str, ctx: &PromptContext<
     prompt
 }
 
+/// Formats the static `## Repo environment` section WITHOUT synced skills or
+/// memory (used by `factory::middleware` which injects structured memory and
+/// progressive skills as separate priority-compacted sections).
+pub(crate) fn format_repo_env_without_skills(ctx: &PromptContext<'_>) -> String {
+    let mut out = String::from("\n## Repo environment\n\n");
+    let profile = ctx.profile.trim();
+    if !profile.is_empty() && profile != "auto" {
+        out.push_str(&format!("- Active profile: `{profile}`\n"));
+    }
+    if ctx.proof_required {
+        out.push_str(
+            "- Verification proof required: capture a device screenshot via `mobile-mcp` \
+             (`mobile_save_screenshot`); the host/operator records the signed proof outside \
+             the sandbox before the gate clears.\n",
+        );
+    }
+    out.push_str(
+        "- Heavy builds/tests: wrap heavy build or test commands with `aaf slot -- <cmd>` \
+         so they respect machine load limits. Always run build/test commands in the \
+         foreground — never launch Gradle/builds in the background and poll with \
+         `until ... sleep` loops, and never end your turn with \"Waiting.\" while a \
+         background command is still running.\n",
+    );
+    out
+}
+
 fn append_repo_environment(prompt: &mut String, ctx: &PromptContext<'_>) {
     prompt.push_str("\n## Repo environment\n\n");
     let profile = ctx.profile.trim();
     if !profile.is_empty() && profile != "auto" {
         prompt.push_str(&format!("- Active profile: `{profile}`\n"));
     }
-    let skills = discover_skills(ctx.repo_root);
+    let skills: Vec<String> = crate::skills::scan::scan_repo_skills(ctx.repo_root)
+        .skills
+        .into_iter()
+        .map(|s| s.frontmatter.name)
+        .collect();
     if !skills.is_empty() {
         let shown: Vec<&str> = skills
             .iter()
@@ -310,26 +339,6 @@ fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> (&str, bool) {
         end -= 1;
     }
     (&text[..end], true)
-}
-
-fn discover_skills(repo_root: &Path) -> Vec<String> {
-    let mut names = BTreeSet::new();
-    for rel in [".claude/skills", ".agents/skills", ".agent/skills"] {
-        let Ok(entries) = fs::read_dir(repo_root.join(rel)) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir()
-                && path.join("SKILL.md").is_file()
-                && let Some(name) = entry.file_name().to_str()
-                && !name.starts_with('.')
-            {
-                names.insert(name.to_string());
-            }
-        }
-    }
-    names.into_iter().collect()
 }
 
 /// Sandbox for a run on `provider` (and optional `own` account), enforcing

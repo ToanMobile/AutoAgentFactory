@@ -2,14 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
+use aaf_domain::ports::TaskStore;
+use aaf_domain::skill_match::{MAX_CATALOG_SKILLS, match_skills};
 use aaf_engine::config::{PROFILES, REPO_CONFIG_REL, detect_stack, effective_profile};
 use aaf_engine::skills::{
     DEFAULT_GLOBAL_SKILLS, GlobalSkillHost, SkillSyncOutcome, all_skills, global_skill_dirs,
-    is_valid_profile, skills_for_profile, sync_skills_for_profile,
+    is_valid_profile, scan::scan_repo_skills, skills_for_profile, sync_skills_for_profile,
 };
 use serde_json::json;
 
-use super::board::store::{refuse_inside_agent_run, repo_root};
+use super::board::store::{err, open_db_read_only, refuse_inside_agent_run, repo_root};
 use crate::ctx::Ctx;
 use crate::output::{CmdError, CmdOutput, CmdResult};
 
@@ -82,6 +84,27 @@ pub enum SkillsCommand {
     List(ListArgs),
     /// Write profile-matched skills into `.claude/skills`, `.agents/skills`, `.agent/skills`, `--dir`, or `--global` without clobbering edits.
     Sync(SyncArgs),
+    /// Preview progressive skill matching (catalog + top-K inline excerpts) for a task or ad-hoc spec.
+    Match(MatchArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MatchArgs {
+    /// Load title, spec, acceptance, and scope paths from an existing board task id.
+    #[arg(long, conflicts_with = "title")]
+    pub task: Option<String>,
+    /// Ad-hoc task title when `--task` is not given.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// Ad-hoc task specification text.
+    #[arg(long, default_value = "")]
+    pub spec: String,
+    /// Optional repo-relative scope paths (repeatable).
+    #[arg(long = "scope")]
+    pub scope: Vec<String>,
+    /// Override stack profile instead of auto-detecting from repo config.
+    #[arg(long)]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -120,7 +143,83 @@ pub fn run(args: &SkillsArgs, ctx: &Ctx) -> CmdResult {
     match &args.command {
         SkillsCommand::List(list_args) => list(list_args),
         SkillsCommand::Sync(sync_args) => sync(sync_args, ctx),
+        SkillsCommand::Match(match_args) => match_cmd(match_args, ctx),
     }
+}
+
+fn match_cmd(args: &MatchArgs, ctx: &Ctx) -> CmdResult {
+    let root = repo_root(ctx)?;
+    let eff = ctx
+        .load_config(&root)
+        .map_err(|e| CmdError::new(e.message))?;
+    let profile = match &args.profile {
+        Some(p) => {
+            validate_profile(p)?;
+            p.clone()
+        }
+        None => effective_profile(&eff.repo, &root),
+    };
+    let (title, spec_text, scope_paths) = if let Some(tid) = &args.task {
+        let root_str = root.to_string_lossy().into_owned();
+        let Some(db) = open_db_read_only(ctx)? else {
+            return Err(CmdError::new(format!("task {tid} not found (no database)")));
+        };
+        let t = db.get_task(tid).map_err(|e| err("task", e))?;
+        if t.repo_root != root_str {
+            return Err(CmdError::new(format!(
+                "task {tid} does not belong to this repository"
+            )));
+        }
+        let combined = format!("{}\n{}", t.spec.description, t.spec.acceptance.join("\n"));
+        (t.title, combined, t.scope_paths)
+    } else {
+        let title = args
+            .title
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| CmdError::new("pass either --task <id> or --title <text>"))?;
+        (title, args.spec.clone(), args.scope.clone())
+    };
+    let scan = scan_repo_skills(&root);
+    let top_k = if eff.repo.skills.progressive {
+        eff.repo.skills.effective_top_k()
+    } else {
+        0
+    };
+    let plan = match_skills(
+        &scan.skills,
+        &title,
+        &spec_text,
+        &scope_paths,
+        &profile,
+        top_k,
+        MAX_CATALOG_SKILLS,
+    );
+    let mut lines = vec![format!(
+        "profile={profile} discovered={} catalog={} inlined={} skipped_symlinks={} skipped_oversized={}",
+        scan.skills.len(),
+        plan.catalog.len(),
+        plan.inlined.len(),
+        scan.skipped_symlinks,
+        scan.skipped_oversized
+    )];
+    for m in &plan.catalog {
+        let mark = if m.inline_eligible && plan.inlined.iter().any(|i| i.name == m.name) {
+            "INLINE"
+        } else {
+            "CATALOG"
+        };
+        lines.push(format!(
+            "  [{mark:7}] {:<24} score={:<2} path={} trig={} ({}) — {}",
+            m.name, m.score, m.path_hit, m.trigger_hits, m.source_dir, m.description
+        ));
+    }
+    Ok(CmdOutput::ok("ok", format!("{}\n", lines.join("\n")))
+        .field("profile", json!(profile))
+        .field("skipped_symlinks", json!(scan.skipped_symlinks))
+        .field("skipped_oversized", json!(scan.skipped_oversized))
+        .field("catalog", json!(plan.catalog))
+        .field("inlined", json!(plan.inlined)))
 }
 
 fn validate_profile(profile: &str) -> Result<(), CmdError> {
@@ -288,4 +387,69 @@ fn sync(args: &SyncArgs, ctx: &Ctx) -> CmdResult {
         .field("unchanged", json!(merged.unchanged))
         .field("skipped_modified", json!(merged.skipped_modified))
         .field("targets", json!(per_target)))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::output::Exit;
+
+    #[test]
+    fn skills_match_ranks_repo_skill_and_skips_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(st.success());
+
+        let skill_dir = dir.path().join(".autofactory/skills/db-wal");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: db-wal\ndescription: Keep SQLite WAL intact\ntriggers: sqlite, wal\npaths: crates/db/**\nprofiles: rust\n---\nAlways keep WAL enabled.\n",
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::write(outside.path().join("SKILL.md"), "secret").unwrap();
+            std::os::unix::fs::symlink(
+                outside.path(),
+                dir.path().join(".autofactory/skills/escape"),
+            )
+            .unwrap();
+        }
+
+        let ctx = Ctx {
+            cwd: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            data_dir: dir.path().join("data"),
+            config_dir: dir.path().join("cfg"),
+            worktrees_dir: dir.path().join("wt"),
+            path_var: std::ffi::OsString::new(),
+            run_id: None,
+            stdin_is_tty: false,
+            aaf_env: Vec::new(),
+        };
+        let out = match_cmd(
+            &MatchArgs {
+                task: None,
+                title: Some("Fix sqlite wal migration".into()),
+                spec: "Ensure WAL mode".into(),
+                scope: vec!["crates/db/schema.rs".into()],
+                profile: Some("rust".into()),
+            },
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(out.exit, Exit::Ok);
+        assert_eq!(out.fields["inlined"].as_array().unwrap().len(), 1);
+        assert_eq!(out.fields["inlined"][0]["name"], "db-wal");
+        #[cfg(unix)]
+        assert!(out.fields["skipped_symlinks"].as_u64().unwrap() >= 1);
+    }
 }

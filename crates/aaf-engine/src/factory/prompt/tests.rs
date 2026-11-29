@@ -63,7 +63,11 @@ fn discover_skills_reads_claude_agents_and_singular_agent_dirs() {
     fs::create_dir_all(tmp.path().join(".agent/skills/.hidden")).expect("mkdir");
     fs::write(tmp.path().join(".agent/skills/.hidden/SKILL.md"), "# x\n").expect("write");
 
-    let found = discover_skills(tmp.path());
+    let found: Vec<String> = crate::skills::scan::scan_repo_skills(tmp.path())
+        .skills
+        .into_iter()
+        .map(|s| s.frontmatter.name)
+        .collect();
     assert_eq!(
         found,
         vec![

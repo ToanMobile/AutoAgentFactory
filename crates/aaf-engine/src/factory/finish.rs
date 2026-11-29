@@ -320,6 +320,7 @@ pub(crate) fn settle(
                     receipt: Box::new(receipt),
                 });
             }
+            super::memory_distill::on_clear(deps, &task);
             let gated_in = judged.batch_group.and_then(|id| round.groups.get(&id));
             if let Some(why) = crate::proof::verified_proof_needs_human_reason(
                 &job.worktree.path,

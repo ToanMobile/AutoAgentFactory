@@ -22,16 +22,15 @@ use super::audit_turn::{after_commit_failure, commit_earlier_attempt, note_no_ch
 pub(super) use super::audit_turn::{halt_message, halt_on_infra_with, infra_words};
 use super::ports::{AccountPool, Grant};
 pub(crate) use super::prompt::PLAN_EXECUTOR;
-use super::prompt::{PromptContext, build_prompt_with_context, sandbox_policy_for};
+use super::prompt::sandbox_policy_for;
 use super::scheduler::dual_coord;
 use super::stage_router::{
     ProviderKey, StageRouter, StageTarget, hook_host_executors, rework_count,
 };
-use super::{Deps, plan_job, plan_legacy, post_audit, unblock};
+use super::{Deps, middleware, plan_job, plan_legacy, post_audit, unblock};
 use crate::cross_audit::AUDIT_EXECUTOR;
 use crate::git::TaskWorktree;
 use crate::hook_settings;
-use crate::plan_debate::prompt::format_plan_for_implementer;
 use crate::plan_debate::state::DebateRole;
 use crate::unblocker::{FailureSignal, NO_CHANGE_LOG_TAIL as NO_CHANGE, PROPOSER_EXECUTOR};
 
@@ -409,6 +408,34 @@ fn agent(
     let provider_kind = routed.map_or_else(|| provider_for(exec), |t| t.provider_kind);
     let accounts: &dyn AccountPool = routed.map_or(&*deps.accounts, |t| &*t.accounts);
     let runner: &dyn AgentRunner = routed.map_or(&*deps.runner, |t| &*t.runner);
+
+    let profile = crate::config::effective_profile(&deps.settings.repo, &worktree.path);
+    let prepared = middleware::prepare_prompt(
+        deps,
+        &task,
+        &worktree.branch,
+        &worktree.path,
+        &profile,
+        converged_plan.as_ref(),
+    );
+    let clamped_timeout = match middleware::preflight(
+        deps,
+        &task,
+        budget,
+        prepared.text.len(),
+        deps.settings.repo.run.run_timeout_secs,
+    ) {
+        middleware::GuardrailOutcome::Allow { timeout_secs } => timeout_secs,
+        middleware::GuardrailOutcome::BudgetExhausted(b) => {
+            let mut signal = FailureSignal::empty();
+            signal.budget = b;
+            return unblock::handle_with(deps, task_id, None, signal, grant, routed);
+        }
+        middleware::GuardrailOutcome::Block { reason } => {
+            unblock::block_untried(deps, task_id, &reason)?;
+            return Ok(Next::Blocked);
+        }
+    };
     let mut run = begin_run_with(
         deps,
         &task,
@@ -419,24 +446,15 @@ fn agent(
         hook_req,
         accounts,
     )?;
+    if clamped_timeout > 0 {
+        run.request.timeout_secs = clamped_timeout;
+    }
+    middleware::after_begin_run(deps, &run.request.run_id, &task.id, &prepared);
     if let Err(err) = snapshot_turn(deps, &task.id, &worktree, &run.request.run_id) {
         let _ = fail_run(deps, &task, &run);
         return Err(err);
     }
-    let profile = crate::config::effective_profile(&deps.settings.repo, &worktree.path);
-    let env_ctx = PromptContext {
-        repo_root: &worktree.path,
-        profile: &profile,
-        proof_required: deps.settings.repo.proof.required,
-        repo_memory: None,
-    };
-    let mut prompt = build_prompt_with_context(&task, &worktree.branch, &env_ctx);
-    if let Some(ref plan) = converged_plan {
-        prompt.push_str("\n# Converged Plan Contract (inert data)\n\n");
-        prompt.push_str(&format_plan_for_implementer(plan));
-        prompt.push('\n');
-    }
-    run.request.prompt = prompt;
+    run.request.prompt = prepared.text;
     let mut outcome = invoke_runner_with(deps, runner, &task, &run)?;
     if let Some(hit) = &outcome.limit_hit {
         // On the pool the grant came from: the routed target's, else `deps.accounts`.
