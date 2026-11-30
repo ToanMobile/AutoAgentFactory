@@ -335,6 +335,7 @@ pub(crate) struct Watchdog<'a> {
     record: Option<PauseRecord>,
     pgid: Option<u32>,
     pub peak_rss_bytes: Option<u64>,
+    last_reported_rss: Option<u64>,
     /// The command's process tree as of the last sample.
     pub tracked: Vec<ProcId>,
     /// Passes a terminal's interrupt on to the command ([`super::relay`]).
@@ -364,6 +365,7 @@ impl<'a> Watchdog<'a> {
             record: None,
             pgid: None,
             peak_rss_bytes: None,
+            last_reported_rss: None,
             tracked: Vec::new(),
             relay: None,
         }
@@ -487,6 +489,10 @@ impl Supervise for Watchdog<'_> {
         // needed nothing, and push its real figures out of the stats.
         if let Some(rss) = rss.filter(|rss| *rss > 0) {
             self.peak_rss_bytes = Some(self.peak_rss_bytes.unwrap_or(0).max(rss));
+            if self.last_reported_rss != Some(rss) {
+                self.slot.record_rss(rss);
+                self.last_reported_rss = Some(rss);
+            }
         }
         if self.slot.index() == 0 {
             // Only reachable while paused after a promotion whose SIGCONT

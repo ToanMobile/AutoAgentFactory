@@ -453,6 +453,9 @@ pub struct RunConfig {
     /// Queue brake when `auto_merge = false`: `0` disables the cap, positive
     /// values bound `Review + Running + Gating` tasks before starting more work.
     pub max_open_review: u32,
+    /// Optional per-run agent turn limit forwarded to executors that support it.
+    /// Defaults to `Some(45)` so runaway turns fail bounded; set `0` to disable.
+    pub max_turns: Option<u32>,
 }
 
 impl Default for RunConfig {
@@ -468,6 +471,7 @@ impl Default for RunConfig {
             effort: String::new(),
             env_pass: Vec::new(),
             max_open_review: 0,
+            max_turns: Some(45),
         }
     }
 }

@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use aaf_domain::ports::{PortError, PortResult};
 
+use super::secret_mask::is_credential_key_name;
 use super::{DEFAULT_WORKTREES_REL, ExecEnv, sandbox};
 
 /// What an agent needs of the environment `aaf run` was started in: where
@@ -157,36 +158,6 @@ pub fn agent_env(env: &ExecEnv, set: &[(String, String)]) -> Vec<(String, String
 
 /// Credential-shaped variable names aligned with [`super::secret_mask`]:
 /// only the machine config (tier 1) may hand these on.
-const CREDENTIAL_EXACT: [&str; 2] = ["TOKEN", "SECRET"];
-const CREDENTIAL_SUBSTRINGS: [&str; 10] = [
-    "_TOKEN",
-    "_KEY",
-    "_SECRET",
-    "PASSWORD",
-    "PASSWD",
-    "CREDENTIAL",
-    "DATABASE_URL",
-    "AUTH_HEADER",
-    "BEARER",
-    "COOKIE",
-];
-const CREDENTIAL_EXCLUDED_EXACT: [&str; 2] = ["SSH_AUTH_SOCK", "KEYMAP"];
-const CREDENTIAL_EXCLUDED_SUBSTRINGS: [&str; 2] = ["PUBLIC_KEY", "KEYMAP"];
-
-fn is_credential_env_name(upper: &str) -> bool {
-    if CREDENTIAL_EXCLUDED_EXACT.contains(&upper)
-        || CREDENTIAL_EXCLUDED_SUBSTRINGS
-            .iter()
-            .any(|needle| upper.contains(needle))
-    {
-        return false;
-    }
-    CREDENTIAL_EXACT.contains(&upper)
-        || CREDENTIAL_SUBSTRINGS
-            .iter()
-            .any(|needle| upper.contains(needle))
-}
-
 /// Why `name` may not stand in a `run.env_pass` other than the machine
 /// config's, if it may not: everything [`refusal_everywhere`] refuses, plus
 /// what only the operator's own file may hand on (owner decision,
@@ -204,7 +175,7 @@ fn refusal(name: &str) -> Option<&'static str> {
              (~/.config/autofactory/config.toml) may name it",
         );
     }
-    if is_credential_env_name(&upper) {
+    if is_credential_key_name(name) {
         return Some(
             "its name has the shape of a credential; \
              only the machine config (~/.config/autofactory/config.toml) may name it",

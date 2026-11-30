@@ -472,3 +472,58 @@ fn round8_awk_postfix_multi_base64_heredoc_and_copier_glob_dst() {
         ],
     );
 }
+
+#[test]
+fn wave4_shell_awk_eval_glued_opt_and_env_argv0_bypasses() {
+    let fx = Fixture::new();
+    fx.write(".mcp.json", "{}\n");
+    fx.write(".codex/config.toml", "");
+    fx.write(".codex/hooks.json", "{}");
+    fx.write(".gemini/settings.json", "{}");
+    fx.write(".gemini/settings.local.json", "{}");
+    fx.write(".grok/config.toml", "");
+    fx.write(".grok/auth.json", "{}");
+
+    run_corpus(
+        &fx,
+        &[
+            // `eval -- ...` bypass
+            ("eval -- rm -rf /", DELETE),
+            // Glued zsh `-o<opt>` AND bash/sh `-oc` / `-oo` clusters
+            ("zsh -opipefail -c 'rm -rf /'", DELETE),
+            ("bash -oc pipefail 'rm -rf /'", DELETE),
+            ("bash -Oc extglob 'git push --force'", GIT),
+            ("bash -oo pipefail errexit -c 'rm -rf /'", DELETE),
+            ("sh -oc errexit 'rm -rf /'", DELETE),
+            // Expanded shells (`csh`, `tcsh`, `fish`, `ash`, `mksh`)
+            ("fish -c 'rm -rf /'", DELETE),
+            ("tcsh -c 'git push --force'", GIT),
+            ("mksh -c 'rm -rf /'", DELETE),
+            // `env -a <argv0>` / `env --argv0 <arg>`
+            ("env -a fake rm -rf /", DELETE),
+            ("env --argv0 fake git push --force", GIT),
+            // `awk` shell pipes and coprocesses
+            (
+                "awk 'BEGIN { \"rm -rf /\" | getline; close(\"rm -rf /\") }'",
+                INTERP,
+            ),
+            ("awk 'BEGIN { print \"x\" | \"rm -rf /\" }'", INTERP),
+            ("awk 'BEGIN { \"id\" |& getline }'", INTERP),
+            // Protected `.mcp.json`, `.codex/*`, `.gemini/*`, `.grok/*`
+            ("rm .mcp.json", DELETE),
+            ("rm .codex/config.toml", DELETE),
+            ("rm .codex/hooks.json", DELETE),
+            ("rm .gemini/settings.json", DELETE),
+            ("rm .grok/auth.json", DELETE),
+            // Benign counterparts
+            ("zsh -opipefail -c 'echo ok'", ALLOW),
+            ("bash -oc pipefail 'echo ok'", ALLOW),
+            (
+                "awk 'BEGIN { if (a == 1 || b == 2) print a; if (/a|b/) print }'",
+                ALLOW,
+            ),
+            ("env -a safe echo ok", ALLOW),
+            ("eval -- echo ok", ALLOW),
+        ],
+    );
+}

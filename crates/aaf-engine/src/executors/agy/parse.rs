@@ -102,13 +102,23 @@ fn first_u64(map: &Map<String, Value>, keys: &[&str]) -> u64 {
         .unwrap_or(0)
 }
 
+fn uncached_input(total_or_uncached: u64, cache: u64, uncached_already: bool) -> u64 {
+    if uncached_already || cache == 0 {
+        total_or_uncached
+    } else {
+        total_or_uncached.saturating_sub(cache)
+    }
+}
+
 fn extract_usage(obj: &Map<String, Value>) -> (u64, u64, bool) {
     if let Some(u) = obj.get("usage").and_then(Value::as_object) {
-        let input = first_u64(u, &["input_tokens"]);
+        let input = first_u64(u, &["input_tokens", "prompt_tokens"]);
         let cache = first_u64(u, &["cache_read_tokens", "cache_read_input_tokens"]);
+        let anthropic_uncached = u.contains_key("cache_read_input_tokens")
+            || u.contains_key("cache_creation_input_tokens");
         return (
-            input.saturating_sub(cache),
-            first_u64(u, &["output_tokens"]),
+            uncached_input(input, cache, anthropic_uncached),
+            first_u64(u, &["output_tokens", "completion_tokens"]),
             true,
         );
     }
@@ -126,7 +136,8 @@ fn extract_usage(obj: &Map<String, Value>) -> (u64, u64, bool) {
     {
         found = true;
         let input = first_u64(t, &["input", "prompt"]);
-        tin = tin.saturating_add(input.saturating_sub(first_u64(t, &["cached"])));
+        let cached = first_u64(t, &["cached"]);
+        tin = tin.saturating_add(uncached_input(input, cached, false));
         tout = tout.saturating_add(first_u64(t, &["output", "candidates"]));
     }
     (tin, tout, found)
@@ -278,4 +289,22 @@ fn extract_json_object_spans(cleaned: &str) -> Vec<(Map<String, Value>, usize, u
         }
     }
     spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uncached_input_subtracts_cache_hits_including_100_percent_cache() {
+        let raw = r#"{"response":"ok","usage":{"input_tokens":1000,"cache_read_tokens":1000,"output_tokens":50}}"#;
+        let parsed = parse_agy_output(raw, false);
+        assert!(parsed.usage_present);
+        assert_eq!(parsed.tokens_in, 0);
+        assert_eq!(parsed.tokens_out, 50);
+
+        let partial = r#"{"response":"ok","usage":{"input_tokens":1000,"cache_read_tokens":750,"output_tokens":20}}"#;
+        let parsed_partial = parse_agy_output(partial, false);
+        assert_eq!(parsed_partial.tokens_in, 250);
+    }
 }

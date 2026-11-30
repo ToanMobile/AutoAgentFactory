@@ -477,3 +477,86 @@ fn render_schemas_and_fail_closed_malformed_json() {
         assert_eq!(body["hookSpecificOutput"]["hookEventName"], "BeforeTool");
     }
 }
+
+#[test]
+fn grok_host_lowercase_cwd_delete_file_and_opencode_unified_diff() {
+    let f = Fixture::new();
+
+    // `HookHost::Grok` parses CLI flag and blocks shell/file bypasses.
+    assert_eq!(
+        parse_cli_host(&["--host".into(), "grok".into()]).unwrap(),
+        HookHost::Grok
+    );
+    let (dec, host) = judge_host(
+        &f,
+        &call(&f, "Bash", json!({"command": "git push --force"})),
+        HookHost::Grok,
+    );
+    assert_eq!((rule(&dec), host), (Some("git_guard"), HookHost::Grok));
+
+    let (dec, _) = judge_host(
+        &f,
+        &call(&f, "write_file", json!({"path": ".env"})),
+        HookHost::Grok,
+    );
+    assert_eq!(rule(&dec), Some("delete_guard"));
+
+    // Lowercase `cwd` override inside tool_input moves evaluation directory to data_dir.
+    let (dec, _) = judge_host(
+        &f,
+        &call(
+            &f,
+            "Bash",
+            json!({"command": "cat receipt.key", "cwd": f.data}),
+        ),
+        HookHost::Claude,
+    );
+    assert_eq!(rule(&dec), Some("data_dir_guard"));
+
+    // `delete_file` is checked as FileWrite across all hosts.
+    for host_kind in [
+        HookHost::Claude,
+        HookHost::Codex,
+        HookHost::Gemini,
+        HookHost::Antigravity,
+        HookHost::Opencode,
+        HookHost::Grok,
+    ] {
+        let (dec, _) = judge_host(
+            &f,
+            &call(&f, "delete_file", json!({"path": ".env"})),
+            host_kind,
+        );
+        assert_eq!(rule(&dec), Some("delete_guard"), "host {host_kind:?}");
+    }
+
+    // OpenCode `patch` parses unified diff headers (`--- a/...`, `+++ b/...`, `diff --git`).
+    let unified = "--- a/src/ok.rs\n+++ b/.env\n@@ -1 +1 @@\n+SECRET=1\n";
+    let (dec, host) = judge_host(
+        &f,
+        &json!({
+            "hook_event_name": "tool.execute.before",
+            "cwd": f.root,
+            "tool": "patch",
+            "args": {"patch": unified}
+        }),
+        HookHost::Auto,
+    );
+    assert_eq!(
+        (rule(&dec), host),
+        (Some("delete_guard"), HookHost::Opencode)
+    );
+
+    let diff_git = "diff --git a/.git/config b/.git/config\n--- a/.git/config\n+++ b/.git/config\n";
+    let (dec, _) = judge_host(
+        &f,
+        &json!({
+            "hook_event_name": "tool.execute.before",
+            "cwd": f.root,
+            "tool": "patch",
+            "args": {"diff": diff_git}
+        }),
+        HookHost::Opencode,
+    );
+    assert_eq!(rule(&dec), Some("git_guard"));
+}

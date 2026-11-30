@@ -50,6 +50,10 @@ const PROGRESS_EVERY_SECS: i64 = 10;
 /// machine with many slots shows that measured commands wait too long
 /// behind a loner, or a loner too long behind them.
 pub const DRAIN_AFTER_SECS: u64 = 60;
+/// Maximum continuous duration a waiting unmeasured command holds `drain.lock`
+/// before temporarily releasing it so measured jobs are not starved behind a
+/// long-running blocker.
+pub const DRAIN_MAX_HOLD_SECS: u64 = 180;
 
 /// Who asks for a slot.
 #[derive(Debug, Clone, Copy)]
@@ -255,6 +259,8 @@ impl Throttle<'_> {
             // Phase B: acquire a heavy slot.
             let mut slot_backoff = Backoff::new(self.jitter_seed);
             let mut drain: Option<DrainGuard> = None;
+            let mut drain_held_since: Option<i64> = None;
+            let mut drain_cooldown_until: Option<i64> = None;
             let mut empty_drain_polls: u8 = 0;
             let mut ticket: Option<WaitTicket> = None;
             let mut slot_waited = false;
@@ -272,6 +278,8 @@ impl Throttle<'_> {
                     // Measured in the meantime: it no longer needs the machine
                     // to itself, and would shut itself out.
                     drain = None;
+                    drain_held_since = None;
+                    drain_cooldown_until = None;
                     empty_drain_polls = 0;
                 } else {
                     // Unmeasured / exclusive commands use `drain.lock` instead of
@@ -326,11 +334,10 @@ impl Throttle<'_> {
                             });
                         }
                         let now = clock.now();
-                        if matches!(reason, Busy::Orphaned { .. }) {
-                            // Orphan age is measured via `Clock` from the earliest
-                            // `min(in_memory_since, persisted_since)` stored in
-                            // `locks/heavy.<n>.orphan_since` keyed by `(slot, pgid, lstart)`,
-                            // never from the lock file's mtime.
+                        if !matches!(reason, Busy::Draining) {
+                            // Inspect & reap any unlocked orphaned slot in `0..ceiling`
+                            // even when `ceiling > 1` currently surfaces `SlotsTaken` or
+                            // `NotEnoughMemory` from another live slot.
                             let reaped = slots::observe_and_reap_orphans(
                                 data_dir,
                                 ceiling,
@@ -365,14 +372,35 @@ impl Throttle<'_> {
                             }
                         }
                         if admission == Admission::Unmeasured {
+                            if !ask.exclusive
+                                && drain.is_some()
+                                && drain_held_since.is_some_and(|since| {
+                                    waited_from(since, now) >= DRAIN_MAX_HOLD_SECS
+                                })
+                            {
+                                drain = None;
+                                drain_held_since = None;
+                                empty_drain_polls = 0;
+                                drain_cooldown_until =
+                                    Some(now.saturating_add(
+                                        i64::try_from(DRAIN_AFTER_SECS).unwrap_or(60),
+                                    ));
+                            }
                             let any_slot_locked =
                                 slots::free_slot_count(data_dir, ceiling) < ceiling;
                             if any_slot_locked {
                                 empty_drain_polls = 0;
-                                if drain.is_none() && waited(now) >= DRAIN_AFTER_SECS {
+                                let cooldown_ok =
+                                    drain_cooldown_until.is_none_or(|until| now >= until);
+                                if drain.is_none() && cooldown_ok && waited(now) >= DRAIN_AFTER_SECS
+                                {
                                     // Failing to drain only costs fairness: the wait
                                     // goes on as before.
                                     drain = slots::try_drain(data_dir).ok().flatten();
+                                    if drain.is_some() {
+                                        drain_held_since = Some(now);
+                                        drain_cooldown_until = None;
+                                    }
                                 }
                             } else if drain.is_some() {
                                 // No live slot is flock-held while we still failed to
@@ -383,6 +411,7 @@ impl Throttle<'_> {
                                 empty_drain_polls = empty_drain_polls.saturating_add(1);
                                 if empty_drain_polls >= 2 {
                                     drain = None;
+                                    drain_held_since = None;
                                     empty_drain_polls = 0;
                                 }
                             }

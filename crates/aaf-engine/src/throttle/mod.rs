@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use aaf_domain::config::MachineConfig;
 
-pub use admit::{Ask, DRAIN_AFTER_SECS};
+pub use admit::{Ask, DRAIN_AFTER_SECS, DRAIN_MAX_HOLD_SECS};
 pub use daemons::BuildDaemon;
 pub use gate_live::{
     GateActiveGuard, GateActiveInfo, inspect_repo_gate_active, prune_stale_markers,
@@ -337,7 +337,10 @@ impl std::fmt::Display for Busy {
             Busy::NotEnoughMemory {
                 free: Some(free),
                 needed,
-            } => write!(f, "needs {needed} bytes free, {free} bytes available"),
+            } => write!(
+                f,
+                "needs {needed} bytes free, {free} bytes available net after active slot reservations"
+            ),
             Busy::NotEnoughMemory { free: None, needed } => {
                 write!(f, "needs {needed} bytes free, free memory unreadable")
             }

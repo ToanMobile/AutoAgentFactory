@@ -111,7 +111,7 @@ re-introduces a module cycle fails `module_layers::no_cycles_in_engine_module_gr
 
 ## 6. House rules
 
-- No `.rs` file over 600 lines, tests included (`aaf-cli/tests/repo_rules.rs`).
+- Production `.rs` files `<= 800` lines (before inline `#[cfg(test)]`, `<= 1200` total) and test `.rs` files (`tests/`, `benches/`, `tests.rs`, `*_tests.rs`) `<= 1200` lines (`aaf-cli/tests/repo_rules.rs`).
   Split by responsibility into a child module (`foo.rs` + `foo/bar.rs`), never
   by loading a sibling file with `#[path]`.
 - No `unsafe` outside `executors/sandbox_check.rs`, no `tokio`, no new

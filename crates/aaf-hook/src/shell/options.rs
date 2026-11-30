@@ -67,9 +67,8 @@ pub(super) fn split_string(text: &str) -> Option<&str> {
     if !text.starts_with('-') || text.starts_with("--") {
         return None;
     }
-    // `u`, `C` and `P` come first when they do: `-uS` unsets a variable named S,
-    // `-P/dirS` sets the search path to `/dirS`.
-    let at = text.find(['S', 'u', 'C', 'P'])?;
+    // `u`, `C`, `P`, and `a` consume the remainder (or next word) as their value.
+    let at = text.find(['S', 'u', 'C', 'P', 'a'])?;
     text[at..].strip_prefix('S')
 }
 
@@ -79,7 +78,7 @@ pub(super) fn env_altpath(text: &str) -> Option<&str> {
     if !text.starts_with('-') || text.starts_with("--") {
         return None;
     }
-    let at = text.find(['P', 'u', 'C', 'S'])?;
+    let at = text.find(['P', 'u', 'C', 'S', 'a'])?;
     text[at..].strip_prefix('P')
 }
 

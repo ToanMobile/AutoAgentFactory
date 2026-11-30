@@ -66,6 +66,7 @@ fn high_confidence_patterns_are_scrubbed() {
     let aws = ["AK", "IAIOSFODNN7EXAMPLE"].concat();
     let google = ["AI", "zaSyA1234567890abcdefXYZ"].concat();
     let slack = ["xoxr-", "1234567890-abcdef"].concat();
+    let grok = ["xai-", "TestGrokSecret123456"].concat();
     let telegram = ["123456789:", "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw1"].concat();
     let pem = [
         "-----BEGIN RSA PRIVATE",
@@ -84,6 +85,7 @@ fn high_confidence_patterns_are_scrubbed() {
         &aws,
         &google,
         &slack,
+        &grok,
         &telegram,
         &pem,
     ] {

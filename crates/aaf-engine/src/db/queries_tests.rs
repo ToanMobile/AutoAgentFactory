@@ -166,4 +166,13 @@ fn running_runs_recent_events_and_tokens_since_all_respect_scope_and_window() {
     assert_eq!(ev_all.len(), 2);
     assert_eq!(ev_all[0].created_at, 30);
     assert_eq!(ev_all[1].created_at, 20);
+
+    let grouped_a = db.runs_for_repo_grouped(Some("/repo-a")).unwrap();
+    assert_eq!(grouped_a.len(), 1);
+    assert_eq!(grouped_a.get("ta").map(Vec::len), Some(2));
+    let grouped_all = db.runs_for_repo_grouped(None).unwrap();
+    assert_eq!(grouped_all.len(), 2);
+
+    assert_eq!(db.schema_version(), crate::db::SCHEMA_VERSION);
+    const { assert!(crate::db::SCHEMA_VERSION >= 9) };
 }

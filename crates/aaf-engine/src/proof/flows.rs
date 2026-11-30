@@ -22,7 +22,7 @@ use super::{HOST_PROOF_FLOWS_DEVICE, HOST_PROOF_FLOWS_TOOL, ProofError, Recorded
 use crate::executors::env::validate_machine_env_pass;
 use crate::executors::stream_log::scrub_secrets;
 
-const FLOW_LOG_TAIL_BYTES: usize = 2048;
+const FLOW_LOG_TAIL_BYTES: usize = 16 * 1024;
 const MAX_ASSERTIONS_BYTES: u64 = 256 * 1024;
 const MAX_ASSERTION_FIELD_CHARS: usize = 200;
 const TEMP_DIR_MAX_ATTEMPTS: usize = 32;
@@ -505,6 +505,7 @@ pub fn run_flows_and_record_proof_with_env(
     let canon_root = fs::canonicalize(repo_root)?;
     super::validate_host_capture_device(&canon_root, cfg, HOST_PROOF_FLOWS_DEVICE)?;
     let allowlist = resolve_secret_allowlist(allowlist_override)?;
+    let _device_lock = super::capture::acquire_proof_device_lock(data_dir);
 
     let mut results = Vec::with_capacity(flows.len());
     let mut image: Option<CapturedImage> = None;

@@ -205,6 +205,21 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (memory_id, task_id)
     );
     ",
+    // v9: hot-path composite indexes for board, telemetry, events, and DAG queries.
+    "
+    CREATE INDEX IF NOT EXISTS idx_events_task_kind_created
+        ON events(task_id, kind, created_at);
+    CREATE INDEX IF NOT EXISTS idx_events_created_id
+        ON events(created_at, id);
+    CREATE INDEX IF NOT EXISTS idx_runs_status_started
+        ON runs(status, started_at);
+    CREATE INDEX IF NOT EXISTS idx_runs_ended_at
+        ON runs(ended_at);
+    CREATE INDEX IF NOT EXISTS idx_task_deps_blocked_by
+        ON task_deps(blocked_by);
+    CREATE INDEX IF NOT EXISTS idx_tasks_root_state
+        ON tasks(root_id, state);
+    ",
 ];
 
 /// Schema version this build reads and writes.
@@ -215,8 +230,20 @@ fn user_version(conn: &Connection) -> rusqlite::Result<i64> {
 }
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), DbError> {
-    // The version is read under the write lock, so two processes opening the
-    // same fresh file cannot both apply a step.
+    // Fast read-only short-circuit: already-migrated DB opens skip acquiring
+    // an immediate SQLite write lock.
+    let initial = user_version(conn)?;
+    if !(0..=SCHEMA_VERSION).contains(&initial) {
+        return Err(DbError::UnsupportedSchema {
+            found: initial,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    if initial == SCHEMA_VERSION {
+        return Ok(());
+    }
+    // Re-read inside an immediate write transaction so concurrent fresh
+    // openers serialize migration steps cleanly.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let found = user_version(&tx)?;
     if !(0..=SCHEMA_VERSION).contains(&found) {

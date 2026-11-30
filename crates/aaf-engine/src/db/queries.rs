@@ -251,6 +251,48 @@ impl Db {
         })
     }
 
+    /// Returns all runs grouped by `task_id` in one SQL query, optionally scoped
+    /// to tasks under `repo_root` (`ORDER BY started_at, rowid`).
+    pub fn runs_for_repo_grouped(
+        &self,
+        repo_root: Option<&str>,
+    ) -> PortResult<HashMap<String, Vec<RunRecord>>> {
+        let repo_root = repo_root.map(str::to_string);
+        self.read(move |conn| {
+            let mut grouped: HashMap<String, Vec<RunRecord>> = HashMap::new();
+            if let Some(root) = repo_root {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT r.id, r.task_id, r.account_id, r.executor, r.worktree_path, \
+                         r.branch, r.status, r.exit_code, r.tokens_in, r.tokens_out, \
+                         r.started_at, r.ended_at FROM runs r \
+                         INNER JOIN tasks t ON t.id = r.task_id WHERE t.repo_root = ?1 \
+                         ORDER BY r.started_at, r.rowid",
+                    )
+                    .map_err(sql_err)?;
+                let mut rows = stmt.query(params![root]).map_err(sql_err)?;
+                while let Some(row) = rows.next().map_err(sql_err)? {
+                    let run = run_from_row(row)?;
+                    grouped.entry(run.task_id.clone()).or_default().push(run);
+                }
+            } else {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT id, task_id, account_id, executor, worktree_path, branch, status, \
+                         exit_code, tokens_in, tokens_out, started_at, ended_at FROM runs \
+                         ORDER BY started_at, rowid",
+                    )
+                    .map_err(sql_err)?;
+                let mut rows = stmt.query([]).map_err(sql_err)?;
+                while let Some(row) = rows.next().map_err(sql_err)? {
+                    let run = run_from_row(row)?;
+                    grouped.entry(run.task_id.clone()).or_default().push(run);
+                }
+            }
+            Ok(grouped)
+        })
+    }
+
     /// Returns all runs currently in `running` status, optionally scoped to `repo_root`.
     pub fn running_runs(&self, repo_root: Option<&str>) -> PortResult<Vec<RunRecord>> {
         let repo_root = repo_root.map(str::to_string);

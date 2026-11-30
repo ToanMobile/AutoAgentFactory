@@ -122,6 +122,44 @@ pub(super) fn write_pass(data_dir: &Path, key_hex: &str, now: i64) {
         return;
     }
     let _ = aaf_fp::fs_private::restrict_file_if_present(&dest);
+    let _ = prune_expired(data_dir, now);
+}
+
+/// Removes expired (or corrupt/unreadable) entries under `oracle_control_cache`,
+/// scanning at most `MAX_PRUNE_SCAN` files per call so writes stay fast.
+pub(super) fn prune_expired(data_dir: &Path, now: i64) -> usize {
+    const MAX_PRUNE_SCAN: usize = 64;
+    let dir = data_dir.join("oracle_control_cache");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return 0;
+    };
+    let hmac_key = aaf_fp::load_key(data_dir).ok();
+    let mut removed = 0usize;
+    for entry in entries.take(MAX_PRUNE_SCAN).flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let expired = fs::read_to_string(&path).ok().is_none_or(|raw| {
+            let Some(ref key) = hmac_key else {
+                return false;
+            };
+            let Ok(signed) = serde_json::from_str::<aaf_fp::Signed>(&raw) else {
+                return true;
+            };
+            if !aaf_fp::verify_tagged(key, CACHE_DOMAIN, &signed) {
+                return true;
+            }
+            let Ok(entry) = serde_json::from_str::<ControlCacheEntry>(&signed.payload) else {
+                return true;
+            };
+            entry.recorded_at > now || now.saturating_sub(entry.recorded_at) > CACHE_TTL_SECS
+        });
+        if expired && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 #[cfg(test)]
@@ -146,5 +184,10 @@ mod tests {
         assert!(is_fresh_pass(dir.path(), &k1, 1_000 + CACHE_TTL_SECS));
         assert!(!is_fresh_pass(dir.path(), &k1, 1_000 + CACHE_TTL_SECS + 1));
         assert!(!is_fresh_pass(dir.path(), &k2, 1_000));
+
+        // Writing after TTL expires prunes stale cache entries on disk.
+        write_pass(dir.path(), &k2, 1_000 + CACHE_TTL_SECS + 10);
+        assert!(!cache_path(dir.path(), &k1).exists());
+        assert!(cache_path(dir.path(), &k2).exists());
     }
 }

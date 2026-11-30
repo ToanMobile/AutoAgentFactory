@@ -422,6 +422,7 @@ pub(crate) fn execute_audit(
             EventKind::CrossAudit,
             &task.id,
             json!({
+                "phase": "pre_gate",
                 "verdict": reason, "provider": audit_provider, "reviewer": reviewer,
                 "same_account": same_account, "lock_fp": lock_fp, "short_circuited": true,
             }),
@@ -513,18 +514,29 @@ pub(crate) fn execute_audit(
             "lock_fp",
             lock_fp,
         )?;
-    deps.emit(
-        EventKind::CrossAudit,
-        &task.id,
-        json!({
-            "verdict": text,
-            "provider": audit_provider,
-            "reviewer": reviewer,
-            "same_account": same_account,
-            "lock_fp": lock_fp,
-            "retry": retry,
-        }),
-    )?;
+    let effective_score = if report.scores.is_empty() {
+        None
+    } else {
+        let mech = crate::cross_audit::scoring::MechanicalScoreReport {
+            score: 100,
+            reasons: Vec::new(),
+            same_account_warning: same_account,
+        };
+        crate::cross_audit::evaluate_score_gate(&mech, &report.scores, 0, 0).llm_average
+    };
+    let mut audit_payload = json!({
+        "phase": "pre_gate",
+        "verdict": text,
+        "provider": audit_provider,
+        "reviewer": reviewer,
+        "same_account": same_account,
+        "lock_fp": lock_fp,
+        "retry": retry,
+    });
+    if let (Some(eff), Some(obj)) = (effective_score, audit_payload.as_object_mut()) {
+        obj.insert("effective_score".to_string(), json!(eff));
+    }
+    deps.emit(EventKind::CrossAudit, &task.id, audit_payload)?;
     if retry {
         let lock_fp = lock_fp.to_string();
         return Ok(Next::RetryAudit(Box::new(Job::Audit { job, lock_fp })));

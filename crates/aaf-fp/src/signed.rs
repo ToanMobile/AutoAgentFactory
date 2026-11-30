@@ -114,27 +114,38 @@ fn mac_for(key: &[u8], domain: &str, payload: &str) -> Result<Hmac<Sha256>, FpEr
     Ok(mac)
 }
 
-/// Untagged signature. Receipts and approvals do not use it: see
-/// [`sign_tagged`].
-pub fn sign(key: &[u8], payload: String) -> Result<Signed, FpError> {
-    sign_tagged(key, "", payload)
+/// Untagged legacy signature helper reserved for in-crate rejection tests.
+#[cfg(test)]
+pub(crate) fn sign(key: &[u8], payload: String) -> Result<Signed, FpError> {
+    let hmac = hex(&mac_for(key, "", &payload)?.finalize().into_bytes());
+    Ok(Signed { payload, hmac })
 }
 
-/// Constant-time check that `signed.hmac` matches `signed.payload`, untagged.
-pub fn verify(key: &[u8], signed: &Signed) -> bool {
-    verify_tagged(key, "", signed)
+/// Constant-time check for legacy untagged test signatures.
+#[cfg(test)]
+pub(crate) fn verify(key: &[u8], signed: &Signed) -> bool {
+    let Some(expected) = unhex(&signed.hmac) else {
+        return false;
+    };
+    mac_for(key, "", &signed.payload).is_ok_and(|mac| mac.verify_slice(&expected).is_ok())
 }
 
 /// Signs `payload` for one kind of document ([`RECEIPT_DOMAIN`],
-/// [`APPROVAL_DOMAIN`], [`PROOF_DOMAIN`]).
+/// [`APPROVAL_DOMAIN`], [`PROOF_DOMAIN`]). Rejects empty domain tags.
 pub fn sign_tagged(key: &[u8], domain: &str, payload: String) -> Result<Signed, FpError> {
+    if domain.is_empty() {
+        return Err(FpError::BadSignature);
+    }
     let hmac = hex(&mac_for(key, domain, &payload)?.finalize().into_bytes());
     Ok(Signed { payload, hmac })
 }
 
 /// Constant-time check that `signed` was made by [`sign_tagged`] with the
-/// same key and `domain`.
+/// same key and non-empty `domain`.
 pub fn verify_tagged(key: &[u8], domain: &str, signed: &Signed) -> bool {
+    if domain.is_empty() {
+        return false;
+    }
     let Some(expected) = unhex(&signed.hmac) else {
         return false;
     };

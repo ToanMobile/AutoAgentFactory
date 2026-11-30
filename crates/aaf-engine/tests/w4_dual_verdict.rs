@@ -63,6 +63,7 @@ fn sample_plan() -> PlanContract {
         path: p.into(),
         responsibility: r.into(),
         risk: "low".into(),
+        ..Default::default()
     };
     PlanContract {
         summary: "Add alpha update and beta module".into(),
@@ -75,6 +76,7 @@ fn sample_plan() -> PlanContract {
             test_path: "tests/beta_test.rs".into(),
             red_condition: "missing".into(),
             green_condition: "passes".into(),
+            ..Default::default()
         }],
         dispositions: vec![PlanDisposition {
             issue_id: "OLD-1".into(),

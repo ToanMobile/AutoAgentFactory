@@ -449,6 +449,7 @@ fn agent(
     if clamped_timeout > 0 {
         run.request.timeout_secs = clamped_timeout;
     }
+    run.request.max_turns = deps.settings.repo.run.max_turns.filter(|&n| n > 0);
     middleware::after_begin_run(deps, &run.request.run_id, &task.id, &prepared);
     if let Err(err) = snapshot_turn(deps, &task.id, &worktree, &run.request.run_id) {
         let _ = fail_run(deps, &task, &run);

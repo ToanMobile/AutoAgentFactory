@@ -378,9 +378,14 @@ impl Lexer<'_, '_> {
                 lex(&script, self.depth + 1, self.out, None);
             }
         } else if name == "eval" {
+            let skip = if words.get(1).is_some_and(|tok| tok.text == "--") {
+                2
+            } else {
+                1
+            };
             let joined = words
                 .iter()
-                .skip(1)
+                .skip(skip)
                 .map(|tok| tok.text.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
@@ -487,7 +492,7 @@ impl Lexer<'_, '_> {
                     "--command-timeout",
                 ],
             ),
-            "env" => ("uCP", &["--unset", "--chdir"]),
+            "env" => ("uCPa", &["--unset", "--chdir", "--argv0"]),
             "nice" => ("n", &["--adjustment"]),
             "timeout" => ("sk", &["--signal", "--kill-after"]),
             "stdbuf" => ("ioe", &["--input", "--output", "--error"]),

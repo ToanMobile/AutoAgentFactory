@@ -400,7 +400,7 @@ fn stage_timing_summary(stages: &[StageStat]) -> (u64, u64, Option<(&str, u64)>)
         let secs = st.durations.total_secs;
         match st.stage.as_str() {
             "running" | "gating" => active = active.saturating_add(secs),
-            QUEUED_STAGE | "backlog" | "ready" | "review" | "blocked" => {
+            QUEUED_STAGE | "ready" | "review" | "blocked" => {
                 wait = wait.saturating_add(secs);
                 if secs > 0
                     && top

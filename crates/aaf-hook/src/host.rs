@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 pub use extra::extract_apply_patch_paths;
 use extra::{
     extract_apply_patch, extract_cwd, extract_cwd_override, extract_file_path, extract_many_paths,
-    extract_shell_command, parse_antigravity_action, parse_opencode_action,
+    extract_opencode_patch, extract_shell_command, parse_antigravity_action, parse_opencode_action,
 };
 
 use crate::{Ctx, Decision, Denial, HookEnv, Outcome};
@@ -23,7 +23,7 @@ use crate::{Ctx, Decision, Denial, HookEnv, Outcome};
 const INPUT_RULE: &str = "hook_input";
 const INPUT_FIX: &str =
     "send a valid PreToolUse, BeforeTool, or tool.execute.before JSON payload on stdin";
-const VALID_HOSTS: &str = "auto, claude, codex, gemini, antigravity, opencode";
+const VALID_HOSTS: &str = "auto, claude, codex, gemini, antigravity, opencode, grok";
 
 /// Coding-agent host invoking `aaf-hook`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,10 +34,11 @@ pub enum HookHost {
     Gemini,
     Antigravity,
     Opencode,
+    Grok,
 }
 
 impl HookHost {
-    /// Parses a `--host` flag value (`auto`, `claude`, `codex`, `gemini`, `antigravity`, `opencode`).
+    /// Parses a `--host` flag value (`auto`, `claude`, `codex`, `gemini`, `antigravity`, `opencode`, `grok`).
     pub fn parse_arg(value: &str) -> Option<HookHost> {
         match value.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(HookHost::Auto),
@@ -46,6 +47,7 @@ impl HookHost {
             "gemini" => Some(HookHost::Gemini),
             "antigravity" => Some(HookHost::Antigravity),
             "opencode" => Some(HookHost::Opencode),
+            "grok" => Some(HookHost::Grok),
             _ => None,
         }
     }
@@ -58,6 +60,7 @@ impl HookHost {
             HookHost::Gemini => "gemini",
             HookHost::Antigravity => "antigravity",
             HookHost::Opencode => "opencode",
+            HookHost::Grok => "grok",
         }
     }
 }
@@ -89,7 +92,7 @@ fn bad_input(reason: impl Into<String>) -> Denial {
 /// Parses CLI arguments after `argv[0]` (e.g., `env::args().skip(1)`).
 ///
 /// Accepts no arguments (defaults to [`HookHost::Auto`]),
-/// `--host <auto|claude|codex|gemini|antigravity|opencode>`, or `--host=<value>`.
+/// `--host <auto|claude|codex|gemini|antigravity|opencode|grok>`, or `--host=<value>`.
 /// Fails closed on any unknown flag, missing value, or extra argument.
 pub fn parse_cli_host(args: &[String]) -> Result<HookHost, String> {
     match args {
@@ -107,7 +110,7 @@ pub fn parse_cli_host(args: &[String]) -> Result<HookHost, String> {
             "missing value for --host; expected one of: {VALID_HOSTS}"
         )),
         _ => Err(format!(
-            "unexpected arguments {args:?}; only optional `--host <auto|claude|codex|gemini|antigravity|opencode>` is supported"
+            "unexpected arguments {args:?}; only optional `--host <auto|claude|codex|gemini|antigravity|opencode|grok>` is supported"
         )),
     }
 }
@@ -173,8 +176,9 @@ fn parse_action(
         HookHost::Claude | HookHost::Auto => match tool {
             "Bash" => extract_shell_command(tool_input, true, false).map(ToolAction::Shell),
             "Read" => extract_file_path(tool_input, false).map(ToolAction::FileRead),
-            "Write" | "Edit" | "MultiEdit" => {
-                extract_file_path(tool_input, false).map(|path| ToolAction::FileWrite(vec![path]))
+            "Write" | "Edit" | "MultiEdit" | "delete_file" => {
+                extract_file_path(tool_input, tool == "delete_file")
+                    .map(|path| ToolAction::FileWrite(vec![path]))
             }
             _ => Ok(ToolAction::Unknown),
         },
@@ -201,7 +205,8 @@ fn parse_action(
             | "replace"
             | "replace_file_content"
             | "multi_replace_file_content"
-            | "edit_file" => {
+            | "edit_file"
+            | "delete_file" => {
                 extract_file_path(tool_input, true).map(|path| ToolAction::FileWrite(vec![path]))
             }
             "read_file" | "view_file" => {
@@ -212,6 +217,22 @@ fn parse_action(
         },
         HookHost::Antigravity => parse_antigravity_action(tool, tool_input),
         HookHost::Opencode => parse_opencode_action(tool, tool_input),
+        HookHost::Grok => match tool {
+            "Bash" | "bash" | "shell" | "shell_command" | "run_shell_command" | "exec_command" => {
+                extract_shell_command(tool_input, true, true).map(ToolAction::Shell)
+            }
+            "apply_patch" | "patch" => {
+                extract_opencode_patch(tool_input).map(ToolAction::FileWrite)
+            }
+            "Write" | "Edit" | "MultiEdit" | "write_file" | "edit_file" | "create_file"
+            | "delete_file" | "write" | "edit" | "replace" => {
+                extract_file_path(tool_input, true).map(|path| ToolAction::FileWrite(vec![path]))
+            }
+            "Read" | "read_file" | "view_file" | "read" => {
+                extract_file_path(tool_input, true).map(ToolAction::FileRead)
+            }
+            _ => Ok(ToolAction::Unknown),
+        },
     }
 }
 
@@ -376,7 +397,7 @@ pub fn render_for_host(decision: &Decision, host: HookHost) -> Outcome {
                         "permissionDecisionReason": message,
                     }
                 }),
-                HookHost::Claude | HookHost::Codex | HookHost::Auto => json!({
+                HookHost::Claude | HookHost::Codex | HookHost::Grok | HookHost::Auto => json!({
                     "hookSpecificOutput": {
                         "hookEventName": "PreToolUse",
                         "permissionDecision": "deny",

@@ -542,5 +542,23 @@ fn knowledge_js_asset_is_served_and_forbids_unsafe_html_sinks() {
             .unwrap()
             .contains("window.AafKnowledge")
     );
+
+    // Static assets emit ETag and honor If-None-Match with 304 Not Modified.
+    let etag_line = headers
+        .lines()
+        .find(|l| l.to_ascii_lowercase().starts_with("etag:"))
+        .expect("missing ETag header on static asset");
+    let etag_val = etag_line.split_once(':').unwrap().1.trim();
+    let (status_304, headers_304, body_304) = send_raw_bytes(
+        addr,
+        &format!(
+            "GET /assets/knowledge.js HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nIf-None-Match: {}\r\n\r\n",
+            addr.port(),
+            etag_val
+        ),
+    );
+    assert_eq!(status_304, 304);
+    assert!(body_304.is_empty());
+    assert!(headers_304.contains(etag_val));
     handle.join();
 }

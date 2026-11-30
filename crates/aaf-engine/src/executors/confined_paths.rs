@@ -81,9 +81,58 @@ fn create_missing_roots<'a>(
         let guards = closed
             .clone()
             .any(|path| Path::new(path) != root && Path::new(path).starts_with(root));
-        if guards && !root.exists() {
-            std::fs::create_dir_all(root)
-                .map_err(|err| PortError::Io(format!("create {}: {err}", root.display())))?;
+        if !guards {
+            continue;
+        }
+        match std::fs::symlink_metadata(root) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if root != Path::new("/tmp") && root != Path::new("/var") {
+                    return Err(PortError::Invalid(format!(
+                        "refusing symlinked sandbox root {}",
+                        root.display()
+                    )));
+                }
+                continue;
+            }
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(PortError::Io(format!("stat {}: {err}", root.display())));
+            }
+        }
+        let mut missing = Vec::new();
+        let mut anc = root;
+        loop {
+            match std::fs::symlink_metadata(anc) {
+                Ok(_) => break,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    missing.push(anc.to_path_buf());
+                    anc = match anc.parent() {
+                        Some(p) => p,
+                        None => break,
+                    };
+                }
+                Err(err) => {
+                    return Err(PortError::Io(format!("stat {}: {err}", anc.display())));
+                }
+            }
+        }
+        for dir in missing.into_iter().rev() {
+            if let Some(parent) = dir.parent()
+                && std::fs::symlink_metadata(parent).is_ok_and(|m| m.file_type().is_symlink())
+                && parent != Path::new("/tmp")
+                && parent != Path::new("/var")
+            {
+                return Err(PortError::Invalid(format!(
+                    "refusing symlinked ancestor {}",
+                    parent.display()
+                )));
+            }
+            if let Err(err) = std::fs::create_dir(&dir)
+                && err.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(PortError::Io(format!("create {}: {err}", dir.display())));
+            }
         }
     }
     Ok(())
@@ -478,5 +527,26 @@ mod tests {
         assert!(!desktop_repo_denied.contains(&format!("{home}/Desktop")));
         assert!(desktop_repo_denied.contains(&format!("{home}/Documents")));
         assert!(desktop_repo_denied.contains(&format!("{home}/Downloads")));
+    }
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used)]
+mod unix_symlink_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn create_missing_roots_rejects_dangling_symlink_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sym_root = tmp.path().join("gradle-link");
+        symlink(tmp.path().join("does-not-exist-target"), &sym_root).unwrap();
+        let sym_str = sym_root.to_string_lossy().into_owned();
+        let closed = [format!("{sym_str}/init.d")];
+        let err = create_missing_roots(&[sym_str], closed.iter()).unwrap_err();
+        assert!(
+            matches!(err, PortError::Invalid(_)),
+            "expected symlink refusal, got {err:?}"
+        );
     }
 }

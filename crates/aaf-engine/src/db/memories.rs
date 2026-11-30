@@ -507,7 +507,7 @@ mod tests {
     fn port_rejects_oversize_utf8_bytes_and_reinforces_once_per_task() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("aaf.db")).unwrap();
-        assert_eq!(db.schema_version(), 8);
+        assert_eq!(db.schema_version(), crate::db::SCHEMA_VERSION);
 
         // 512 chars of 4-byte emoji exceeds 512 UTF-8 bytes and must be rejected.
         let oversized = NewRepoMemory {

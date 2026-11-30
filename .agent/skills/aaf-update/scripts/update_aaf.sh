@@ -361,6 +361,12 @@ echo "    staged aaf-hook smoke: PASS (exit 2 on invalid JSON & git push --force
 
 AAF_BIN="$CARGO_BIN/aaf"
 HOOK_BIN="$CARGO_BIN/aaf-hook"
+wd_plist="$HOME/Library/LaunchAgents/com.autoagentfactory.watchdog.plist"
+if [[ "$(uname -s)" == "Darwin" && -z "${AAF_RUN_ID:-}" && -f "$wd_plist" ]]; then
+  echo "==> Removing deprecated LaunchAgent com.autoagentfactory.watchdog (replaced by scheduler health checks)..."
+  /bin/launchctl bootout "gui/$(id -u)/com.autoagentfactory.watchdog" >/dev/null 2>&1 || true
+  rm -f "$wd_plist"
+fi
 [[ -x "$AAF_BIN" ]] && cp -f "$AAF_BIN" "$CARGO_BIN/aaf.prev" 2>/dev/null || true
 [[ -x "$HOOK_BIN" ]] && cp -f "$HOOK_BIN" "$CARGO_BIN/aaf-hook.prev" 2>/dev/null || true
 mv -f "$STAGED_HOOK" "$HOOK_BIN"

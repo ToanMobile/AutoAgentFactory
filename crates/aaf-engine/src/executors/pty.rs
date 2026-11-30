@@ -7,10 +7,11 @@
 
 use std::collections::VecDeque;
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aaf_domain::ports::{PortError, PortResult};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -32,6 +33,12 @@ const TRACK_INTERVAL: Duration = Duration::from_secs(2);
 /// reaches the tail) so a child that never prints a newline cannot exhaust
 /// memory.
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+/// Minimum length of a line considered for repeated-output loop detection.
+const LOOP_MIN_LINE_BYTES: usize = 16;
+/// Consecutive identical lines of length >= `LOOP_MIN_LINE_BYTES` before triggering loop watchdog.
+const LOOP_REPEAT_THRESHOLD: usize = 200;
+/// Polling quantum while watching for stream idle or repeated-line loops.
+const WATCHDOG_POLL: Duration = Duration::from_millis(200);
 
 /// A command as an argument vector: never passed through a shell.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -73,6 +80,17 @@ pub fn run_pty(
     tail_bytes: usize,
     on_line: Option<LineCallback>,
 ) -> PortResult<PtyOutput> {
+    run_pty_with_idle(spec, timeout, None, tail_bytes, on_line)
+}
+
+/// Like [`run_pty`], plus an optional stream-idle and repeated-line loop watchdog.
+pub fn run_pty_with_idle(
+    spec: &CommandSpec,
+    timeout: Duration,
+    idle_timeout: Option<Duration>,
+    tail_bytes: usize,
+    on_line: Option<LineCallback>,
+) -> PortResult<PtyOutput> {
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: 24,
@@ -109,10 +127,14 @@ pub fn run_pty(
         .map_err(|e| io_err("pty reader", e))?;
 
     let tail = Arc::new(Mutex::new(Tail::new(tail_bytes)));
+    let last_activity = Arc::new(Mutex::new(Instant::now()));
+    let loop_detected = Arc::new(AtomicBool::new(false));
     let (drained_tx, drained_rx) = mpsc::channel::<()>();
     let drain_tail = Arc::clone(&tail);
+    let drain_activity = Arc::clone(&last_activity);
+    let drain_loop = Arc::clone(&loop_detected);
     thread::spawn(move || {
-        drain(reader, &drain_tail, on_line);
+        drain(reader, &drain_tail, &drain_activity, &drain_loop, on_line);
         // The receiver is gone only when the run gave up waiting for EOF.
         let _ = drained_tx.send(());
     });
@@ -138,14 +160,44 @@ pub fn run_pty(
         })
     });
 
-    let mut timed_out = false;
-    let mut status = match exit_rx.recv_timeout(timeout) {
-        Ok(status) => Some(status),
-        Err(_) => {
-            timed_out = true;
-            None
+    let started = Instant::now();
+    let mut watchdog_reason: Option<&'static str> = None;
+    let mut status = None;
+    loop {
+        if loop_detected.load(Ordering::Acquire) {
+            watchdog_reason = Some("repeated-output loop");
+            break;
         }
-    };
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            break;
+        }
+        let rem_total = timeout.saturating_sub(elapsed);
+        let wait = if let Some(idle_limit) = idle_timeout {
+            let idle_elapsed = last_activity
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .elapsed();
+            if idle_elapsed >= idle_limit {
+                watchdog_reason = Some("stream idle timeout");
+                break;
+            }
+            rem_total
+                .min(idle_limit.saturating_sub(idle_elapsed))
+                .min(WATCHDOG_POLL)
+        } else {
+            rem_total.min(WATCHDOG_POLL)
+        };
+        match exit_rx.recv_timeout(wait) {
+            Ok(st) => {
+                status = Some(st);
+                break;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let timed_out = status.is_none();
     drop(stop_tx);
     if let Some(handle) = tracking {
         // A panic in the sampling thread only loses samples.
@@ -191,10 +243,13 @@ pub fn run_pty(
         Some(Ok(status)) if status.signal().is_none() => i32::try_from(status.exit_code()).ok(),
         _ => None,
     };
-    let tail = tail
+    let mut tail = tail
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .to_string_lossy();
+    if let Some(reason) = watchdog_reason {
+        tail.push_str(&format!("\n[aaf] pty watchdog: {reason}\n"));
+    }
     Ok(PtyOutput {
         exit_code,
         timed_out,
@@ -248,10 +303,18 @@ impl Tail {
     }
 }
 
-fn drain(mut reader: Box<dyn Read + Send>, tail: &Mutex<Tail>, mut on_line: Option<LineCallback>) {
+fn drain(
+    mut reader: Box<dyn Read + Send>,
+    tail: &Mutex<Tail>,
+    last_activity: &Mutex<Instant>,
+    loop_detected: &AtomicBool,
+    mut on_line: Option<LineCallback>,
+) {
     let mut buf = [0u8; 8192];
     let mut line: Vec<u8> = Vec::new();
     let mut line_overflowed = false;
+    let mut last_line: Vec<u8> = Vec::new();
+    let mut repeat_count: usize = 0;
     loop {
         let n = match reader.read(&mut buf) {
             // macOS reports the closed slave as EIO rather than a clean EOF;
@@ -263,13 +326,31 @@ fn drain(mut reader: Box<dyn Read + Send>, tail: &Mutex<Tail>, mut on_line: Opti
         tail.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(chunk);
-        let Some(callback) = on_line.as_mut() else {
-            continue;
-        };
+        if let Ok(mut guard) = last_activity.lock() {
+            *guard = Instant::now();
+        }
         for &byte in chunk {
             if byte == b'\n' {
                 if !line_overflowed {
-                    emit(callback, &line);
+                    let trimmed = line.strip_suffix(b"\r").unwrap_or(&line);
+                    if trimmed.len() >= LOOP_MIN_LINE_BYTES {
+                        if trimmed == last_line.as_slice() {
+                            repeat_count = repeat_count.saturating_add(1);
+                            if repeat_count >= LOOP_REPEAT_THRESHOLD {
+                                loop_detected.store(true, Ordering::Release);
+                            }
+                        } else {
+                            last_line.clear();
+                            last_line.extend_from_slice(trimmed);
+                            repeat_count = 1;
+                        }
+                    } else {
+                        last_line.clear();
+                        repeat_count = 0;
+                    }
+                    if let Some(callback) = on_line.as_mut() {
+                        emit(callback, &line);
+                    }
                 }
                 line.clear();
                 line_overflowed = false;

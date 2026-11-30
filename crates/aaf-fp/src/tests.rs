@@ -444,3 +444,17 @@ fn load_or_create_key_is_atomic_under_concurrent_callers() {
         assert_eq!(mode, 0o600);
     }
 }
+
+#[test]
+fn untagged_legacy_signatures_are_rejected_for_receipts() {
+    let data = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let key = crate::load_or_create_key(data.path()).unwrap();
+    let legacy = crate::signed::sign(&key, "{\"schema_version\":1}".to_string()).unwrap();
+    assert!(crate::signed::verify(&key, &legacy));
+    let path = crate::receipt_path(data.path(), repo.path());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let err = crate::read_receipt(data.path(), &key, repo.path()).unwrap_err();
+    assert!(matches!(err, crate::FpError::BadSignature), "{err}");
+}

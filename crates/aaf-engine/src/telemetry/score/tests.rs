@@ -194,3 +194,28 @@ fn escalations_lightly_penalize_autonomy_discipline() {
     assert!(p_esc.score < p_clean.score);
     assert!(p_esc.score > p_clean.max_score * 0.7);
 }
+
+#[test]
+fn backlog_dwell_does_not_penalize_flow_efficiency() {
+    let mut r = empty_report();
+    r.tasks_done = 5;
+    r.counts.done = 5;
+    r.stages = vec![stage("backlog", 86_400), stage("running", 100)];
+    r.autonomy = AutonomyMetrics {
+        done_tasks: 5,
+        done_without_human: 5,
+        autonomy_rate_pct: Some(100.0),
+        gate_tasks_evaluated: 5,
+        gate_first_pass_clear: 5,
+        gate_first_pass_rate_pct: Some(100.0),
+        ..AutonomyMetrics::default()
+    };
+    let res = compute_factory_score(&r);
+    let flow = res
+        .pillars
+        .iter()
+        .find(|p| p.key == "flow_efficiency")
+        .unwrap();
+    assert!(flow.active);
+    assert_eq!(flow.score, flow.max_score);
+}

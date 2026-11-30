@@ -103,25 +103,16 @@ fn a_signed_approval_does_not_verify_as_a_receipt_and_vice_versa() {
     );
 }
 
-/// Files written before the domain tags existed carry a plain HMAC of the
-/// payload. They are refused (fail closed): the gate has to run again.
 #[test]
-fn untagged_legacy_signatures_are_rejected() {
-    let e = env();
-    let (data, repo) = (e.data.path(), e.repo.path());
-
-    let payload = serde_json::to_string(&receipt(repo)).unwrap();
-    let legacy = aaf_fp::sign(&e.key, payload).unwrap();
-    assert!(aaf_fp::verify(&e.key, &legacy));
-    store(&aaf_fp::receipt_path(data, repo), &legacy);
-    let err = aaf_fp::read_receipt(data, &e.key, repo).unwrap_err();
-    assert!(matches!(err, FpError::BadSignature), "{err}");
-
-    let payload = serde_json::to_string(&approval()).unwrap();
-    let legacy = aaf_fp::sign(&e.key, payload).unwrap();
-    store(&aaf_fp::approval_path(data, repo, "fp1"), &legacy);
-    let err = aaf_fp::read_approval(data, &e.key, repo, "fp1").unwrap_err();
-    assert!(matches!(err, FpError::BadSignature), "{err}");
+fn empty_domain_signing_and_verification_are_rejected() {
+    let key = [7u8; 32];
+    let payload = "{\"a\":1}".to_string();
+    assert!(matches!(
+        aaf_fp::sign_tagged(&key, "", payload.clone()),
+        Err(FpError::BadSignature)
+    ));
+    let tagged = aaf_fp::sign_tagged(&key, aaf_fp::RECEIPT_DOMAIN, payload).unwrap();
+    assert!(!aaf_fp::verify_tagged(&key, "", &tagged));
 }
 
 #[test]
@@ -140,8 +131,7 @@ fn tagged_signatures_are_bound_to_their_domain_and_key() {
         aaf_fp::RECEIPT_DOMAIN,
         &signed
     ));
-    assert!(!aaf_fp::verify(&key, &signed));
-    assert_ne!(signed.hmac, aaf_fp::sign(&key, payload).unwrap().hmac);
+    assert!(!aaf_fp::verify_tagged(&key, "", &signed));
 }
 
 #[test]

@@ -160,8 +160,8 @@ pub(super) fn extract_many_paths(tool_input: Option<&Value>) -> Result<Vec<Strin
     Ok(out)
 }
 
-pub(super) fn extract_apply_patch(tool_input: Option<&Value>) -> Result<Vec<String>, Denial> {
-    let patch_text = match tool_input {
+pub(super) fn raw_patch_text(tool_input: Option<&Value>) -> Option<&str> {
+    match tool_input {
         Some(Value::String(raw)) => Some(raw.as_str()),
         Some(Value::Object(obj)) => obj
             .get("patch")
@@ -169,8 +169,53 @@ pub(super) fn extract_apply_patch(tool_input: Option<&Value>) -> Result<Vec<Stri
             .or_else(|| obj.get("input").and_then(Value::as_str))
             .or_else(|| obj.get("diff").and_then(Value::as_str)),
         _ => None,
-    };
-    let Some(patch) = patch_text.filter(|text| !text.trim().is_empty()) else {
+    }
+    .filter(|text| !text.trim().is_empty())
+}
+
+fn push_unique_path(paths: &mut Vec<String>, candidate: &str) {
+    let trimmed = candidate.trim();
+    if !trimmed.is_empty() && !paths.iter().any(|existing| existing == trimmed) {
+        paths.push(trimmed.to_string());
+    }
+}
+
+fn strip_unified_diff_path(raw: &str) -> Option<&str> {
+    let before_tab = raw.split('\t').next().unwrap_or(raw).trim();
+    if before_tab.is_empty() || before_tab == "/dev/null" {
+        return None;
+    }
+    let clean = before_tab
+        .strip_prefix("a/")
+        .or_else(|| before_tab.strip_prefix("b/"))
+        .unwrap_or(before_tab);
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn extract_unified_diff_paths(patch: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for raw_line in patch.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if let Some(rest) = line
+            .strip_prefix("+++ ")
+            .or_else(|| line.strip_prefix("--- "))
+        {
+            if let Some(path) = strip_unified_diff_path(rest) {
+                push_unique_path(&mut paths, path);
+            }
+        } else if let Some(rest) = line.strip_prefix("diff --git ") {
+            for token in rest.split_whitespace().take(2) {
+                if let Some(path) = strip_unified_diff_path(token) {
+                    push_unique_path(&mut paths, path);
+                }
+            }
+        }
+    }
+    paths
+}
+
+pub(super) fn extract_apply_patch(tool_input: Option<&Value>) -> Result<Vec<String>, Denial> {
+    let Some(patch) = raw_patch_text(tool_input) else {
         return Err(bad_input(
             "apply_patch call without tool_input.patch or tool_input.input",
         ));
@@ -184,9 +229,18 @@ pub(super) fn extract_apply_patch(tool_input: Option<&Value>) -> Result<Vec<Stri
     Ok(paths)
 }
 
-fn extract_opencode_patch(tool_input: Option<&Value>) -> Result<Vec<String>, Denial> {
-    if let Ok(paths) = extract_apply_patch(tool_input) {
-        return Ok(paths);
+pub(super) fn extract_opencode_patch(tool_input: Option<&Value>) -> Result<Vec<String>, Denial> {
+    if let Some(patch) = raw_patch_text(tool_input) {
+        let mut paths = extract_apply_patch_paths(patch);
+        for unified in extract_unified_diff_paths(patch) {
+            push_unique_path(&mut paths, &unified);
+        }
+        if !paths.is_empty() {
+            return Ok(paths);
+        }
+        return Err(bad_input(
+            "patch call contains no recognized target file paths",
+        ));
     }
     extract_file_path(tool_input, true).map(|path| vec![path])
 }
@@ -210,7 +264,7 @@ pub(super) fn extract_cwd_override(tool_input: Option<&Value>) -> Result<Option<
         return Ok(None);
     };
     let mut chosen = None;
-    for field in ["workdir", "directory", "dir_path", "Cwd"] {
+    for field in ["workdir", "directory", "dir_path", "Cwd", "cwd"] {
         if let Some(val) = obj.get(field) {
             let Some(dir) = val.as_str() else {
                 return Err(bad_input(format!(
@@ -236,6 +290,7 @@ pub(super) fn parse_antigravity_action(
         "write_to_file"
         | "replace_file_content"
         | "multi_replace_file_content"
+        | "delete_file"
         | "edit_file"
         | "write_file"
         | "replace"
@@ -260,7 +315,8 @@ pub(super) fn parse_opencode_action(
         "bash" | "Bash" | "shell" | "run_shell_command" => {
             extract_shell_command(tool_input, true, true).map(ToolAction::Shell)
         }
-        "write" | "edit" | "write_file" | "edit_file" | "Write" | "Edit" | "MultiEdit" => {
+        "write" | "edit" | "write_file" | "edit_file" | "delete_file" | "Write" | "Edit"
+        | "MultiEdit" => {
             extract_file_path(tool_input, true).map(|path| ToolAction::FileWrite(vec![path]))
         }
         "patch" | "apply_patch" => extract_opencode_patch(tool_input).map(ToolAction::FileWrite),

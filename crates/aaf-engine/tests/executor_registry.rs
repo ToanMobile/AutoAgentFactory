@@ -131,6 +131,15 @@ fn find_descriptor_resolves_canonical_ids_and_case_insensitive_aliases() {
 
 #[test]
 fn build_headless_argv_builds_valid_args_for_all_six_clis() {
+    let ssot: std::collections::BTreeSet<&str> = aaf_domain::pipeline::BUILTIN_EXECUTOR_IDS
+        .into_iter()
+        .collect();
+    let reg: std::collections::BTreeSet<&str> = builtin_executors().iter().map(|d| d.id).collect();
+    assert_eq!(
+        reg, ssot,
+        "BUILTIN_EXECUTORS drifted from BUILTIN_EXECUTOR_IDS"
+    );
+
     for desc in builtin_executors() {
         let bin = format!("/usr/local/bin/{}", desc.binaries[0]);
         let argv = build_headless_argv(

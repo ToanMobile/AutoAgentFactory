@@ -91,7 +91,7 @@ CARGO_TARGET_DIR="$TGT" aaf slot --label build-bins -- cargo build --workspace -
 *(Auditor có thể đọc file lane khác để kiểm caller, nhưng chỉ báo Kênh A cho file thuộc lane sở hữu trừ lỗi tích hợp `[CROSS-LANE]`.)*
 
 **Định dạng kết quả bắt buộc của mỗi Auditor:**
-- Kiểm `wc -l <= 600` mọi `.rs` trong lane, `0` `unwrap`/`expect`/`panic!` trong prod, `0` `unsafe` ngoài `sandbox_check.rs` (và không `unsafe`/`tokio` trong inline `#[cfg(test)]`).
+- Kiểm file `.rs` prod `<= 800` dòng (trước `#[cfg(test)]`, tổng `<= 1200`) và file test `<= 1200` dòng mọi `.rs` trong lane, `0` `unwrap`/`expect`/`panic!` trong prod, `0` `unsafe` ngoài `sandbox_check.rs` (và không `unsafe`/`tokio` trong inline `#[cfg(test)]`).
 - Gắn thẻ rõ `[CH-A]` (≥ Medium, vượt Cổng Kênh A 6 điểm) hoặc `[CH-B]` kèm `Khoá: <phạm vi>::<chủ đề>::RFC` (Strategic RFC / chạm Vùng cấm — **bắt buộc báo theo mẫu 4 phần, CẤM giấu**). Low ghi mục chú thích ngắn.
 - Kết luận đúng 1 trong 2 mẫu:
   - `VERDICT: CLEAN (0 Kênh A ≥ Medium) | Kênh B RFCs: <N>` + điểm `/10`
@@ -116,7 +116,7 @@ CARGO_TARGET_DIR="$TGT" aaf slot --label build-bins -- cargo build --workspace -
 | 15 | **DX, Skills & Live-Env Alignment** *(Trải nghiệm thực tế)* | Soi `templates/skills/**/*.md`, `E/skills.rs`, `E/config/{detect,detect_scripts,detect_unity}.rs`, `crates/aaf-cli/src/cmd/init.rs`, `crates/aaf-cli/src/cmd/init/**`, `E/web_ui/index.html`, `packaging/**`, `scripts/**`, CLI ergonomics (chống phình cờ), `handover`/`status`/`ui`/`telegram`, đối chiếu **JSON live-env đã redact** do Coordinator cấp — **đặc biệt săn mọi xung đột skill/rule (`GEMINI.md`, `CLAUDE.md`, `AGENTS.md`, `settings.json`, `aaf-workflow`) khiến phiên interactive sửa thẳng lên `main` làm rác `main`** và đề xuất cơ chế chặn cứng. |
 
 **Luật chống đánh đổi bảo mật & hallucination cho Optimizers:**
-- **CẤM đề xuất ở CẢ Kênh A lẫn Kênh B:** chia sẻ *mutable* build cache giữa sandbox và host/PR, chia sẻ `sccache` với sandbox, bỏ/nới guard không có biên an toàn (`tree_fp`, `head_lock`, `docs_fast`, `has_work_tree_warning`, `sandbox`, `aaf-hook`), bật lại Gradle Daemon, thêm sleep cố định gom batch, hoặc micro-opt `< 5ms` / cosmetic refactor đẩy file sát trần 600 dòng.
+- **CẤM đề xuất ở CẢ Kênh A lẫn Kênh B:** chia sẻ *mutable* build cache giữa sandbox và host/PR, chia sẻ `sccache` với sandbox, bỏ/nới guard không có biên an toàn (`tree_fp`, `head_lock`, `docs_fast`, `has_work_tree_warning`, `sandbox`, `aaf-hook`), bật lại Gradle Daemon, thêm sleep cố định gom batch, hoặc micro-opt `< 5ms` / cosmetic refactor đẩy file prod sát trần 800 dòng.
 - **ĐƯỢC PHÉP đề xuất (Kênh A nếu vượt Cổng 6 điểm; Kênh B nếu đổi kiến trúc/contract):** tối ưu kiến trúc an toàn — APFS CoW + `SandboxPaths::write_denied`, warm-slot cô lập, tái dùng receipt hợp lệ — **bắt buộc đáp ứng toàn bộ Precondition Matrix ở [channel-b-redteam.md](channel-b-redteam.md)**.
 - Mỗi đề xuất gắn `[CH-A]` (ngưỡng Kênh A: giảm `>= 25%` hot-path latency hoặc cắt lỗi/LLM lãng phí rõ rệt) hoặc `[CH-B]` kèm `Khoá: <phạm vi>::<chủ đề>::RFC` (theo mẫu 4 phần).
 - Kết luận bắt buộc: `VERDICT: OPTIMAL (0 Kênh A high-ROI safe opts remaining) | Kênh B RFCs: <N>` hoặc `VERDICT: PROPOSALS (<M> Kênh A safe opts) | Kênh B RFCs: <N>`.
@@ -137,7 +137,7 @@ CARGO_TARGET_DIR="$TGT" aaf slot --label build-bins -- cargo build --workspace -
   - Agent vòng `R >= 2` chỉ báo Kênh A, Kênh B mới phát sinh do diff `R-A`, hoặc `[OBSOLETE: RFC-XX]` nếu bản sửa Kênh A đã giải quyết một RFC cũ.
 - **Vòng `R-A` (Sửa & Tối ưu Kênh A song song):**
   - Coordinator gom & khử trùng **toàn bộ `[CH-A]`** từ Auditor & Optimizer, **gộp theo đường dẫn file** rồi chia cho **2–4 Fixer có danh sách file hoàn toàn disjoint** (khoá sẵn signature nếu chia sẻ interface mới). Nếu Auditor và Optimizer xung đột trên cùng file, **ưu tiên theo `SKILL.md §1`** (bảo mật/đúng đắn của Auditor thắng; hoãn tối ưu xung đột sang vòng `R+1`). **TUYỆT ĐỐI KHÔNG đưa `[CH-B]` vào brief Fixer.**
-  - Nhắc mọi Fixer 3 bẫy repo: `v32_cockpit_cli.rs` (**8 module** gồm `cmd/board/store.rs`, `cmd/handover.rs`, `cmd/scope.rs`, `cmd/task_ops.rs`), `repo_rules.rs` (`<= 600` dòng gồm file test; không `unsafe`/`tokio` trong inline `#[cfg(test)]`), và không chạy `cargo`/`git`.
+  - Nhắc mọi Fixer 3 bẫy repo: `v32_cockpit_cli.rs` (**8 module** gồm `cmd/board/store.rs`, `cmd/handover.rs`, `cmd/scope.rs`, `cmd/task_ops.rs`), `repo_rules.rs` (prod `<= 800` dòng trước `#[cfg(test)]`, `<= 1200` tổng / file test; không `unsafe`/`tokio` trong inline `#[cfg(test)]`), và không chạy `cargo`/`git`.
 - **Cổng Xác Minh Bắt Buộc của Coordinator (sau mỗi `R-A`):**
   1. **Diff Hygiene Gate:** soát `git -C "$WT" diff` đảm bảo 0 mục Kênh B/Vùng cấm lọt vào, không xoá `assert`/`#[test]`, không thêm `#[ignore]`/`should_panic`/`aaf:allow(`, không lộ secret.
   2. **Fast RGR Vacuity Check (an toàn, 1 lệnh subshell duy nhất — KHÔNG tách 2 lần gọi shell để tránh `EXIT` trap khôi phục sớm):** bắt buộc với mọi fix Critical/High ở `gate`/`hook`/`sandbox`/`aaf-fp` và các vùng bảo mật trọng yếu (`E/git/{hydration,warm_slot*,pr_merge*,merge_queue}`, `E/config/{load,merge*}`, `E/sop`, `E/web_ui`, `E/telegram`, `E/proof*`, `E/handover*`, Tier-A CLI handlers):

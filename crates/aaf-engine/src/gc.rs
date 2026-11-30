@@ -48,7 +48,8 @@ use task_clean::{
 
 pub use archive::{GcArchiveStats, archive_old_terminal_events};
 pub use periodic::{
-    DEFAULT_MIN_FREE_DISK_BYTES, OfflineSweepReport, check_free_disk_bytes,
+    DEFAULT_MIN_FREE_DISK_BYTES, HARD_DISK_GUARD_BYTES, OfflineSweepReport, SOFT_DISK_GUARD_BYTES,
+    active_disk_guard_sweep, available_disk_bytes, check_free_disk_bytes,
     clean_repo_offline_unlocked, clean_repo_offline_unlocked_with_heads, lightweight_sweep,
 };
 pub use proofs::{GcProofStats, clean_expired_proofs, collect_protected_tree_fps};

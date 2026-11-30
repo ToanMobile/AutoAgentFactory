@@ -276,3 +276,60 @@ fn unmeasured_waiter_releases_drain_lock_when_only_unreadable_orphan_remains() {
         "expected waiter to drop drain.lock once zero slots remained flock-held"
     );
 }
+
+#[test]
+fn unmeasured_waiter_releases_drain_lock_after_max_hold_and_cools_down() {
+    let data = TempDir::new().unwrap();
+    let rig = Rig::calm();
+    let _busy = try_acquire(data.path(), 2, SMALL, &plenty)
+        .unwrap()
+        .unwrap();
+
+    let (dir, clock, started) = (
+        data.path().to_path_buf(),
+        Arc::clone(&rig.clock),
+        rig.clock.now(),
+    );
+    let held_windows: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+    let released_at: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+    let windows_ref = Arc::clone(&held_windows);
+    let rel_ref = Arc::clone(&released_at);
+    rig.sleeper.on_sleep(move |_| {
+        let elapsed = u64::try_from(clock.now() - started).unwrap_or(0);
+        let lock_busy = try_drain(&dir).unwrap().is_none();
+        if lock_busy {
+            windows_ref.lock().unwrap().push(elapsed);
+        } else if !windows_ref.lock().unwrap().is_empty() && rel_ref.lock().unwrap().is_none() {
+            *rel_ref.lock().unwrap() = Some(elapsed);
+        }
+    });
+
+    let ask = Ask {
+        repo_id: "repo",
+        label: "long_loner",
+        tool: None,
+        cmd_family: None,
+        exclusive: false,
+        wait_limit_secs: Some(
+            DRAIN_AFTER_SECS + super::super::DRAIN_MAX_HOLD_SECS + DRAIN_AFTER_SECS + 30,
+        ),
+    };
+    assert!(
+        rig.throttle()
+            .admit_ask(data.path(), &*rig.clock, &ask)
+            .unwrap()
+            .is_none()
+    );
+    let released = released_at
+        .lock()
+        .unwrap()
+        .expect("drain.lock must be released after DRAIN_MAX_HOLD_SECS");
+    assert!(
+        released >= DRAIN_AFTER_SECS + super::super::DRAIN_MAX_HOLD_SECS,
+        "released too early at {released}s"
+    );
+    assert!(
+        released < DRAIN_AFTER_SECS + super::super::DRAIN_MAX_HOLD_SECS + DRAIN_AFTER_SECS,
+        "expected release before second window at {released}s"
+    );
+}

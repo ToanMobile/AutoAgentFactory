@@ -233,6 +233,20 @@ fn agy_parse_output_structured_usage_and_error_classification() {
     // Plain identifiers must NOT false-positive as LimitHit or InfraFailure.
     let benign = parse_agy_output("dns_resolver timeout_secs quota Unauthorized", false);
     assert!(!benign.is_error && benign.limit_hit.is_none() && benign.infra.is_none());
+
+    // Anthropic-style cache_read_input_tokens must NOT zero tokens_in (input_tokens is already uncached).
+    let anth = parse_agy_output(
+        r#"{"response":"ok","usage":{"input_tokens":320,"cache_read_input_tokens":14000,"output_tokens":45}}"#,
+        false,
+    );
+    assert_eq!((anth.tokens_in, anth.tokens_out), (320, 45));
+
+    // Gemini stats.tokens.input includes cached tokens, so 100% cache hit yields 0 uncached input.
+    let gem_cached_eq = parse_agy_output(
+        r#"{"response":"ok","stats":{"models":{"gemini":{"tokens":{"input":500,"cached":500,"output":25}}}}}"#,
+        false,
+    );
+    assert_eq!((gem_cached_eq.tokens_in, gem_cached_eq.tokens_out), (0, 25));
 }
 
 #[test]

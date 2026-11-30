@@ -64,12 +64,14 @@ fn bulky_plan(summary: &str, sentinel: &str, pad: usize) -> (PlanContract, Strin
         path: "src/cache.rs".into(),
         responsibility: "cache".into(),
         risk: "low".into(),
+        ..Default::default()
     };
     let test = RedGreenTestPlan {
         ac_ref: "AC-1".into(),
         test_path: "tests/cache_test.rs".into(),
         red_condition: "miss panics".into(),
         green_condition: "returns entry".into(),
+        ..Default::default()
     };
     let plan = PlanContract {
         summary: summary.into(),

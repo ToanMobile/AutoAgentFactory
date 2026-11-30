@@ -265,7 +265,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-These are the same checks CI runs. House rules (`<= 600` lines/file, 0 `tokio`, 0 `unsafe` outside sandbox check, 0 SCC cycles in `aaf-engine`) are enforced as tests in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#6-house-rules).
+These are the same checks CI runs. House rules (`<= 800` prod lines/file, `<= 1200` test lines/file, 0 `tokio`, 0 `unsafe` outside sandbox check, 0 SCC cycles in `aaf-engine`) are enforced as tests in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#6-house-rules).
 
 ## 📄 License
 

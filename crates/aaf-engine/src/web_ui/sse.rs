@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::server::{ShutdownState, is_shutdown, wait_for_shutdown};
 use super::{UiBackend, wrap_ok, write_json_error, write_sse_event};
@@ -58,12 +58,16 @@ pub(super) fn serve_sse(
         return;
     }
 
+    let mut last_status: Option<Value> = None;
     let mut last_stream: Option<Vec<String>> = None;
     while !is_shutdown(shutdown) {
         if let Ok(status) = backend.status_json()
-            && write_sse_event(stream, "status", &wrap_ok(status)).is_err()
+            && last_status.as_ref() != Some(&status)
         {
-            break;
+            if write_sse_event(stream, "status", &wrap_ok(status.clone())).is_err() {
+                break;
+            }
+            last_status = Some(status);
         }
         if let Some(rid) = run_id
             && let Ok(lines) = backend.stream_tail_lines(rid, DEFAULT_STREAM_LINES)

@@ -114,13 +114,19 @@ impl WarmSlot {
                     let _ = lock_file.unlock();
                     return Err(err);
                 }
-                let snaps = slot_parent.join("base-snaps");
-                if is_real_dir(&snaps)
-                    && let Some(snap) = sorted_snapshot_dirs(&snaps, Some(&snaps.join(commit_sha)))
-                        .into_iter()
-                        .find(|p| !path_contains_symlink(p, 0))
-                {
-                    restore_snapshot_dir(&slot_dir, &snap, Path::new(""), 0);
+                for snaps in [
+                    base_snapshots_dir(data_dir, common_id),
+                    slot_parent.join("base-snaps"),
+                ] {
+                    if is_real_dir(&snaps)
+                        && let Some(snap) =
+                            sorted_snapshot_dirs(&snaps, Some(&snaps.join(commit_sha)))
+                                .into_iter()
+                                .find(|p| !path_contains_symlink(p, 0))
+                    {
+                        restore_snapshot_dir(&slot_dir, &snap, Path::new(""), 0);
+                        break;
+                    }
                 }
                 Ok(WarmSlot {
                     repo_root: repo_root.to_path_buf(),
@@ -189,6 +195,12 @@ fn resolve_worktree_git_dir(slot_dir: &Path) -> Option<PathBuf> {
 
 fn abort_in_progress_ops(slot_dir: &Path) {
     let git_dir = resolve_worktree_git_dir(slot_dir);
+    if let Some(ref gd) = git_dir {
+        let index_lock = gd.join("index.lock");
+        if index_lock.exists() {
+            let _ = fs::remove_file(&index_lock);
+        }
+    }
     if git_dir
         .as_ref()
         .is_none_or(|d| d.join("MERGE_HEAD").exists())
@@ -200,6 +212,21 @@ fn abort_in_progress_ops(slot_dir: &Path) {
         .is_none_or(|d| d.join("rebase-merge").exists() || d.join("rebase-apply").exists())
     {
         let _ = git_raw(slot_dir, &[NO_HOOKS[0], NO_HOOKS[1], "rebase", "--abort"]);
+    }
+    if slot_dir.join(".gitmodules").exists()
+        || git_dir.as_ref().is_some_and(|d| d.join("modules").exists())
+    {
+        let _ = git_raw(
+            slot_dir,
+            &[
+                NO_HOOKS[0],
+                NO_HOOKS[1],
+                "submodule",
+                "deinit",
+                "--all",
+                "--force",
+            ],
+        );
     }
 }
 

@@ -200,17 +200,18 @@ pub fn build_author_prompt(
              Emit a minimal, verifiable `PlanContract` JSON (<= {MAX_PLAN_CONTRACT_BYTES} bytes) \
              in the task's language (`summary` 1-2 plain sentences; `responsibility` <= 12 words; \
              <= 3 short `invariants_and_edge_cases`; no line-number dumps):\n\
-             1. `files_to_change` non-empty; all paths normalized repo-relative (no `/`, `..`, \
-                `\\`, control chars).\n\
-             2. `red_green_tests` covers every `AC-1..N` (or >= 1 RED->GREEN test if empty, \
-                except non-P0 docs-only).\n\
-             3. Add `dispositions` (`ACCEPTED` or `DISPUTED` + evidence) for any prior open issue.\n\
-             4. `tier_assessment` in `\"S\"|\"M\"|\"L\"`.\n\
-             5. `open_questions`: ONLY genuine human product/UX/scope choices (never anything \
-                verifiable on disk/git/tests or dev reminders). Quality-First: Correctness > \
-                Full AC > Clean arch > Speed; never recommend shortcuts without file evidence. \
-                Plain language: `<Q> | (1) <A> — <impact> | (2) <B> (Recommended/Khuyến nghị) — \
-                <impact> | Hint/Gợi ý: <1 codebase-grounded sentence>`."
+             1. `files_to_change` non-empty; normalized repo-relative paths (set `\"optional\": true` \
+                only on ancillary files; include callers, migrations, sync docs).\n\
+             2. `red_green_tests` covers every `AC-1..N` (multi-AC `\"AC-1, AC-2\"` ok; >= 1 test if \
+                empty unless non-P0 docs-only; no doc `test_path` on code tasks; \
+                `\"existing_unchanged\": true` only if already passing unchanged).\n\
+             3. Feasibility: verify referenced tools/APIs/hardware exist and are headless-testable; \
+                if blocked by missing hardware/secrets, list in `open_questions` (pauses for human).\n\
+             4. `dispositions` (`ACCEPTED` or `DISPUTED` + evidence) for prior open issues.\n\
+             5. `tier_assessment` in `\"S\"|\"M\"|\"L\"`.\n\
+             6. `open_questions`: ONLY genuine human product/scope/hardware choices (never \
+                disk/git/test checks or reminders). `<Q> | (1) <A> — <impact> | (2) <B> \
+                (Recommended/Khuyến nghị) — <impact> | Hint/Gợi ý: <1 sentence>`."
         );
     }
 
@@ -255,7 +256,8 @@ pub fn build_author_prompt(
 ///
 /// Instructs the Challenger to inspect the clean base tree in read-only mode,
 /// verify every required checklist item (`PLAN-AC-1..N`, `PLAN-SCOPE`,
-/// `PLAN-SEC`, `PLAN-TEST`, `PLAN-ROLLBACK`), resolve every prior open issue as
+/// `PLAN-SEC`, `PLAN-TEST`, `PLAN-ROLLBACK`, `PLAN-FEASIBILITY`,
+/// `PLAN-COMPLETENESS`), resolve every prior open issue as
 /// `VERIFIED_FIXED`/`WITHDRAWN`/`UPHELD`, and emit strict `PlanCritique` JSON.
 pub fn build_challenger_prompt(
     task: &Task,
@@ -270,9 +272,16 @@ pub fn build_challenger_prompt(
         .map(|i| format!("PLAN-AC-{i}"))
         .collect();
     required_ids.extend(
-        ["PLAN-SCOPE", "PLAN-SEC", "PLAN-TEST", "PLAN-ROLLBACK"]
-            .into_iter()
-            .map(str::to_string),
+        [
+            "PLAN-SCOPE",
+            "PLAN-SEC",
+            "PLAN-TEST",
+            "PLAN-ROLLBACK",
+            "PLAN-FEASIBILITY",
+            "PLAN-COMPLETENESS",
+        ]
+        .into_iter()
+        .map(str::to_string),
     );
 
     let lookup_guidance = if round >= 2 {
@@ -306,24 +315,28 @@ pub fn build_challenger_prompt(
               red/green conditions.\n\
             - `PLAN-ROLLBACK`: edge cases, error paths, invariants, and safe failure/recovery are \
               accounted for.\n\
+            - `PLAN-FEASIBILITY`: all referenced binaries/APIs/hardware/gate tools exist on disk or \
+              have verifiable fallbacks (flag impossible hardware/real-device ACs with \
+              `NEEDS_HUMAN`).\n\
+            - `PLAN-COMPLETENESS`: all affected callers, cross-crate contracts, config/DB \
+              migrations, and docs/completion parity are covered (`G1..G7` review readiness).\n\
+            Every checklist item MUST carry non-empty codebase/plan `evidence`.\n\
          2. For EVERY issue in `prior_open_issues`, emit an entry in `resolved_from_previous` \
             with `status` in `VERIFIED_FIXED | WITHDRAWN | UPHELD` and a concrete `reason`. \
             Any prior P0/P1 issue left `UPHELD` or omitted remains open mechanically.\n\
          3. Report new defects in `issues` with strict severity discipline: `P0` \
             (critical/security/correctness with concrete file/plan evidence), `P1` (material \
-            missing AC, broken contract/path, or missing/unfalsifiable RED->GREEN test with file \
-            evidence), or `P2` (advisory polish/style/naming — NEVER escalate a `P2` nitpick to \
-            `P1` or block Round 1 convergence when all required checklist items pass). Every \
-            `location` MUST cite a repo-relative `path` or `path:line` that exists on the clean \
-            base tree OR matches a path in `PlanContract.files_to_change`.\n\
-         4. Audit `plan.open_questions` whenever non-empty: raise a `P1` issue if any item is \
-            answerable by reading disk/git/tests, dumps internal dev reminders (SHAs, grep TODOs, \
-            commit logistics), or recommends a quality-degrading shortcut (dropping AC, weakening \
-            tests/gates) without concrete file evidence; raise a `P2` issue if a multi-option \
-            item omits `(Recommended)`/`(Khuyến nghị)` or omits a concrete `Hint:`/`Gợi ý:`.\n\
-         5. Set `verdict` to `\"CONVERGED\"` ONLY when every required checklist item passes, \
-            zero prior P0/P1 issues are upheld/omitted, and zero new P0/P1 issues remain; \
-            otherwise set `verdict` to `\"REVISE\"`.",
+            missing AC, broken contract/path, placeholder doc `test_path` on code tasks, or \
+            missing/unfalsifiable RED->GREEN test with file evidence), or `P2` (advisory polish — \
+            NEVER escalate a `P2` nitpick to `P1`). Every `location` MUST cite a repo-relative \
+            `path` or `path:line` existing on base OR in `PlanContract.files_to_change`.\n\
+         4. Audit `plan.open_questions` whenever non-empty: raise `P1` if answerable on \
+            disk/git/tests, dev reminder, or unverified quality shortcut; if genuine human choice \
+            remains, set `verdict` to `\"NEEDS_HUMAN\"`.\n\
+         5. Set `verdict` to `\"NEEDS_HUMAN\"` if operator decision or impossible external \
+            hardware/credential blocks autonomous execution; set `\"CONVERGED\"` ONLY when every \
+            required checklist item passes with concrete evidence, `open_questions` is empty, and \
+            zero prior/new P0/P1 issues remain; otherwise set `\"REVISE\"`.",
         required_ids.join(", ")
     );
 

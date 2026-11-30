@@ -543,7 +543,19 @@ pub fn decide_dual_matrix(
         return DualMatrixDecision::Rework { findings, summary };
     }
     // Branch 4 (cross_adjudicate = true) & Branch 5 (cross_adjudicate = false).
-    if p01.len() == 1 && score_fail.is_empty() && !pass.is_empty() {
+    // Include single-reviewer splits where the SAME reviewer reporting P0/P1 also
+    // deducted a criterion score (as long as mechanical_score and every criterion
+    // clear adjudication floor when score_fail is non-empty, or score_fail is empty).
+    let single_split_score_eligible = p01.len() == 1
+        && !pass.is_empty()
+        && score_fail
+            .iter()
+            .all(|sf| sf.reviewer_id == p01[0].reviewer_id)
+        && (score_fail.is_empty()
+            || !cfg.score_gate
+            || (mechanical_score >= cfg.min_average_score
+                && super::score_split::all_criteria_above_floor(&p01[0].scores)));
+    if single_split_score_eligible {
         let findings = dedup_blocking_issues(&p01);
         if cfg.cross_adjudicate {
             return DualMatrixDecision::NeedsAdjudication {

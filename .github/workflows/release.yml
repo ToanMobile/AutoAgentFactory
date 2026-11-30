@@ -151,6 +151,13 @@ jobs:
           LC_ALL=C sha256sum aaf-*.tar.gz | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Install minisign
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+
       - name: Sign SHA256SUMS.txt with minisign
         shell: bash
         env:
@@ -163,8 +170,6 @@ jobs:
             echo "MINISIGN_SECRET_KEY secret is required in the 'release' environment" >&2
             exit 1
           fi
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq minisign
           KEY_DIR="$(mktemp -d)"
           trap 'rm -rf "${KEY_DIR}"' EXIT
           KEY_FILE="${KEY_DIR}/minisign.key"

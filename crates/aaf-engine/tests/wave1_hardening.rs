@@ -273,12 +273,14 @@ fn w1_6_plan_debate_injects_neutralised_repo_memory() {
             path: "src/lib.rs".into(),
             responsibility: "Handle empty input".into(),
             risk: String::new(),
+            ..Default::default()
         }],
         red_green_tests: vec![RedGreenTestPlan {
             ac_ref: "AC-1".into(),
             test_path: "tests/parser.rs".into(),
             red_condition: "panics on empty".into(),
             green_condition: "returns Err".into(),
+            ..Default::default()
         }],
         invariants_and_edge_cases: vec!["empty input".into()],
         dispositions: vec![],

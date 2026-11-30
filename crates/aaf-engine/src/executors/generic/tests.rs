@@ -226,3 +226,36 @@ fn grok_sandbox_cli_flags_enforce_plan_and_bypass_permissions() {
             || a.contains("bypassPermissions"))
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn grok_account_paths_do_not_create_dirs_through_symlinked_config_dir() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let victim = tmp.path().join("victim");
+    std::fs::create_dir_all(&victim).unwrap();
+    let sym = tmp.path().join("sym-grok");
+    symlink(&victim, &sym).unwrap();
+
+    let req = AgentRequest {
+        run_id: "r1".to_string(),
+        cwd: tmp.path().to_string_lossy().into_owned(),
+        prompt: "p".to_string(),
+        account: Some(aaf_domain::account::AccountProfile {
+            id: "grok-1".to_string(),
+            provider: ProviderKind::Grok,
+            config_dir: sym.to_string_lossy().into_owned(),
+            name: "g".to_string(),
+        }),
+        timeout_secs: 60,
+        sandbox: SandboxPolicy {
+            enabled: true,
+            ..SandboxPolicy::default()
+        },
+        json_schema: None,
+        max_turns: None,
+    };
+    let _ = crate::executors::generic::paths::account_paths(&req);
+    assert!(!victim.join("sessions").exists());
+}

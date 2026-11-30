@@ -127,7 +127,7 @@ Nếu chưa có, gọi tool `schedule`:
 | `runtime:orphan_worktrees` / `runtime:streams_disk_bloat` | `aaf gc --all`, `crates/aaf-engine/src/gc.rs`, `crates/aaf-engine/src/git/worktree.rs` |
 
 ### Quy chuẩn sửa code bắt buộc
-- Mọi file `.rs` dưới `crates/` phải `<= 600` dòng; zero `unsafe`, zero `tokio`, zero `unwrap`/`expect` trong non-test code.
+- File `.rs` dưới `crates/` phải `<= 800` dòng prod / `<= 1200` dòng test (`<= 1200` tổng nếu có inline test); zero `unsafe`, zero `tokio`, zero `unwrap`/`expect` trong non-test code.
 - Nếu cần review kiến trúc/diff bằng Claude CLI, luôn dùng bản Opus mới nhất (`--model opus`) trên tài khoản `CLAUDE_CONFIG_DIR="$HOME/.claude-max"` (tuyệt đối không dùng `finos_lua`):
   `CLAUDE_CONFIG_DIR="$HOME/.claude-max" claude -p --model opus --no-session-persistence --strict-mcp-config`
 - Bắt buộc chạy test bọc qua `aaf slot` + reset `SIGHUP`, pass test liên quan + `cargo test -p aaf-cli --test repo_rules` + `cargo clippy --workspace --all-targets -- -D warnings` + `cargo fmt --all --check` trong worktree cô lập, rồi cài đặt từ worktree đó bằng `AAF_REPO="$WT" bash .../update_aaf.sh --local`. Không tự `git commit`/`git push` khi user chưa yêu cầu.

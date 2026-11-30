@@ -342,25 +342,89 @@ pub(super) fn build_bwrap_argv(
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn detect_host_container() -> Option<&'static str> {
+    if Path::new("/.dockerenv").exists() {
+        return Some("docker");
+    }
+    let env_val = std::env::var("container")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            Path::new("/run/.containerenv")
+                .exists()
+                .then(|| "podman".to_string())
+        });
+    if let Some(trimmed) = env_val.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(match trimmed.to_ascii_lowercase().as_str() {
+            "podman" => "podman",
+            "docker" => "docker",
+            "oci" => "oci",
+            "lxc" | "lxd" => "lxc",
+            "kubepods" | "kubernetes" => "kubernetes",
+            "containerd" => "containerd",
+            _ => "container",
+        });
+    }
+    let cgroup = std::fs::read_to_string("/proc/1/cgroup")
+        .or_else(|_| std::fs::read_to_string("/proc/self/cgroup"))
+        .ok();
+    if let Some(lower) = cgroup.as_deref().map(str::to_ascii_lowercase) {
+        for (needle, label) in [
+            ("kubepods", "kubernetes"),
+            ("containerd", "containerd"),
+            ("docker", "docker"),
+            ("podman", "podman"),
+            ("libpod", "podman"),
+            ("lxc", "lxc"),
+        ] {
+            if lower.contains(needle) {
+                return Some(label);
+            }
+        }
+    }
+    None
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) fn linux_shell_argv_with_probe_and_container(
+    command: &str,
+    cwd: &Path,
+    data_dir: &Path,
+    probe: Result<&Path, &str>,
+    container: Option<&'static str>,
+) -> Result<(Vec<OsString>, ConfineMode), ConfineError> {
+    let bwrap_bin = match probe {
+        Ok(bin) => bin,
+        Err(reason) => {
+            if let Some(indicator) = container {
+                return Ok((
+                    bare_sh(command),
+                    ConfineMode::Unconfined {
+                        reason: format!("hardened container ({indicator}); {reason}"),
+                    },
+                ));
+            }
+            return Err(ConfineError(reason.to_string()));
+        }
+    };
+    let argv = build_bwrap_argv(bwrap_bin, command, cwd, data_dir)?;
+    Ok((argv, ConfineMode::Bwrap))
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) fn linux_shell_argv_with_probe(
     command: &str,
     cwd: &Path,
     data_dir: &Path,
     probe: Result<&Path, &str>,
 ) -> Result<(Vec<OsString>, ConfineMode), ConfineError> {
-    let bwrap_bin = match probe {
-        Ok(bin) => bin,
-        Err(reason) => {
-            return Ok((
-                bare_sh(command),
-                ConfineMode::Unconfined {
-                    reason: reason.to_string(),
-                },
-            ));
-        }
-    };
-    let argv = build_bwrap_argv(bwrap_bin, command, cwd, data_dir)?;
-    Ok((argv, ConfineMode::Bwrap))
+    linux_shell_argv_with_probe_and_container(
+        command,
+        cwd,
+        data_dir,
+        probe,
+        detect_host_container(),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -377,23 +441,22 @@ fn find_bwrap_binary() -> Option<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn cached_bwrap_probe() -> &'static Result<PathBuf, String> {
+    use std::time::Duration;
     static PROBE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     PROBE.get_or_init(|| {
         let Some(bin) = find_bwrap_binary() else {
             return Err("bwrap binary not found on PATH".to_string());
         };
-        let status = Command::new(&bin)
-            .args(["--dev-bind", "/", "/", "--tmpfs", "/tmp", "--", "/bin/true"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        match status {
-            Ok(s) if s.success() => Ok(bin),
-            Ok(s) => Err(format!(
+        let mut cmd = Command::new(&bin);
+        cmd.args(["--dev-bind", "/", "/", "--tmpfs", "/tmp", "--", "/bin/true"])
+            .stdin(Stdio::null());
+        match super::proc::capture(cmd, Duration::from_secs(5), Some(4096), true) {
+            Ok(cap) if cap.timed_out => Err(format!("{} probe timed out after 5s", bin.display())),
+            Ok(cap) if cap.exit_code == Some(0) => Ok(bin),
+            Ok(cap) => Err(format!(
                 "{} probe exited with {:?}",
                 bin.display(),
-                s.code()
+                cap.exit_code
             )),
             Err(err) => Err(format!("{} probe failed: {err}", bin.display())),
         }
@@ -456,9 +519,17 @@ pub fn probe() -> Result<String, String> {
     {
         match cached_bwrap_probe() {
             Ok(bin) => Ok(format!("bubblewrap ({})", bin.display())),
-            Err(reason) => Err(format!(
-                "bubblewrap unavailable ({reason}); gate commands run unconfined"
-            )),
+            Err(reason) => {
+                if let Some(indicator) = detect_host_container() {
+                    Ok(format!(
+                        "hardened container ({indicator}; bubblewrap unavailable: {reason})"
+                    ))
+                } else {
+                    Err(format!(
+                        "bubblewrap unavailable ({reason}); gate commands fail closed"
+                    ))
+                }
+            }
         }
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]

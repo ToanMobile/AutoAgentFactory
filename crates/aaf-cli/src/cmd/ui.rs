@@ -242,6 +242,29 @@ pub fn run(args: &UiArgs, ctx: &Ctx) -> CmdResult {
         while !quit.load(Ordering::Relaxed) {
             thread::sleep(POLL_TICK);
         }
+    } else if args.service {
+        let stop_path = ctx.data_dir.join("ui-service.stop");
+        let _ = std::fs::remove_file(&stop_path);
+        let ui_watch = std::env::current_exe()
+            .ok()
+            .and_then(super::run::binary_watch::BinaryWatch::at_path);
+        loop {
+            if stop_path.exists() {
+                let _ = std::fs::remove_file(&stop_path);
+                break;
+            }
+            if sup_shutdown.active_worker_count() == 0
+                && ui_watch
+                    .as_ref()
+                    .is_some_and(super::run::binary_watch::BinaryWatch::should_recycle)
+            {
+                eprintln!(
+                    "aaf ui --service: binary updated on disk while idle; exiting for service respawn"
+                );
+                break;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
     } else {
         loop {
             thread::park();

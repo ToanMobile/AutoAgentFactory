@@ -40,16 +40,57 @@ const SECRET_NAME_SUBSTRINGS: &[&str] = &[
     "AUTH_HEADER",
     "BEARER",
     "COOKIE",
+    "API_KEY",
+    "APIKEY",
+    "AUTHORIZATION",
 ];
 
 /// Exact uppercased environment variable names that are always secrets.
-const SECRET_EXACT_NAMES: &[&str] = &["TOKEN", "SECRET"];
+const SECRET_EXACT_NAMES: &[&str] = &[
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "API_KEY",
+    "APIKEY",
+    "AUTHORIZATION",
+    "AUTH",
+    "COOKIE",
+    "CREDENTIAL",
+    "CREDENTIALS",
+    "DATABASE_URL",
+];
 
 /// Exact uppercased environment variable names excluded as benign.
-const EXCLUDED_EXACT_NAMES: &[&str] = &["SSH_AUTH_SOCK", "COLORTERM", "TERM_SESSION_ID", "KEYMAP"];
+const EXCLUDED_EXACT_NAMES: &[&str] = &[
+    "SSH_AUTH_SOCK",
+    "COLORTERM",
+    "TERM_SESSION_ID",
+    "KEYMAP",
+    "CONTENT_TYPE",
+    "USER_AGENT",
+    "ACCEPT",
+];
 
 /// Substrings in an uppercased environment variable name excluded as benign.
 const EXCLUDED_SUBSTRINGS: &[&str] = &["PUBLIC_KEY", "KEYMAP"];
+
+/// Unified classifier for environment variable and MCP config key names
+/// that are likely credentials or tokens (case-insensitive, `-` treated as `_`).
+pub fn is_credential_key_name(name: &str) -> bool {
+    let normalized = name.trim().to_ascii_uppercase().replace('-', "_");
+    if EXCLUDED_EXACT_NAMES.contains(&normalized.as_str())
+        || EXCLUDED_SUBSTRINGS
+            .iter()
+            .any(|needle| normalized.contains(needle))
+    {
+        return false;
+    }
+    SECRET_EXACT_NAMES.contains(&normalized.as_str())
+        || SECRET_NAME_SUBSTRINGS
+            .iter()
+            .any(|needle| normalized.contains(needle))
+}
 
 /// A secret value paired with the logical variable name shown in
 /// `[secret <NAME>]`.
@@ -119,7 +160,7 @@ where
         .filter_map(|(k, v)| {
             let name = k.as_ref();
             let value = v.as_ref();
-            if value.len() < MIN_NAMED_SECRET_BYTES || !is_secret_env_name(name) {
+            if value.len() < MIN_NAMED_SECRET_BYTES || !is_credential_key_name(name) {
                 return None;
             }
             Some(NamedSecret {
@@ -130,21 +171,6 @@ where
         .collect();
     sort_named_secrets(&mut secrets);
     secrets
-}
-
-fn is_secret_env_name(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    if EXCLUDED_EXACT_NAMES.contains(&upper.as_str())
-        || EXCLUDED_SUBSTRINGS
-            .iter()
-            .any(|needle| upper.contains(needle))
-    {
-        return false;
-    }
-    SECRET_EXACT_NAMES.contains(&upper.as_str())
-        || SECRET_NAME_SUBSTRINGS
-            .iter()
-            .any(|needle| upper.contains(needle))
 }
 
 fn sort_named_secrets(secrets: &mut Vec<NamedSecret>) {
@@ -484,6 +510,7 @@ fn mask_patterns() -> Option<&'static MaskPatterns> {
                 &[r"\bgithub_", "pat_[A-Za-z0-9_]{4,}"],
                 &[r"\bAK", "IA[0-9A-Z]{6,}"],
                 &[r"\bAI", "za[0-9A-Za-z_-]{10,}"],
+                &[r"\bxai-", "[A-Za-z0-9_-]{8,}"],
                 &[r"\bxox[baprs]-", "[A-Za-z0-9-]{6,}"],
                 &[r"\b\d{8,10}:", "[A-Za-z0-9_-]{35}\\b"],
             ];

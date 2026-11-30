@@ -117,12 +117,40 @@ fn escape_regex_literal(s: &str) -> String {
     out
 }
 
+fn create_subdir_no_symlink(base: &Path, sub: &str) {
+    let base_meta = std::fs::symlink_metadata(base);
+    if base_meta.as_ref().is_ok_and(|m| m.file_type().is_symlink()) {
+        return;
+    }
+    if base_meta
+        .as_ref()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        && std::fs::create_dir_all(base).is_err()
+    {
+        return;
+    }
+    let mut cur = base.to_path_buf();
+    for comp in Path::new(sub).components() {
+        cur.push(comp);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => return,
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if std::fs::create_dir(&cur).is_err() {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+    }
+}
+
 fn grok_account_paths(config_dir: &str, sandbox_enabled: bool) -> AccountPaths {
     let mut writable = Vec::with_capacity(GROK_RUNTIME_WRITABLE_SUBDIRS.len());
     for sub in GROK_RUNTIME_WRITABLE_SUBDIRS {
         let dir = Path::new(config_dir).join(sub);
         if sandbox_enabled {
-            let _ = std::fs::create_dir_all(&dir);
+            create_subdir_no_symlink(Path::new(config_dir), sub);
         }
         writable.push(dir.to_string_lossy().into_owned());
     }
@@ -159,7 +187,7 @@ fn gemini_account_paths(config_dir: &str, sandbox_enabled: bool) -> AccountPaths
     for sub in ["tmp", "history"] {
         let dir = Path::new(config_dir).join(sub);
         if sandbox_enabled {
-            let _ = std::fs::create_dir_all(&dir);
+            create_subdir_no_symlink(Path::new(config_dir), sub);
         }
         writable.push(dir.to_string_lossy().into_owned());
     }

@@ -100,7 +100,7 @@ Dùng `CARGO_TARGET_DIR=/Volumes/Data/Toan/.aaf-audit-tmp/aaf-target-<ID>` (mồ
 - Kịch bản: <đầu vào → hành vi sai được cho là xảy ra>
 
 ## Việc
-1. Viết một test nhỏ nhất có assertion mô tả **hành vi đúng**. Đặt test cạnh các test hiện có của crate (đảm bảo mọi file `.rs <= 600` dòng; với Kênh A sửa `templates/skills/**/*.md`, đặt test hồi quy tại `crates/aaf-engine/src/skills/tests.rs` kiểm tra nội dung `all_skills()`), rồi chạy `rustfmt <file test>`.
+1. Viết một test nhỏ nhất có assertion mô tả **hành vi đúng**. Đặt test cạnh các test hiện có của crate (đảm bảo file `.rs` prod `<= 800` dòng và file test `<= 1200` dòng; với Kênh A sửa `templates/skills/**/*.md`, đặt test hồi quy tại `crates/aaf-engine/src/skills/tests.rs` kiểm tra nội dung `all_skills()`), rồi chạy `rustfmt <file test>`.
 2. Chạy `cargo test -p <crate> <tên test>` (nếu `<crate>` là `aaf-cli`, bọc `AAF_REQUIRE_REAL=1`, `aaf slot`, và `python3` đặt `SIGHUP = SIG_DFL`). Kết quả mong đợi: ĐỎ ở assertion. Lỗi biên dịch không tính.
 3. Sau một lượt mà test vẫn xanh: ghi "không tái hiện", kèm điều bạn quan sát thấy. Không cố ép cho đỏ.
 
@@ -142,7 +142,7 @@ Ghi `/Volumes/Data/Toan/AutoAgentFactory/docs/audit/<YYYY-MM-DD>/<NN>-<ID>-verif
 - Rủi ro hồi quy: <…>
 
 ## Pha 2 — Thực hiện
-1. Sửa production ở mức tối thiểu cho oracle chuyển XANH (giữ mọi file `.rs <= 600` dòng; tôn trọng `v32_cockpit_cli.rs` 8 module). Mã SEC/GATE thêm test cho nhánh cho qua hợp lệ.
+1. Sửa production ở mức tối thiểu cho oracle chuyển XANH (giữ file `.rs` prod `<= 800` dòng / test `<= 1200` dòng; tôn trọng `v32_cockpit_cli.rs` 8 module). Mã SEC/GATE thêm test cho nhánh cho qua hợp lệ.
 2. Chạy `cargo fmt --all --check`, `aaf slot --label clippy-pkg -- cargo clippy -p <crate> --all-targets -- -D warnings`, và test crate (nếu sửa `templates/skills/**/*.md`, chạy `cargo test -p aaf-engine` + `aaf slot --label build-bins -- cargo build --workspace --bins`; nếu `<crate> == aaf-cli`, bọc `AAF_REQUIRE_REAL=1` + `aaf slot` + `SIGHUP = SIG_DFL`).
 3. Với FAST/PERF: build binary trong worktree, gọi đường dẫn tuyệt đối + data dir tạm. Đo 1 làm nóng + 5 lần trước/sau, ghi trung vị.
 4. Diff ≤ 400 dòng. Một commit duy nhất gồm file oracle đóng băng + bản sửa prod, dạng `type(scope): subject` bằng tiếng Anh. Không push.

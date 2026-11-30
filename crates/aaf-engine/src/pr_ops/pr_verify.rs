@@ -90,7 +90,13 @@ pub(super) fn verify_merged_tree(
     // Only a dry run may look past the head lock to run the commands.
     let despite_head_lock = req.dry_run && req.run_commands_despite_head_lock;
     let no_reuse = req.no_receipt_reuse || despite_head_lock;
-    if !trusted_cfg.proof.required
+    let proof_needed = gate::proof_need::proof_needed_for_commit_range(
+        &req.repo_root,
+        &trusted_cfg.proof,
+        base_sha,
+        head_sha,
+    );
+    if !proof_needed
         && !no_reuse
         && let Some(tree_oid) = candidate_tree
     {
@@ -103,6 +109,7 @@ pub(super) fn verify_merged_tree(
             &tree_fp,
             base_sha,
             require_independent,
+            proof_needed,
         ) {
             return Ok(VerifyOutcome::Clear(Box::new(receipt)));
         }

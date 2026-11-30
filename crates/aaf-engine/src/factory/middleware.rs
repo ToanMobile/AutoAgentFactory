@@ -72,8 +72,8 @@ pub(crate) fn prepare_prompt(
         sections.push(PromptSection {
             id: SectionId::ApprovedPlan,
             body,
-            drop: DropPolicy::DropWhole,
-            drop_priority: 50,
+            drop: DropPolicy::Never,
+            drop_priority: 250,
         });
     }
     let trusted_root = trusted_skill_root(deps, worktree_path);
@@ -100,7 +100,7 @@ pub(crate) fn prepare_prompt(
     }
 
     // Stage 1: Structured cross-task repo memory (read-only during prompt build).
-    let injected_memory_ids = memory::inject(deps, task, &mut sections);
+    let injected_memory_ids = memory::inject(deps, task, converged_plan, &mut sections);
 
     // Stage 2: Progressive skill loading (symlink-safe scan from trusted repo root).
     skills::inject(deps, task, trusted_root, profile, &mut sections);

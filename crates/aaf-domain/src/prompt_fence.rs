@@ -204,10 +204,14 @@ fn format_stripped_plan_pretty_json(plan: &PlanContract) -> String {
             path,
             responsibility,
             risk,
+            optional,
         } = item;
         push_kv(buf, "      ", "path", path, true);
         push_kv(buf, "      ", "responsibility", responsibility, true);
-        push_kv(buf, "      ", "risk", risk, false);
+        push_kv(buf, "      ", "risk", risk, *optional);
+        if *optional {
+            buf.push_str("      \"optional\": true\n");
+        }
     });
     push_str_array(
         &mut out,
@@ -220,11 +224,21 @@ fn format_stripped_plan_pretty_json(plan: &PlanContract) -> String {
             test_path,
             red_condition,
             green_condition,
+            existing_unchanged,
         } = test;
         push_kv(buf, "      ", "ac_ref", ac_ref, true);
         push_kv(buf, "      ", "test_path", test_path, true);
         push_kv(buf, "      ", "red_condition", red_condition, true);
-        push_kv(buf, "      ", "green_condition", green_condition, false);
+        push_kv(
+            buf,
+            "      ",
+            "green_condition",
+            green_condition,
+            *existing_unchanged,
+        );
+        if *existing_unchanged {
+            buf.push_str("      \"existing_unchanged\": true\n");
+        }
     });
     out.push_str("  \"dispositions\": [],\n  \"open_questions\": []\n}");
     out
@@ -274,6 +288,7 @@ mod tests {
                 path: "src/lib.rs".into(),
                 responsibility: "update parser".into(),
                 risk: "low".into(),
+                ..Default::default()
             }],
             invariants_and_edge_cases: vec!["utf-8: tiếng Việt".into()],
             red_green_tests: vec![RedGreenTestPlan {
@@ -281,6 +296,7 @@ mod tests {
                 test_path: "tests/t.rs".into(),
                 red_condition: "fails before".into(),
                 green_condition: "passes after".into(),
+                ..Default::default()
             }],
             dispositions: vec![PlanDisposition {
                 issue_id: "I-1".into(),

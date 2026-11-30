@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Component, Path};
 
-use aaf_domain::task::{Task, TaskState};
+use aaf_domain::task::{Priority, Task, TaskState};
 
 /// Normalizes a relative repository scope path (e.g. `src/api`).
 ///
@@ -106,56 +106,63 @@ pub fn scopes_overlap(a: &[String], b: &[String]) -> bool {
     false
 }
 
-/// Sorts ready tasks by `(priority, Reverse(downstream_depth), created_at, id)`.
+/// Sorts ready tasks by `(effective_priority, Reverse(downstream_depth), Reverse(fanout), created_at, id)`.
 ///
 /// `deps` contains `(task_id, blocked_by)` edges (`task_id` waits on `blocked_by`).
-/// `downstream_depth` is the longest chain of downstream tasks waiting on a task,
-/// computed safely with a cycle guard. Priority (`P0..P3`) always takes precedence.
+/// `effective_priority` inherits the highest urgency (lowest `Priority`) from
+/// transitive downstream waiting tasks so a `P3` prerequisite blocking a `P0` task
+/// is not starved behind unrelated `P1`/`P2` work.
 pub fn sort_ready_by_priority_and_critical_path(tasks: &mut [Task], deps: &[(String, String)]) {
-    let depths: HashMap<String, usize> = {
-        let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
-        for (task_id, blocked_by) in deps {
-            dependents
-                .entry(blocked_by.as_str())
-                .or_default()
-                .push(task_id.as_str());
-        }
-        let mut memo: HashMap<&str, usize> = HashMap::new();
-        let mut visiting: HashSet<&str> = HashSet::new();
-        tasks
-            .iter()
-            .map(|task| {
-                let (depth, _) = downstream_depth(&task.id, &dependents, &mut memo, &mut visiting);
-                (task.id.clone(), depth)
-            })
-            .collect()
-    };
+    let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (task_id, blocked_by) in deps {
+        dependents
+            .entry(blocked_by.as_str())
+            .or_default()
+            .push(task_id.as_str());
+    }
+    let own_prio: HashMap<&str, Priority> =
+        tasks.iter().map(|t| (t.id.as_str(), t.priority)).collect();
+    let mut memo: HashMap<&str, (Priority, usize)> = HashMap::new();
+    let mut visiting: HashSet<&str> = HashSet::new();
+    let metrics: HashMap<String, (Priority, usize, usize)> = tasks
+        .iter()
+        .map(|task| {
+            let (eff_prio, depth, _) =
+                downstream_metrics(&task.id, &own_prio, &dependents, &mut memo, &mut visiting);
+            let fanout = dependents.get(task.id.as_str()).map_or(0, Vec::len);
+            (task.id.clone(), (eff_prio, depth, fanout))
+        })
+        .collect();
 
     tasks.sort_by(|a, b| {
-        let da = depths.get(&a.id).copied().unwrap_or(0);
-        let db = depths.get(&b.id).copied().unwrap_or(0);
-        (a.priority, Reverse(da), a.created_at, &a.id).cmp(&(
-            b.priority,
+        let (pa, da, fa) = metrics.get(&a.id).copied().unwrap_or((a.priority, 0, 0));
+        let (pb, db, fb) = metrics.get(&b.id).copied().unwrap_or((b.priority, 0, 0));
+        (pa, Reverse(da), Reverse(fa), a.created_at, &a.id).cmp(&(
+            pb,
             Reverse(db),
+            Reverse(fb),
             b.created_at,
             &b.id,
         ))
     });
 }
 
-fn downstream_depth<'a>(
+fn downstream_metrics<'a>(
     node: &'a str,
+    own_prio: &HashMap<&'a str, Priority>,
     dependents: &HashMap<&'a str, Vec<&'a str>>,
-    memo: &mut HashMap<&'a str, usize>,
+    memo: &mut HashMap<&'a str, (Priority, usize)>,
     visiting: &mut HashSet<&'a str>,
-) -> (usize, bool) {
-    if let Some(&depth) = memo.get(node) {
-        return (depth, false);
+) -> (Priority, usize, bool) {
+    if let Some(&(prio, depth)) = memo.get(node) {
+        return (prio, depth, false);
     }
+    let self_prio = own_prio.get(node).copied().unwrap_or(Priority::P3);
     if !visiting.insert(node) {
-        return (0, true);
+        return (self_prio, 0, true);
     }
-    let mut best = 0usize;
+    let mut best_prio = self_prio;
+    let mut best_depth = 0usize;
     let mut hit_cycle = false;
     if let Some(children) = dependents.get(node) {
         for &child in children {
@@ -163,19 +170,21 @@ fn downstream_depth<'a>(
                 hit_cycle = true;
                 continue;
             }
-            let (child_depth, child_cycle) = downstream_depth(child, dependents, memo, visiting);
+            let (child_prio, child_depth, child_cycle) =
+                downstream_metrics(child, own_prio, dependents, memo, visiting);
             hit_cycle |= child_cycle;
+            best_prio = best_prio.min(child_prio);
             let candidate = 1usize.saturating_add(child_depth);
-            if candidate > best {
-                best = candidate;
+            if candidate > best_depth {
+                best_depth = candidate;
             }
         }
     }
     visiting.remove(node);
     if !hit_cycle {
-        memo.insert(node, best);
+        memo.insert(node, (best_prio, best_depth));
     }
-    (best, hit_cycle)
+    (best_prio, best_depth, hit_cycle)
 }
 
 /// For each task in `ready` that has a direct or transitive upstream blocker
@@ -341,5 +350,35 @@ mod tests {
                 ("t-mid".to_string(), "t-cancel".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn priority_inheritance_and_fanout_order_critical_prerequisites_first() {
+        let mkp = |id: &str, prio: Priority, created_at: i64| {
+            let mut t = mk(id, TaskState::Ready);
+            t.priority = prio;
+            t.created_at = created_at;
+            t
+        };
+        let blocker_for_p0 = mkp("t-p3-blocks-p0", Priority::P3, 50);
+        let p1_leaf = mkp("t-p1-leaf", Priority::P1, 10);
+        let p0_waiter = mkp("t-p0-waiter", Priority::P0, 60);
+        let fanout2 = mkp("t-p1-fan2", Priority::P1, 20);
+        let dep_a = mkp("t-p2-dep-a", Priority::P2, 70);
+        let dep_b = mkp("t-p2-dep-b", Priority::P2, 80);
+
+        let mut tasks = vec![p1_leaf, fanout2, blocker_for_p0, p0_waiter, dep_a, dep_b];
+        let deps = vec![
+            ("t-p0-waiter".to_string(), "t-p3-blocks-p0".to_string()),
+            ("t-p2-dep-a".to_string(), "t-p1-fan2".to_string()),
+            ("t-p2-dep-b".to_string(), "t-p1-fan2".to_string()),
+        ];
+        sort_ready_by_priority_and_critical_path(&mut tasks, &deps);
+        let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+        // P3 blocker inherits P0 urgency; both P0-tier tasks sort before P1-fan2 (depth=1,fanout=2) then P1-leaf.
+        assert_eq!(ids[0], "t-p3-blocks-p0");
+        assert_eq!(ids[1], "t-p0-waiter");
+        assert_eq!(ids[2], "t-p1-fan2");
+        assert_eq!(ids[3], "t-p1-leaf");
     }
 }

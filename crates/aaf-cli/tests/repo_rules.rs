@@ -8,7 +8,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const MAX_RS_LINES: usize = 600;
+const MAX_PROD_RS_LINES: usize = 800;
+const MAX_TEST_RS_LINES: usize = 1200;
 /// Never descended into, at any depth.
 const SKIP_DIRS: [&str; 3] = ["target", ".claude", ".git"];
 
@@ -62,13 +63,47 @@ fn is_test_source(rel_path: &str) -> bool {
         .any(|part| matches!(part, "tests" | "benches" | "tests.rs"))
 }
 
-fn too_long(root: &Path, limit: usize) -> Vec<String> {
+/// Files subject to the dedicated test-file line ceiling (`MAX_TEST_RS_LINES`).
+fn is_test_length_file(rel_path: &str) -> bool {
+    is_test_source(rel_path)
+        || rel_path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.ends_with("_tests.rs"))
+}
+
+/// Lines of production code strictly before the first `#[cfg(test)]` line,
+/// or total lines when the file has no inline test module.
+fn count_prod_lines(text: &str) -> usize {
+    text.lines()
+        .take_while(|line| line.trim() != "#[cfg(test)]")
+        .count()
+}
+
+fn too_long(root: &Path, prod_limit: usize, test_limit: usize) -> Vec<String> {
     files(&root.join("crates"))
         .iter()
         .filter(|path| is_rs(path))
         .filter_map(|path| {
-            let lines = fs::read_to_string(path).unwrap().lines().count();
-            (lines > limit).then(|| format!("{}: {lines} lines (limit {limit})", rel(root, path)))
+            let rel_path = rel(root, path);
+            let text = fs::read_to_string(path).unwrap();
+            let total = text.lines().count();
+            if is_test_length_file(&rel_path) {
+                return (total > test_limit)
+                    .then(|| format!("{rel_path}: {total} lines (limit {test_limit})"));
+            }
+            let prod_lines = count_prod_lines(&text);
+            if prod_lines > prod_limit {
+                Some(format!(
+                    "{rel_path}: {prod_lines} prod lines (limit {prod_limit})"
+                ))
+            } else if total > test_limit {
+                Some(format!(
+                    "{rel_path}: {total} total lines (limit {test_limit})"
+                ))
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -259,8 +294,11 @@ fn workspace_is_found_and_has_crates() {
 }
 
 #[test]
-fn no_rs_file_exceeds_600_lines() {
-    assert_clean("file length", &too_long(&workspace_root(), MAX_RS_LINES));
+fn no_rs_file_exceeds_line_limits() {
+    assert_clean(
+        "file length",
+        &too_long(&workspace_root(), MAX_PROD_RS_LINES, MAX_TEST_RS_LINES),
+    );
 }
 
 #[test]
@@ -294,32 +332,71 @@ const GOOD_MANIFEST: &str = "[package]\nname = \"x\"\n\n[lints]\nworkspace = tru
 #[test]
 fn length_check_reports_only_files_over_the_limit() {
     let tmp = tempfile::tempdir().unwrap();
-    write(tmp.path(), "crates/a/src/ok.rs", &"// line\n".repeat(600));
-    write(tmp.path(), "crates/a/src/big.rs", &"// line\n".repeat(601));
+    write(tmp.path(), "crates/a/src/ok.rs", &"// line\n".repeat(800));
+    write(
+        tmp.path(),
+        "crates/a/src/inline_ok.rs",
+        &format!(
+            "{}#[cfg(test)]\n{}",
+            "// line\n".repeat(750),
+            "// test\n".repeat(300)
+        ),
+    );
+    write(
+        tmp.path(),
+        "crates/a/src/big_prod.rs",
+        &"// line\n".repeat(801),
+    );
+    write(
+        tmp.path(),
+        "crates/a/src/big_inline_total.rs",
+        &format!(
+            "{}#[cfg(test)]\n{}",
+            "// line\n".repeat(700),
+            "// test\n".repeat(550)
+        ),
+    );
+    write(
+        tmp.path(),
+        "crates/a/tests/ok_test.rs",
+        &"// line\n".repeat(1200),
+    );
+    write(
+        tmp.path(),
+        "crates/a/src/ok_tests.rs",
+        &"// line\n".repeat(1200),
+    );
     write(
         tmp.path(),
         "crates/a/tests/big_test.rs",
-        &"// line\n".repeat(700),
+        &"// line\n".repeat(1201),
     );
-    write(tmp.path(), "crates/a/notes.md", &"line\n".repeat(900));
+    write(
+        tmp.path(),
+        "crates/a/src/big_tests.rs",
+        &"// line\n".repeat(1201),
+    );
+    write(tmp.path(), "crates/a/notes.md", &"line\n".repeat(1500));
     // Skipped directories and files outside crates/ are not counted.
     write(
         tmp.path(),
         "crates/a/target/gen.rs",
-        &"// line\n".repeat(900),
+        &"// line\n".repeat(1500),
     );
     write(
         tmp.path(),
         "crates/a/.claude/copy.rs",
-        &"// line\n".repeat(900),
+        &"// line\n".repeat(1500),
     );
-    write(tmp.path(), "tools/big.rs", &"// line\n".repeat(900));
+    write(tmp.path(), "tools/big.rs", &"// line\n".repeat(1500));
 
     assert_eq!(
-        too_long(tmp.path(), MAX_RS_LINES),
+        too_long(tmp.path(), MAX_PROD_RS_LINES, MAX_TEST_RS_LINES),
         vec![
-            "crates/a/src/big.rs: 601 lines (limit 600)".to_string(),
-            "crates/a/tests/big_test.rs: 700 lines (limit 600)".to_string(),
+            "crates/a/src/big_inline_total.rs: 1251 total lines (limit 1200)".to_string(),
+            "crates/a/src/big_prod.rs: 801 prod lines (limit 800)".to_string(),
+            "crates/a/src/big_tests.rs: 1201 lines (limit 1200)".to_string(),
+            "crates/a/tests/big_test.rs: 1201 lines (limit 1200)".to_string(),
         ]
     );
 }

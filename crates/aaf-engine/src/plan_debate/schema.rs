@@ -21,9 +21,9 @@ pub fn plan_contract_json_schema() -> &'static str {
         r#""summary":{"type":"string","minLength":1},"#,
         r#""tier_assessment":{"type":"string","enum":["S","M","L"]},"#,
         r#""tier_reasons":{"type":"array","items":{"type":"string"}},"#,
-        r#""files_to_change":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["path","responsibility","risk"],"properties":{"path":{"type":"string","minLength":1},"responsibility":{"type":"string","minLength":1},"risk":{"type":"string"}}}},"#,
+        r#""files_to_change":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["path","responsibility","risk"],"properties":{"path":{"type":"string","minLength":1},"responsibility":{"type":"string","minLength":1},"risk":{"type":"string"},"optional":{"type":"boolean"}}}},"#,
         r#""invariants_and_edge_cases":{"type":"array","items":{"type":"string"}},"#,
-        r#""red_green_tests":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["ac_ref","test_path","red_condition","green_condition"],"properties":{"ac_ref":{"type":"string","minLength":1},"test_path":{"type":"string","minLength":1},"red_condition":{"type":"string","minLength":1},"green_condition":{"type":"string","minLength":1}}}},"#,
+        r#""red_green_tests":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["ac_ref","test_path","red_condition","green_condition"],"properties":{"ac_ref":{"type":"string","minLength":1},"test_path":{"type":"string","minLength":1},"red_condition":{"type":"string","minLength":1},"green_condition":{"type":"string","minLength":1},"existing_unchanged":{"type":"boolean"}}}},"#,
         r#""dispositions":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["issue_id","action","response","evidence"],"properties":{"issue_id":{"type":"string","minLength":1},"action":{"type":"string","enum":["ACCEPTED","DISPUTED"]},"response":{"type":"string","minLength":1},"evidence":{"type":"string"}}}},"#,
         r#""open_questions":{"type":"array","items":{"type":"string"}}"#,
         r#"}}"#
@@ -36,10 +36,10 @@ pub fn plan_critique_json_schema() -> &'static str {
         r#"{"type":"object","additionalProperties":false,"#,
         r#""required":["checklist","resolved_from_previous","issues","verdict"],"#,
         r#""properties":{"#,
-        r#""checklist":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["id","pass","evidence"],"properties":{"id":{"type":"string","minLength":1},"pass":{"type":"boolean"},"evidence":{"type":"string"}}}},"#,
+        r#""checklist":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["id","pass","evidence"],"properties":{"id":{"type":"string","minLength":1},"pass":{"type":"boolean"},"evidence":{"type":"string","minLength":1}}}},"#,
         r#""resolved_from_previous":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["issue_id","status","reason"],"properties":{"issue_id":{"type":"string","minLength":1},"status":{"type":"string","enum":["VERIFIED_FIXED","WITHDRAWN","UPHELD"]},"reason":{"type":"string"}}}},"#,
         r#""issues":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","severity","category","location","description","proposed_fix"],"properties":{"id":{"type":"string","minLength":1},"severity":{"type":"string","enum":["P0","P1","P2"]},"category":{"type":"string","minLength":1},"location":{"type":"string","minLength":1},"description":{"type":"string","minLength":1},"proposed_fix":{"type":"string"}}}},"#,
-        r#""verdict":{"type":"string","enum":["CONVERGED","REVISE"]}"#,
+        r#""verdict":{"type":"string","enum":["CONVERGED","REVISE","NEEDS_HUMAN"]}"#,
         r#"}}"#
     )
 }
@@ -208,6 +208,13 @@ pub fn validate_plan_critique(raw_json: &str) -> Result<PlanCritique, String> {
         serde_json::from_str(extracted).map_err(|e| format!("invalid PlanCritique JSON: {e}"))?;
     if critique.checklist.is_empty() {
         return Err("plan critique checklist must not be empty".to_string());
+    }
+    if critique
+        .checklist
+        .iter()
+        .any(|c| c.evidence.trim().is_empty())
+    {
+        return Err("plan critique checklist items require non-empty evidence".to_string());
     }
     Ok(critique)
 }

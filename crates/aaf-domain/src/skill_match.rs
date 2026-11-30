@@ -256,7 +256,7 @@ pub fn match_skills(
         let trigger_hits: u32 = fm
             .triggers
             .iter()
-            .filter(|t| combined_lower.contains(t.as_str()))
+            .filter(|t| contains_word_boundary(&combined_lower, t.as_str()))
             .count() as u32;
         let trigger_score = (trigger_hits * 2).min(6);
         let name_hit = extract_tokens(&fm.name)
@@ -361,6 +361,30 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
+fn is_word_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn contains_word_boundary(haystack: &str, needle: &str) -> bool {
+    let n = needle.trim();
+    if n.is_empty() {
+        return false;
+    }
+    let hb = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(n) {
+        let abs = start + pos;
+        let before_ok = abs == 0 || !is_word_char(hb[abs - 1]);
+        let after = abs + n.len();
+        let after_ok = after >= hb.len() || !is_word_char(hb[after]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + n.chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
 fn extract_tokens(text: &str) -> BTreeSet<String> {
     text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
         .map(str::to_ascii_lowercase)
@@ -428,5 +452,31 @@ mod tests {
         assert!(rendered.contains(MEMORY_BEGIN));
         assert!(rendered.contains(MEMORY_END));
         assert!(rendered.len() <= 3072);
+    }
+
+    #[test]
+    fn word_boundary_triggers_ignore_substrings_inside_identifiers() {
+        let (fm, body) = parse_skill_document(
+            "git-skill",
+            "---\nname: git-skill\ndescription: helper\ntriggers: git, ui\n---\nBody.\n",
+        );
+        let skills = vec![DiscoveredSkill {
+            dir_name: "git-skill".into(),
+            source_dir: ".autofactory/skills".into(),
+            frontmatter: fm,
+            body,
+        }];
+        let m = match_skills(
+            &skills,
+            "Build digital signature suite",
+            "Verify suite output",
+            &[],
+            "rust",
+            2,
+            24,
+        );
+        assert_eq!(m.catalog[0].trigger_hits, 0);
+        let hit = match_skills(&skills, "Check git status", "ui panel", &[], "rust", 2, 24);
+        assert_eq!(hit.catalog[0].trigger_hits, 2);
     }
 }

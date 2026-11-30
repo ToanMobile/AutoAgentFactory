@@ -17,24 +17,9 @@ use super::stage_wiring::{build_pool_for_provider, build_stage_runner, exec_env_
 use crate::ctx::Ctx;
 use crate::output::CmdError;
 
-/// Every provider id the lane could ask, probed the way `resolve_auto_audit_executor` does.
-const PROVIDERS: [&str; 11] = [
-    "claude",
-    "codex",
-    "gemini",
-    "antigravity",
-    "opencode",
-    "grok",
-    "cursor",
-    "kimi",
-    "pi",
-    "codebuddy",
-    "deepseek",
-];
-
 /// Providers whose CLI is installed (on `PATH` or in its usual place under `$HOME`).
 fn installed_providers(ctx: &Ctx) -> Vec<&'static str> {
-    PROVIDERS
+    aaf_domain::pipeline::BUILTIN_EXECUTOR_IDS
         .into_iter()
         .filter(|id| {
             find_descriptor(id)

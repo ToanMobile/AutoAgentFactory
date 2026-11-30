@@ -27,7 +27,9 @@ const MAX_QUOTE_NESTING: usize = 64;
 const RESERVED: &[&str] = &[
     "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "{", "}", "!",
 ];
-pub const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh"];
+pub const SHELLS: &[&str] = &[
+    "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "ash", "mksh",
+];
 /// Commands that treat an argument as plain data, so the body of
 /// `$(cat <<'EOF' … EOF)` passed to them cannot run.
 const DATA_CONSUMERS: &[&str] = &["git", "gh"];

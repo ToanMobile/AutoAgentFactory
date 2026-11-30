@@ -398,6 +398,19 @@ fn check_awk_program(prog: &str, ctx: &Ctx) -> Option<Denial> {
             i += 2;
             continue;
         }
+        if b == b'|' {
+            if bytes.get(i + 1) == Some(&b'|') {
+                ctrl_kw = false;
+                regex_ok = true;
+                i += 2;
+                continue;
+            }
+            return Some(Denial::new(
+                interp_guard::RULE,
+                "awk pipe/coprocess executes an external shell command",
+                "avoid `|` or `|&` pipelines in awk; run explicit shell commands instead",
+            ));
+        }
         if b == b'(' {
             paren_ctrl.push(ctrl_kw);
             ctrl_kw = false;
