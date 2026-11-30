@@ -135,6 +135,8 @@ fn tier_a_is_refused_with_and_without_a_run_id() {
                 ("aaf run --auto-merge", HUMAN),
                 ("aaf init --force", HUMAN),
                 ("aaf gc --force", HUMAN),
+                ("aaf watchdog --install-service", HUMAN),
+                ("aaf watchdog --uninstall-service", HUMAN),
                 ("aaf board add --title t --accept a --repro-cmd ./x", HUMAN),
                 ("aaf skills sync --force", HUMAN),
                 // Tier-A under a launcher and as text.
@@ -153,6 +155,8 @@ fn the_older_tier_b_verbs_still_follow_the_run_mode() {
         "aaf init",
         "aaf plan",
         "aaf gc",
+        "aaf watchdog",
+        "aaf watchdog --status",
         "aaf skills sync",
         "aaf sop run deploy",
         "aaf sop init",

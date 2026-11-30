@@ -27,3 +27,4 @@ pub mod status;
 pub(crate) mod task_ops;
 pub mod telegram;
 pub mod ui;
+pub mod watchdog;

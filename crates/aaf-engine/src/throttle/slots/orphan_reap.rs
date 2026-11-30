@@ -2,14 +2,15 @@
 //! group cannot hang admission forever.
 
 use std::fs::{self, File, TryLockError};
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use super::super::orphans::orphan_reading;
-use super::super::paths::{is_guest, legacy_slot_path, slot_path};
+use super::super::paths::{guest_record_path, is_guest, legacy_slot_path, slot_path};
 use super::super::probe::{GroupState, Unreadable};
 use super::super::slot_file::{SlotFile, lock_text, unlock_all};
+use super::super::watchdog::{GroupControl, SystemGroup};
 
 fn age_at_least(path: &Path, min_age: Option<Duration>) -> bool {
     let Some(min_age) = min_age else {
@@ -134,5 +135,66 @@ pub(super) fn reap_dead_slots(
         }
     }
 
+    reaped
+}
+
+fn is_valid_guest_rec_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some(mid) = name
+        .strip_prefix("heavy.")
+        .and_then(|s| s.strip_suffix(".rec"))
+    else {
+        return false;
+    };
+    !mid.is_empty() && mid.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn read_guest_rec_pgid(path: &Path) -> Option<u32> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > 256 {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let mut text = String::new();
+    file.take(256).read_to_string(&mut text).ok()?;
+    text.lines().find_map(|ln| {
+        ln.trim()
+            .strip_prefix("pgid=")
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|&pgid| pgid > 1)
+    })
+}
+
+/// Reaps dead orphaned host slot records (truncating unlocked lock content
+/// without unlinking `*.lock`) and dead guest `.rec` sidecars while holding
+/// the corresponding slot flock.
+pub fn reap_dead_system_slots(data_dir: &Path, ceiling: usize) -> usize {
+    let mut reaped = reap_dead_slots(data_dir, ceiling, &|pgid| {
+        SystemGroup.read_group_state(pgid)
+    });
+    if is_guest(data_dir) {
+        return reaped;
+    }
+    let ceiling = ceiling.max(1);
+    for index in 0..ceiling {
+        let rec = guest_record_path(data_dir, index);
+        if !is_valid_guest_rec_name(&rec) || fs::symlink_metadata(&rec).is_err_and(|_| true) {
+            continue;
+        }
+        if let Ok(Some(file)) = SlotFile::open(data_dir, index)
+            && !file.is_guest()
+            && file.try_lock().is_ok()
+        {
+            if let Some(pgid) = read_guest_rec_pgid(&rec)
+                && matches!(SystemGroup.read_group_state(pgid), Ok(None))
+                && fs::remove_file(&rec).is_ok()
+            {
+                reaped += 1;
+            }
+            file.unlock();
+        }
+    }
     reaped
 }

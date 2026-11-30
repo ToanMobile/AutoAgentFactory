@@ -198,7 +198,7 @@ pub(crate) fn log_path(home: &Path) -> PathBuf {
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn xml_escape(s: &str) -> String {
+pub(crate) fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -324,7 +324,7 @@ pub(crate) fn port_in_use_message(port: u16, service: bool, config_dir: &Path) -
 }
 
 #[cfg(target_os = "macos")]
-fn launchctl(args: &[&str]) -> io::Result<std::process::Output> {
+pub(crate) fn launchctl(args: &[&str]) -> io::Result<std::process::Output> {
     std::process::Command::new("/bin/launchctl")
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -332,7 +332,7 @@ fn launchctl(args: &[&str]) -> io::Result<std::process::Output> {
 }
 
 #[cfg(target_os = "macos")]
-fn gui_domain() -> Result<String, String> {
+pub(crate) fn gui_domain() -> Result<String, String> {
     let out = std::process::Command::new("/usr/bin/id")
         .arg("-u")
         .stdin(std::process::Stdio::null())
@@ -346,12 +346,12 @@ fn gui_domain() -> Result<String, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn service_loaded(target: &str) -> bool {
+pub(crate) fn service_loaded(target: &str) -> bool {
     launchctl(&["print", target]).is_ok_and(|o| o.status.success())
 }
 
 #[cfg(target_os = "macos")]
-fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
+pub(crate) fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("invalid path: {}", path.display()))?;

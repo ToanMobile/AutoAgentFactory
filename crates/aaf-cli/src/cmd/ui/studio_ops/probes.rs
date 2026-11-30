@@ -28,7 +28,7 @@ const LOOP_REPEAT_THRESHOLD: usize = 5;
 const SUPERVISOR_TAIL_BYTES: u64 = 4_096;
 const SUPERVISOR_RECENT_SECS: u64 = 900;
 
-pub(super) struct SlotProbe {
+pub(crate) struct SlotProbe {
     pub active_slots: usize,
     pub draining: bool,
     pub waiters: usize,
@@ -36,7 +36,7 @@ pub(super) struct SlotProbe {
     pub dead_orphan_slots: Vec<String>,
 }
 
-pub(super) struct WorkerProbe {
+pub(crate) struct WorkerProbe {
     pub stalled_workers: Vec<Value>,
     pub long_running_workers: Vec<Value>,
     pub looping_workers: Vec<Value>,
@@ -85,7 +85,7 @@ fn read_bounded_tail(path: &Path, max_bytes: u64) -> Option<String> {
     Some(text)
 }
 
-pub(super) fn inspect_slots_and_orphans(data_dir: Option<&Path>) -> SlotProbe {
+pub(crate) fn inspect_slots_and_orphans(data_dir: Option<&Path>) -> SlotProbe {
     let Some(dir) = data_dir else {
         return SlotProbe {
             active_slots: 0,
@@ -288,7 +288,7 @@ fn inspect_stream_tail(path: &Path) -> StreamTailInfo {
     }
 }
 
-pub(super) fn detect_worker_issues(
+pub(crate) fn detect_worker_issues(
     data_dir: Option<&Path>,
     runs_by_task: &HashMap<String, Vec<RunRecord>>,
     now: i64,

@@ -170,6 +170,8 @@ pub fn names_action_in(tokens: &[&str], in_factory_run: bool) -> bool {
         || (has_pair("aaf", "init")
             && tokens_have_flag(tokens, &["--force", "--commit", "--auto"]))
         || (has_pair("aaf", "gc") && tokens_have_flag(tokens, &["--force", "--all"]))
+        || (has_pair("aaf", "watchdog")
+            && tokens_have_flag(tokens, &["--install-service", "--uninstall-service"]))
         || (has_pair("sop", "run") && tokens_have_flag(tokens, &["--auto"]))
         || (has_pair("sop", "init") && tokens_have_flag(tokens, &["--force"]))
         || (has_pair("board", "add") && tokens_have_flag(tokens, &["--repro-cmd", "--repro-arg"]))
@@ -184,7 +186,7 @@ pub fn names_action_in(tokens: &[&str], in_factory_run: bool) -> bool {
     // Tier-B subcommand pairs: refused only inside factory worker runs.
     non_flags.windows(2).any(|pair| {
         let (first, second) = (pair[0], pair[1]);
-        (fold_name(first) == "aaf" && matches!(second, "run" | "init" | "plan" | "gc"))
+        (fold_name(first) == "aaf" && matches!(second, "run" | "init" | "plan" | "gc" | "watchdog"))
             || (first == "sop" && matches!(second, "run" | "init"))
             || (first == "skills" && second == "sync")
             || (first == "memory" && matches!(second, "add" | "prune"))
@@ -391,6 +393,17 @@ fn action(args: &[String], certain: bool, in_factory_run: bool) -> Option<&'stat
                 Some("gc --force")
             } else if has_flag(rest, "--all") {
                 Some("gc --all")
+            } else {
+                None
+            }
+        }
+        "watchdog" => {
+            if has_flag(rest, "--install-service") {
+                Some("watchdog --install-service")
+            } else if has_flag(rest, "--uninstall-service") {
+                Some("watchdog --uninstall-service")
+            } else if in_factory_run {
+                Some("watchdog")
             } else {
                 None
             }

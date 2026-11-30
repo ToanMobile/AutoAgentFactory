@@ -5,7 +5,7 @@
 
 mod alerts;
 mod gating;
-mod probes;
+pub(crate) mod probes;
 mod stall;
 #[cfg(test)]
 mod tests;

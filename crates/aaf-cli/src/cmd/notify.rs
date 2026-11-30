@@ -332,6 +332,23 @@ fn output(pass: &Pass, dry_run: bool) -> CmdOutput {
     out
 }
 
+/// Sends an ad-hoc watchdog alert to globally configured channels without
+/// printing to stdout. Returns `Ok(false)` when no channel is configured.
+pub(crate) fn send_watchdog_alert(ctx: &Ctx, raw: &str) -> Result<bool, String> {
+    let text: String = raw.chars().take(MAX_MESSAGE_CHARS).collect();
+    let channels = Channels::resolve_global(ctx).map_err(|e| e.message)?;
+    if channels.is_empty() {
+        return Ok(false);
+    }
+    let now = crate::ctx::SystemClock.now();
+    let outcome = deliver_message(&channels, &text, now);
+    if outcome.any_sent || outcome.errors.is_empty() {
+        Ok(outcome.any_sent)
+    } else {
+        Err(outcome.errors.join("; "))
+    }
+}
+
 fn run_message(raw: &str, dry_run: bool, ctx: &Ctx) -> CmdResult {
     let text: String = raw.chars().take(MAX_MESSAGE_CHARS).collect();
     if dry_run {

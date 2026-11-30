@@ -361,6 +361,23 @@ echo "    staged aaf-hook smoke: PASS (exit 2 on invalid JSON & git push --force
 
 AAF_BIN="$CARGO_BIN/aaf"
 HOOK_BIN="$CARGO_BIN/aaf-hook"
+wd_plist="$HOME/Library/LaunchAgents/com.autoagentfactory.watchdog.plist"
+wd_existed=0
+wd_interval=1800
+wd_env=()
+if [[ "$(uname -s)" == "Darwin" && -z "${AAF_RUN_ID:-}" && "${AAF_SKIP_UI_SERVICE:-0}" != "1" && -f "$wd_plist" ]]; then
+  wd_existed=1
+  wd_interval="$(/usr/libexec/PlistBuddy -c "Print :StartInterval" "$wd_plist" 2>/dev/null || echo 1800)"
+  [[ "$wd_interval" =~ ^[0-9]+$ ]] || wd_interval=1800
+  for env_key in AAF_WORKTREE_DIR AAF_DATA_DIR AAF_CONFIG_DIR AAF_SEED_CACHE JAVA_HOME ANDROID_HOME ANDROID_SDK_ROOT ANDROID_USER_HOME GRADLE_USER_HOME; do
+    if [[ -z "${!env_key:-}" ]]; then
+      if saved_val="$(/usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:${env_key}" "$wd_plist" 2>/dev/null)" && [[ -n "$saved_val" ]]; then
+        wd_env+=("${env_key}=${saved_val}")
+      fi
+    fi
+  done
+  /bin/launchctl bootout "gui/$(id -u)/com.autoagentfactory.watchdog" >/dev/null 2>&1 || true
+fi
 [[ -x "$AAF_BIN" ]] && cp -f "$AAF_BIN" "$CARGO_BIN/aaf.prev" 2>/dev/null || true
 [[ -x "$HOOK_BIN" ]] && cp -f "$HOOK_BIN" "$CARGO_BIN/aaf-hook.prev" 2>/dev/null || true
 mv -f "$STAGED_HOOK" "$HOOK_BIN"
@@ -472,6 +489,16 @@ PY
     elif [[ -f "$plist_file" ]]; then
       echo "==> Restarting existing launchd service com.autoagentfactory.ui..."
       /bin/launchctl kickstart -k "gui/$(id -u)/com.autoagentfactory.ui" || true
+    fi
+  fi
+fi
+
+if [[ "$wd_existed" -eq 1 && "$(uname -s)" == "Darwin" && -z "${AAF_RUN_ID:-}" && "${AAF_SKIP_UI_SERVICE:-0}" != "1" ]]; then
+  wd_help="$("$AAF_BIN" watchdog --help 2>&1 || true)"
+  if [[ "$wd_help" == *"--install-service"* ]]; then
+    echo "==> Refreshing AAF Watchdog service (com.autoagentfactory.watchdog, interval=${wd_interval}s)..."
+    if ! env ${wd_env[@]+"${wd_env[@]}"} "$AAF_BIN" watchdog --install-service --interval "$wd_interval" >/dev/null; then
+      echo "    [WARN] aaf watchdog --install-service failed (e.g. non-GUI session); skipping watchdog refresh." >&2
     fi
   fi
 fi

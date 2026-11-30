@@ -17,7 +17,7 @@ use std::fs::TryLockError;
 use std::io;
 use std::path::Path;
 
-pub use orphan_reap::{reap_orphaned_slots, reap_stale_orphans};
+pub use orphan_reap::{reap_dead_system_slots, reap_orphaned_slots, reap_stale_orphans};
 use orphan_since::SidecarSet;
 pub(super) use orphan_since::{OrphanTracker, observe_and_reap_orphans};
 

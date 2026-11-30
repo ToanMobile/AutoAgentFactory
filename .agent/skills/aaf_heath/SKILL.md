@@ -5,6 +5,10 @@ description: Giám sát 4 trụ cột AAF mỗi 1 giờ (Lỗi/Rò rỉ, Chất 
 
 # AAF Board Health, Quality, Speed & Token Monitor (`/aaf_heath`)
 
+> [!NOTE]
+> Giám sát & tự phục hồi 24/7 không tốn token (khởi động lại UI khi rảnh, dọn slot/run mồ côi, cắt worker lặp/treo sau 2 tick không tiến triển, checkpoint WAL, quét panic và gửi thông báo) đã được đảm nhiệm bởi **`aaf watchdog --install-service --interval 1800`** (30 phút/lần, hoặc `--interval 3600` cho 1 giờ/lần).
+> Hãy giữ **`/aaf_heath once`** cho các lần kiểm tra chuyên sâu 4 trụ cột theo yêu cầu hoặc khi watchdog báo có lỗi lặp lại cần phân tích nguyên nhân gốc & sửa mã nguồn AAF.
+
 Skill giám sát toàn diện **4 trụ cột** của AutoAgentFactory (`aaf`) định kỳ mỗi **1 giờ** (hoặc chạy 1 lần theo yêu cầu), kèm vòng lặp **tự phát hiện lỗi → tự sửa → tự build cài lại → tiếp tục theo dõi**:
 1. **Lỗi & Rò rỉ hệ thống** (factory bug, deadlock, RAM/FD trend, orphan worker, WAL/disk/worktree bloat).
 2. **Chất lượng đầu ra** (Factory Score & 5 pillars, First-Pass Gate, `mechanical_score` & `llm_average` của Cross-Audit, cảnh báo `vacuous test`, vòng lặp rework/churn).

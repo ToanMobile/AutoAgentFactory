@@ -7,7 +7,7 @@ use aaf_engine::executors::{TOOLCHAIN_HOME_ENV, is_valid_toolchain_dir};
 use crate::ctx::Ctx;
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(super) fn non_default_service_env(ctx: &Ctx) -> Vec<(&'static str, String)> {
+pub(crate) fn non_default_service_env(ctx: &Ctx) -> Vec<(&'static str, String)> {
     let toolchain: Vec<(String, String)> = TOOLCHAIN_HOME_ENV
         .iter()
         .filter_map(|&k| std::env::var(k).ok().map(|v| (k.to_string(), v)))

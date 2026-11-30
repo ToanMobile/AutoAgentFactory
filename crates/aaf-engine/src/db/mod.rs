@@ -9,6 +9,7 @@
 
 mod adopt;
 mod cancel;
+mod checkpoint;
 mod done;
 mod history;
 mod memories;

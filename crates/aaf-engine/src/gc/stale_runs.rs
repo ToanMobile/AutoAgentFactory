@@ -15,8 +15,81 @@ use aaf_domain::task::{Task, TaskState};
 use serde_json::json;
 
 use super::task_clean::canonical_main_repo;
-use super::{GcError, GcOptions, GcReport, collect_db_state, try_lock_repo_set};
+use super::{
+    GcError, GcOptions, GcReport, collect_db_state, collect_repo_lock_ids, try_lock_repo_set,
+};
 use crate::db::Db;
+
+/// Result of [`reap_stale_runs_all`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StaleReapSummary {
+    pub reaped_runs: Vec<String>,
+    pub recovered_tasks: Vec<String>,
+    pub skipped_busy_repos: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Reaps stale `Running` runs and zombie `Running` tasks across all idle
+/// repositories recorded in `aaf.db`, without deleting worktrees or files.
+///
+/// Uses non-blocking `.run.lock` acquisition (`try_lock`) so active `aaf run`
+/// repositories are skipped immediately. Runs younger than `min_age_secs` or
+/// listed in `skip_run_ids` are left untouched.
+pub fn reap_stale_runs_all(
+    data_dir: &Path,
+    dry_run: bool,
+    skip_run_ids: &HashSet<String>,
+    min_age_secs: i64,
+    now: SystemTime,
+) -> Result<StaleReapSummary, GcError> {
+    let mut summary = StaleReapSummary::default();
+    let db_path = data_dir.join("aaf.db");
+    if !db_path.is_file() {
+        return Ok(summary);
+    }
+    let (all_tasks, _, _) = collect_db_state(data_dir)?;
+    let mut repos = BTreeSet::new();
+    for task in &all_tasks {
+        if !task.repo_root.trim().is_empty() {
+            repos.insert(canonical_main_repo(Path::new(&task.repo_root)));
+        }
+    }
+    let mut report = GcReport {
+        dry_run,
+        ..GcReport::default()
+    };
+    for repo in repos {
+        let lock_ids = collect_repo_lock_ids(&repo, &all_tasks);
+        let Some(_locks) = try_lock_repo_set(data_dir, &lock_ids, dry_run)? else {
+            summary.skipped_busy_repos += 1;
+            continue;
+        };
+        let fresh_tasks = match collect_db_state(data_dir) {
+            Ok((tasks, _, _)) => tasks,
+            Err(err) => {
+                summary
+                    .warnings
+                    .push(format!("{}: db re-read failed: {err}", repo.display()));
+                continue;
+            }
+        };
+        reap_repo_stale_runs_filtered(
+            &repo,
+            data_dir,
+            &fresh_tasks,
+            dry_run,
+            now,
+            skip_run_ids,
+            min_age_secs,
+            "aaf watchdog",
+            &mut report,
+        );
+    }
+    summary.reaped_runs = report.reaped_stale_runs;
+    summary.recovered_tasks = report.recovered_running_tasks;
+    summary.warnings.extend(report.warnings);
+    Ok(summary)
+}
 
 /// Reaps stale runs for an already-locked repo when `opts.reap_stale` is enabled,
 /// removing reaped run IDs from `running_runs`.
@@ -74,6 +147,31 @@ pub(super) fn reap_repo_stale_runs(
     now: SystemTime,
     report: &mut GcReport,
 ) -> HashSet<String> {
+    reap_repo_stale_runs_filtered(
+        repo,
+        data_dir,
+        all_tasks,
+        dry_run,
+        now,
+        &HashSet::new(),
+        0,
+        "aaf gc --reap-stale",
+        report,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reap_repo_stale_runs_filtered(
+    repo: &Path,
+    data_dir: &Path,
+    all_tasks: &[Task],
+    dry_run: bool,
+    now: SystemTime,
+    skip_run_ids: &HashSet<String>,
+    min_age_secs: i64,
+    reaped_by: &str,
+    report: &mut GcReport,
+) -> HashSet<String> {
     let db_path = data_dir.join("aaf.db");
     if !db_path.is_file() {
         return HashSet::new();
@@ -98,17 +196,29 @@ pub(super) fn reap_repo_stale_runs(
         }
     };
 
+    let now_secs = now
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    let cutoff = now_secs.saturating_sub(min_age_secs.max(0));
+
     let mut stale_runs = Vec::new();
     let mut stale_tasks = Vec::new();
     for task in &repo_tasks {
+        let mut has_protected_running_run = false;
         if let Ok(runs) = ro_db.runs_for_task(&task.id) {
             for run in runs {
                 if run.status == RunStatus::Running {
-                    stale_runs.push((task.id.clone(), run));
+                    let too_new = min_age_secs > 0 && run.started_at > cutoff;
+                    if skip_run_ids.contains(&run.id) || too_new {
+                        has_protected_running_run = true;
+                    } else {
+                        stale_runs.push((task.id.clone(), run));
+                    }
                 }
             }
         }
-        if task.state == TaskState::Running {
+        if task.state == TaskState::Running && !has_protected_running_run {
             stale_tasks.push(task.id.clone());
         }
     }
@@ -138,10 +248,6 @@ pub(super) fn reap_repo_stale_runs(
             return HashSet::new();
         }
     };
-    let now_secs = now
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or(0);
 
     let mut reaped_ids = HashSet::new();
     for (task_id, run) in stale_runs {
@@ -169,7 +275,7 @@ pub(super) fn reap_repo_stale_runs(
             "status": "killed",
             "tokens_in": run.tokens_in,
             "tokens_out": run.tokens_out,
-            "reaped_by": "aaf gc --reap-stale",
+            "reaped_by": reaped_by,
         });
         let _ = db.emit(
             &FactoryEvent::new(EventKind::RunFinished, payload.to_string(), now_secs)
@@ -179,6 +285,7 @@ pub(super) fn reap_repo_stale_runs(
         report.reaped_stale_runs.push(run.id);
     }
 
+    let why_msg = format!("reaped stale running task by {reaped_by}");
     for task_id in stale_tasks {
         let still_running = db
             .get_task(&task_id)
@@ -194,7 +301,7 @@ pub(super) fn reap_repo_stale_runs(
         }
         let payload = json!({
             "to": "ready",
-            "why": "reaped stale running task by aaf gc --reap-stale",
+            "why": why_msg,
         });
         let _ = db.emit(
             &FactoryEvent::new(EventKind::TaskStateChanged, payload.to_string(), now_secs)
