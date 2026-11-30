@@ -134,6 +134,17 @@ fn evaluate_pillars(report: &FactoryReport) -> [(bool, f64, String); 5] {
     let a = &report.autonomy;
     let gate = if a.gate_tasks_evaluated == 0 {
         (false, 0.0, "no gate evaluations in window".into())
+    } else if a.gate_infra_blocked > 0 && a.gate_code_tasks_evaluated > 0 {
+        let (clr, tot) = (a.gate_code_first_pass_clear, a.gate_code_tasks_evaluated);
+        let r = resolve_rate(a.gate_code_first_pass_rate_pct, clr, tot);
+        (
+            true,
+            r,
+            format!(
+                "{clr}/{tot} code clear on first pass ({r:.1}%; {} infra-blocked, raw {}/{})",
+                a.gate_infra_blocked, a.gate_first_pass_clear, a.gate_tasks_evaluated
+            ),
+        )
     } else {
         let (clr, tot) = (a.gate_first_pass_clear, a.gate_tasks_evaluated);
         let r = resolve_rate(a.gate_first_pass_rate_pct, clr, tot);
@@ -197,10 +208,50 @@ fn detect_bottlenecks(report: &FactoryReport) -> Vec<BottleneckHint> {
     let mut hints = Vec::new();
     let a = &report.autonomy;
     if a.gate_tasks_evaluated > 0 {
-        let (clr, tot) = (a.gate_first_pass_clear, a.gate_tasks_evaluated);
-        let r = resolve_rate(a.gate_first_pass_rate_pct, clr, tot);
+        if a.gate_infra_blocked > 0 {
+            let ratio = (a.gate_infra_blocked as f64 * 100.0) / a.gate_tasks_evaluated as f64;
+            let sev = if a.gate_infra_blocked >= 3 || ratio >= 25.0 {
+                "high"
+            } else {
+                "medium"
+            };
+            let d = format!(
+                "{}/{} first-pass gate(s) blocked by offline proof device/emulator",
+                a.gate_infra_blocked, a.gate_tasks_evaluated
+            );
+            push_hint(
+                &mut hints,
+                sev,
+                ratio,
+                "proof_device_offline",
+                "Offline proof device/emulator blocked gates".into(),
+                d,
+                "Bring the host emulator/device online before running mobile proof tasks.",
+            );
+        }
+        let (clr, tot, explicit) = if a.gate_infra_blocked > 0 && a.gate_code_tasks_evaluated > 0 {
+            (
+                a.gate_code_first_pass_clear,
+                a.gate_code_tasks_evaluated,
+                a.gate_code_first_pass_rate_pct,
+            )
+        } else {
+            (
+                a.gate_first_pass_clear,
+                a.gate_tasks_evaluated,
+                a.gate_first_pass_rate_pct,
+            )
+        };
+        let r = resolve_rate(explicit, clr, tot);
         if let Some(sev) = sev_tier(r, [60.0, 80.0, 90.0], true) {
-            let d = format!("{clr}/{tot} cleared gate on first attempt ({r:.1}%)");
+            let d = if a.gate_infra_blocked > 0 && a.gate_code_tasks_evaluated > 0 {
+                format!(
+                    "{clr}/{tot} cleared code gate on first attempt ({r:.1}%; {} infra-blocked)",
+                    a.gate_infra_blocked
+                )
+            } else {
+                format!("{clr}/{tot} cleared gate on first attempt ({r:.1}%)")
+            };
             push_static(&mut hints, sev, 100.0 - r, "low_first_pass_gate", d);
         }
     }

@@ -59,6 +59,7 @@ pub struct DebateSnapshot {
     pub converged: Option<(PlanContract, String)>,
     pub stalled_reason: Option<String>,
     pub pending_challenger: bool,
+    pub round_partial_critiques: BTreeMap<String, (String, PlanCritique)>,
 }
 
 /// Result of mechanically checking a Challenger's [`PlanCritique`].
@@ -153,6 +154,7 @@ fn apply_plan_converged(snap: &mut DebateSnapshot, payload_json: &str) {
     snap.pending_challenger = false;
     snap.consecutive_fails = 0;
     snap.failed_checks.clear();
+    snap.round_partial_critiques.clear();
 }
 
 fn apply_plan_debate_turn(snap: &mut DebateSnapshot, payload_json: &str) {
@@ -184,9 +186,26 @@ fn apply_plan_debate_turn(snap: &mut DebateSnapshot, payload_json: &str) {
                 snap.pending_challenger = true;
                 snap.stalled_reason = None;
                 snap.failed_checks.clear();
+                snap.round_partial_critiques.clear();
+            }
+        }
+        "challenger_partial" => {
+            let same_round = round == Some(snap.round);
+            let same_hash =
+                snap.latest_plan_hash.as_deref() == payload["plan_contract_hash"].as_str();
+            if same_round
+                && same_hash
+                && let Some(cid) = payload["challenger_id"].as_str().filter(|s| !s.is_empty())
+                && let Ok(critique) =
+                    serde_json::from_value::<PlanCritique>(payload["critique"].clone())
+            {
+                let rid = payload["run_id"].as_str().unwrap_or("").to_string();
+                snap.round_partial_critiques
+                    .insert(cid.to_string(), (rid, critique));
             }
         }
         "challenger" => {
+            snap.round_partial_critiques.clear();
             if payload["converged"].as_bool() != Some(true) {
                 snap.converged = None;
             }
@@ -385,14 +404,16 @@ fn check_plan_structure(
     if plan.files_to_change.is_empty() {
         failed.push("plan.files_to_change must not be empty".to_string());
     }
-    let explicit_scope: BTreeSet<String> = task
+    let explicit_scope: Vec<String> = task
         .scope_paths
         .iter()
         .filter_map(|p| normalize_repo_path(p).ok())
         .collect();
     for change in &plan.files_to_change {
         if let Ok(norm) = normalize_repo_path(&change.path)
-            && !explicit_scope.contains(&norm)
+            && !explicit_scope
+                .iter()
+                .any(|s| norm == *s || norm.starts_with(&format!("{s}/")))
             && crate::gate::head_lock::is_locked_control_plane_path(
                 &norm,
                 &cfg.gate.head_lock_globs,
@@ -725,10 +746,19 @@ pub fn merge_critiques(
     } else {
         PlanCritiqueVerdict::Revise
     };
+    let issues = if dedup_issues.is_empty() {
+        critiques
+            .iter()
+            .flat_map(|(_, c)| c.issues.iter().cloned())
+            .take(5)
+            .collect()
+    } else {
+        dedup_issues.to_vec()
+    };
     PlanCritique {
         checklist,
         resolved_from_previous: resolved,
-        issues: dedup_issues.to_vec(),
+        issues,
         verdict,
     }
 }

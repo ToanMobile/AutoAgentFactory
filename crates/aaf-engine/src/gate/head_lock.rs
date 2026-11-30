@@ -64,9 +64,13 @@ fn build_control_plane_set(globs: &[String]) -> Option<GlobSet> {
 }
 
 /// True when `norm_path` matches canonical agent-config (`**/.agents/**`,
-/// `**/.claude/**`, ...), runner-config (excluding soft build manifests like
-/// `Cargo.toml`/`build.gradle.kts`), security control-plane globs, or custom
-/// non-test/non-manifest entries in `head_lock_globs`. Invalid globs fail closed.
+/// `**/.claude/**`, `**/CLAUDE.md`, `**/AGENTS.md`, ...), security control-plane
+/// globs (`**/.github/workflows/**`, `**/.autofactory/**`, ...), or custom
+/// non-test/non-runner/non-manifest entries in `head_lock_globs`.
+/// Standard project runner/build configs (`Makefile`, `pyproject.toml`,
+/// `gradle.properties`, `libs.versions.toml`, `Cargo.toml`, etc.) are NOT
+/// treated as forbidden control-plane paths so normal tasks can plan them and
+/// go through standard head-lock approval. Invalid globs fail closed.
 pub fn is_locked_control_plane_path(norm_path: &str, head_lock_globs: &[String]) -> bool {
     static CANONICAL: std::sync::OnceLock<Option<GlobSet>> = std::sync::OnceLock::new();
     let canonical = CANONICAL.get_or_init(|| {
@@ -74,12 +78,6 @@ pub fn is_locked_control_plane_path(norm_path: &str, head_lock_globs: &[String])
             .iter()
             .copied()
             .chain(CONTROL_PLANE_LOCK_GLOBS.iter().copied())
-            .chain(
-                RUNNER_CONFIG_GLOBS
-                    .iter()
-                    .copied()
-                    .filter(|g| !is_soft_manifest_glob(g)),
-            )
             .map(str::to_string)
             .collect();
         build_control_plane_set(&globs)

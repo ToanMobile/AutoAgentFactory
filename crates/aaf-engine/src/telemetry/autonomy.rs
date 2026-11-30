@@ -122,6 +122,7 @@ pub fn compute_autonomy_metrics(
     let mut observable_done: HashSet<&str> = HashSet::new();
     let mut human_intervened: HashSet<&str> = HashSet::new();
     let mut first_gate: HashMap<&str, FirstGate> = HashMap::new();
+    let mut first_code_gate: HashMap<&str, ((bool, i64, usize), bool)> = HashMap::new();
     let (mut gate_dur_sum, mut gate_dur_count) = (0u128, 0u64);
     let (mut cross_audit_total, mut cross_audit_failed, mut cross_audit_inconclusive) =
         (0u64, 0u64, 0u64);
@@ -161,6 +162,17 @@ pub fn compute_autonomy_metrics(
                             clear,
                             infra_blocked,
                         });
+                    if !infra_blocked {
+                        first_code_gate
+                            .entry(tid)
+                            .and_modify(|(best_key, best_clear)| {
+                                if key < *best_key {
+                                    *best_key = key;
+                                    *best_clear = clear;
+                                }
+                            })
+                            .or_insert((key, clear));
+                    }
                 }
             }
             EventKind::CrossAudit => match classify_cross_audit_outcome(&ev.payload_json) {
@@ -191,8 +203,10 @@ pub fn compute_autonomy_metrics(
         u64::try_from(first_gate.values().filter(|g| g.clear).count()).unwrap_or(u64::MAX);
     let gate_infra_blocked =
         u64::try_from(first_gate.values().filter(|g| g.infra_blocked).count()).unwrap_or(u64::MAX);
-    let gate_code_tasks_evaluated = gate_tasks_evaluated.saturating_sub(gate_infra_blocked);
-    let gate_code_first_pass_clear = gate_first_pass_clear;
+    let gate_code_tasks_evaluated = u64::try_from(first_code_gate.len()).unwrap_or(u64::MAX);
+    let gate_code_first_pass_clear =
+        u64::try_from(first_code_gate.values().filter(|(_, clear)| *clear).count())
+            .unwrap_or(u64::MAX);
     let gate_avg_duration_ms = (gate_dur_count > 0)
         .then(|| u64::try_from(gate_dur_sum / u128::from(gate_dur_count)).unwrap_or(u64::MAX));
 
@@ -224,7 +238,14 @@ pub fn compute_autonomy_metrics(
 /// `EventKind::UnblockStep` is automatic factory self-healing and ALWAYS returns `false`.
 pub(crate) fn is_human_intervention_event(kind: EventKind, payload_json: &str) -> bool {
     match kind {
-        EventKind::ReworkRequested => true,
+        EventKind::ReworkRequested => {
+            // Factory-initiated auto-replan is autonomous recovery, not human intervention.
+            serde_json::from_str::<Value>(payload_json)
+                .ok()
+                .and_then(|p| p["why"].as_str().map(str::to_string))
+                .as_deref()
+                != Some("repeated_plan_or_scope_audit_defect")
+        }
         EventKind::TaskStateChanged => is_human_state_change(payload_json),
         _ => false,
     }

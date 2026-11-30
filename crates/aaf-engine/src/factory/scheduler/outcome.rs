@@ -542,7 +542,15 @@ impl<'a> Scheduler<'a> {
                             })
                             .collect();
                         if self.start_parallel_plan_challengers(
-                            scope, board, idx, round, plan, plan_hash, specs, exhausted,
+                            scope,
+                            board,
+                            idx,
+                            round,
+                            plan,
+                            plan_hash,
+                            specs,
+                            snap.round_partial_critiques,
+                            exhausted,
                         )? {
                             return Ok(true);
                         }

@@ -148,10 +148,77 @@ pub(crate) fn format_sanitized_audit_findings(findings: &[Finding]) -> Option<St
 
 fn is_plan_or_scope_defect(id: &str) -> bool {
     let u = id.trim().to_ascii_uppercase();
-    u == "PLAN-SCOPE"
-        || u == "PLAN-OMISSION"
-        || u.starts_with("SCOPE-HARD-")
-        || u.starts_with("AC-")
+    u == "PLAN-SCOPE" || u == "PLAN-OMISSION" || u.starts_with("SCOPE-HARD-")
+}
+
+fn has_repeated_ac_finding(deps: &Deps, task_id: &str, findings: &[&Finding]) -> PortResult<bool> {
+    let current_acs: BTreeSet<String> = findings
+        .iter()
+        .map(|f| f.id.trim().to_ascii_uppercase())
+        .filter(|id| id.starts_with("AC-"))
+        .collect();
+    if current_acs.is_empty() {
+        return Ok(false);
+    }
+    let kinds = [
+        EventKind::CrossAudit,
+        EventKind::TaskStateChanged,
+        EventKind::ReworkRequested,
+    ];
+    let mut skipped_latest = false;
+    for event in deps
+        .store
+        .events_for_task_by_kinds(task_id, &kinds, u32::MAX)?
+    {
+        if stops_audit_epoch(&event) {
+            break;
+        }
+        if event.kind != EventKind::CrossAudit {
+            continue;
+        }
+        let Ok(p) = serde_json::from_str::<serde_json::Value>(&event.payload_json) else {
+            continue;
+        };
+        if p.get("reused_from").is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        let is_fail = p["verdict"]
+            .as_str()
+            .is_some_and(|v| v == "fail" || v.starts_with("fail:") || v.starts_with("FAIL:"));
+        if !is_fail {
+            continue;
+        }
+        if !skipped_latest {
+            skipped_latest = true;
+            continue;
+        }
+        let prev_ids: BTreeSet<String> = event_binary_finding_keys(&p)
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        if current_acs.iter().any(|ac| prev_ids.contains(ac)) {
+            return Ok(true);
+        }
+    }
+    if let Ok(fresh) = deps.store.get_task(task_id) {
+        let start = fresh
+            .context_notes
+            .iter()
+            .rposition(|n| n.starts_with("rework:") || n.starts_with("unblocked:"))
+            .map_or(0, |idx| idx + 1);
+        for note in &fresh.context_notes[start..] {
+            if note.starts_with("audit_rework:") {
+                let upper = note.to_ascii_uppercase();
+                if current_acs
+                    .iter()
+                    .any(|ac| upper.contains(&format!("{ac}:")))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn has_auto_replan_since_reset(deps: &Deps, task_id: &str) -> PortResult<bool> {
@@ -174,10 +241,11 @@ fn should_trigger_replan(deps: &Deps, task: &Task, findings: &[&Finding]) -> Por
     if !deps.settings.repo.pipeline.plan_debate {
         return Ok(false);
     }
-    if !findings.iter().any(|f| is_plan_or_scope_defect(&f.id)) {
+    if audit_fails_since_reset(deps, &task.id)? < 2 {
         return Ok(false);
     }
-    if audit_fails_since_reset(deps, &task.id)? < 2 {
+    let has_plan_scope = findings.iter().any(|f| is_plan_or_scope_defect(&f.id));
+    if !has_plan_scope && !has_repeated_ac_finding(deps, &task.id, findings)? {
         return Ok(false);
     }
     if has_auto_replan_since_reset(deps, &task.id)? {
@@ -414,7 +482,10 @@ pub(crate) fn handle_audit_failure(
     if trigger_replan {
         let ids: Vec<&str> = valid
             .iter()
-            .filter(|f| is_plan_or_scope_defect(&f.id))
+            .filter(|f| {
+                is_plan_or_scope_defect(&f.id)
+                    || f.id.trim().to_ascii_uppercase().starts_with("AC-")
+            })
             .map(|f| f.id.as_str())
             .take(5)
             .collect();

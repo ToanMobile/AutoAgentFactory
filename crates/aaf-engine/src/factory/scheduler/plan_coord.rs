@@ -3,13 +3,15 @@
 //! so multi-challenger rounds execute concurrently across distinct providers
 //! with atomic `Running -> Ready/Blocked` completion.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::thread::Scope;
 
+use aaf_domain::event::EventKind;
 use aaf_domain::pipeline::{PlanContract, PlanCritique};
 use aaf_domain::ports::{PortError, PortResult};
 use aaf_domain::task::{Task, TaskState};
+use serde_json::json;
 
 use super::dispatch::WorkerLane;
 use super::{Scheduler, TickBoard};
@@ -94,11 +96,13 @@ fn exhausted_sibling(count: usize, provider: ProviderKey) -> DeferredSiblingOutc
 }
 
 impl<'a> Scheduler<'a> {
-    /// Starts parallel Plan Debate challengers for `task` at `round`.
+    /// Starts parallel Plan Debate challengers for `task` at `round`, reusing
+    /// any persisted partial critiques from `cached_critiques` so a sibling
+    /// failure or rate limit never wastes the healthy sibling's completed work.
     ///
-    /// Returns `Ok(false)` (leaving the task `Ready`) when challenger #0's
-    /// provider (or any distinct sibling provider) is currently exhausted or
-    /// unavailable so we never strand a task in `Running`.
+    /// Spawns challenger #0 on `WorkerLane::Coding` (respecting `eff_coding_limit`)
+    /// and siblings #1..N on `WorkerLane::Aux` up to `aux_parallel_limit()`,
+    /// queuing overflow cleanly in `self.state.jobs`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start_parallel_plan_challengers<'scope>(
         &mut self,
@@ -109,20 +113,37 @@ impl<'a> Scheduler<'a> {
         plan: PlanContract,
         plan_hash: String,
         challengers: Vec<(String, ProviderKey, Arc<dyn AccountPool>)>,
+        cached_critiques: BTreeMap<String, (String, PlanCritique)>,
         exhausted: &mut HashSet<ProviderKey>,
     ) -> PortResult<bool>
     where
         'a: 'scope,
     {
-        let Some((first_id, first_prov, first_pool)) = challengers.first() else {
+        let mut critiques: Vec<(String, String, PlanCritique)> = Vec::new();
+        let mut missing: Vec<(String, ProviderKey, Arc<dyn AccountPool>)> = Vec::new();
+        for (cid, prov, pool) in challengers {
+            if let Some((run_id, critique)) = cached_critiques.get(&cid) {
+                critiques.push((cid, run_id.clone(), critique.clone()));
+            } else {
+                missing.push((cid, prov, pool));
+            }
+        }
+        // All participating challengers already persisted valid partial critiques:
+        // finalize immediately with 0 extra LLM turns.
+        if missing.is_empty() {
+            let task = board.candidates.remove(idx);
+            self.finish_parallel_plan_round(&task.id, round, &plan, &plan_hash, &critiques, &[]);
+            return Ok(true);
+        }
+
+        let Some((first_id, first_prov, first_pool)) = missing.first() else {
             return Ok(false);
         };
-        if exhausted.contains(first_prov)
-            || challengers
-                .iter()
-                .skip(1)
-                .any(|(_, p, _)| p != first_prov && exhausted.contains(p))
-        {
+        let mut distinct_provs: HashSet<&ProviderKey> = HashSet::from([first_prov]);
+        for (_, p, _) in missing.iter().skip(1) {
+            distinct_provs.insert(p);
+        }
+        if distinct_provs.iter().any(|p| exhausted.contains(*p)) {
             return Ok(false);
         }
         let task_id = board.candidates[idx].id.clone();
@@ -130,9 +151,10 @@ impl<'a> Scheduler<'a> {
             exhausted.insert(first_prov.clone());
             return Ok(false);
         };
-        let mut extra_grants: Vec<Option<Grant>> = Vec::with_capacity(challengers.len() - 1);
-        for (_, prov, pool) in challengers.iter().skip(1) {
-            if prov == first_prov {
+        let mut seen_providers: HashSet<ProviderKey> = HashSet::from([first_prov.clone()]);
+        let mut extra_grants: Vec<Option<Grant>> = Vec::with_capacity(missing.len() - 1);
+        for (_, prov, pool) in missing.iter().skip(1) {
+            if !seen_providers.insert(prov.clone()) {
                 extra_grants.push(pool.acquire_for(&task_id, Purpose::Work)?);
             } else {
                 match pool.acquire_for(&task_id, Purpose::Work)? {
@@ -165,19 +187,22 @@ impl<'a> Scheduler<'a> {
             round,
             plan: Box::new(plan),
             plan_hash,
-            in_flight: challengers.len(),
+            in_flight: missing.len(),
             aborted: false,
             deferred_outcome: None,
-            critiques: Vec::with_capacity(challengers.len()),
+            critiques,
             failed_errors: Vec::new(),
         };
         self.state
             .plan_debate_in_flight
             .insert(task.id.clone(), coord);
 
+        // Challenger #0 uses `WorkerLane::Coding` so `coding_active` accounts for
+        // this task (preventing unbounded fanout across multiple Ready tasks);
+        // siblings #1..N run concurrently on `WorkerLane::Aux` within `aux_limit`.
         self.spawn_worker(
             scope,
-            WorkerLane::Aux,
+            WorkerLane::Coding,
             Job::PlanChallengerTurn {
                 task_id: task.id.clone(),
                 round,
@@ -187,15 +212,19 @@ impl<'a> Scheduler<'a> {
             Some(first_grant),
             false,
         );
-        for ((cid, prov, _), grant_opt) in challengers.into_iter().skip(1).zip(extra_grants) {
+        let aux_limit = self.aux_parallel_limit();
+        for ((cid, prov, _), grant_opt) in missing.into_iter().skip(1).zip(extra_grants) {
             let job = Job::PlanChallengerTurn {
                 task_id: task.id.clone(),
                 round,
                 challenger_id: cid,
             };
-            if let Some(grant) = grant_opt {
+            if self.state.aux_active < aux_limit
+                && let Some(grant) = grant_opt
+            {
                 self.spawn_worker(scope, WorkerLane::Aux, job, prov, Some(grant), false);
             } else {
+                drop(grant_opt);
                 self.state.jobs.push_back(job);
             }
         }
@@ -249,6 +278,21 @@ impl<'a> Scheduler<'a> {
                 outcome: PlanChallengerPartialOutcome::Critique { run_id, critique },
             } => {
                 if let Some(coord) = self.state.plan_debate_in_flight.get_mut(&task_id) {
+                    let round = coord.round;
+                    let plan_hash = coord.plan_hash.clone();
+                    let _ = self.deps.emit(
+                        EventKind::PlanDebateTurn,
+                        &task_id,
+                        json!({
+                            "round": round,
+                            "role": "challenger_partial",
+                            "ok": true,
+                            "challenger_id": challenger_id,
+                            "plan_contract_hash": plan_hash,
+                            "run_id": run_id,
+                            "critique": critique,
+                        }),
+                    );
                     coord.critiques.retain(|(id, _, _)| id != &challenger_id);
                     coord.critiques.push((challenger_id, run_id, *critique));
                 }
@@ -370,38 +414,57 @@ impl<'a> Scheduler<'a> {
             }
             return Ok(());
         }
-        match plan_job::finalize_parallel_challengers(
-            self.deps,
+        self.finish_parallel_plan_round(
             &task_id,
             coord.round,
             &coord.plan,
             &coord.plan_hash,
             &coord.critiques,
             &coord.failed_errors,
+        );
+        Ok(())
+    }
+
+    fn finish_parallel_plan_round(
+        &mut self,
+        task_id: &str,
+        round: u32,
+        plan: &PlanContract,
+        plan_hash: &str,
+        critiques: &[(String, String, PlanCritique)],
+        failed_errors: &[(String, Option<String>, String)],
+    ) {
+        match plan_job::finalize_parallel_challengers(
+            self.deps,
+            task_id,
+            round,
+            plan,
+            plan_hash,
+            critiques,
+            failed_errors,
         ) {
             Ok(Next::Ready) => {
-                self.state.clear_retry_counters(&task_id);
-                self.summary.requeued.push(task_id);
+                self.state.clear_retry_counters(task_id);
+                self.summary.requeued.push(task_id.to_string());
             }
             Ok(Next::Blocked) => {
-                self.state.clear_retry_counters(&task_id);
-                self.push_blocked_unique(task_id);
+                self.state.clear_retry_counters(task_id);
+                self.push_blocked_unique(task_id.to_string());
             }
             Ok(_) => {
                 let out = worker::block_infra(
                     self.deps,
-                    &task_id,
+                    task_id,
                     "unexpected Next variant from finalize_parallel_challengers",
                 );
                 self.summary.errors.extend(out.error);
-                self.push_blocked_unique(task_id);
+                self.push_blocked_unique(task_id.to_string());
             }
             Err(err) => {
-                let out = worker::block_infra(self.deps, &task_id, &err.to_string());
+                let out = worker::block_infra(self.deps, task_id, &err.to_string());
                 self.summary.errors.extend(out.error);
-                self.push_blocked_unique(task_id);
+                self.push_blocked_unique(task_id.to_string());
             }
         }
-        Ok(())
     }
 }

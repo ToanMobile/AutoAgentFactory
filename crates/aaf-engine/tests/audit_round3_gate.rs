@@ -395,7 +395,7 @@ fn pr_merge_hits_common_receipt_cache_with_auto_base_and_rejects_same_account() 
         lock_timeout: Duration::from_secs(10),
         dry_run,
         machine: machine.clone(),
-        global_config: None,
+        global_config: Some(GlobalConfig::default()),
         no_receipt_reuse: false,
         run_commands_despite_head_lock: false,
         strict_merged_head: false,

@@ -426,6 +426,7 @@ pub(crate) fn unblock_task(
         });
     }
     let budget_reset = reset_budget_for_unblock(db, &task.root_id, &task.repo_root)?;
+    let _ = aaf_engine::unblocker::ladder::clear_proof_device_pause(db, &task.repo_root);
     let (plan_approved, converged_plan) = maybe_approve_on_unblock(db, &task, now)?;
     db.append_context_note(task_id, &format!("unblocked: {why}"), now)?;
     db.set_state(task_id, TaskState::Ready, None, now)?;

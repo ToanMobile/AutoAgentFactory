@@ -131,7 +131,15 @@ fn sanitize_key(raw: &str) -> String {
 
 fn classify_gate_reason(reason: &str) -> Option<&'static str> {
     let lower = reason.to_ascii_lowercase();
-    if lower.contains("head lock") || lower.contains("head_lock") || lower.contains("locked") {
+    if aaf_domain::proof::classify_proof_env_block(&[reason.to_string()])
+        == Some(aaf_domain::proof::ProofBlockKind::DeviceUnavailable)
+        || lower.contains("proof device/emulator unavailable")
+    {
+        Some("device_unavailable")
+    } else if lower.contains("head lock")
+        || lower.contains("head_lock")
+        || lower.contains("head-lock")
+    {
         Some("head_lock")
     } else if lower.contains("store") || lower.contains("compliance") {
         Some("store_compliance")
@@ -153,11 +161,6 @@ fn classify_gate_reason(reason: &str) -> Option<&'static str> {
         || lower.contains("permission denied")
     {
         Some("sandbox")
-    } else if aaf_domain::proof::classify_proof_env_block(&[reason.to_string()])
-        == Some(aaf_domain::proof::ProofBlockKind::DeviceUnavailable)
-        || lower.contains("proof device/emulator unavailable")
-    {
-        Some("device_unavailable")
     } else if lower.contains("proof") || lower.contains("screenshot") {
         Some("missing_proof")
     } else {
@@ -300,15 +303,18 @@ fn record_audit_failures(val: &Value, counts: &mut BTreeMap<(String, String), u6
 
 fn classify_blocked_why(why: &str) -> Option<&'static str> {
     let lower = why.to_ascii_lowercase();
-    if lower.contains("merge conflict") || lower.contains("rebase") {
-        Some("merge_conflict")
-    } else if lower.contains("head lock") || lower.contains("locked") {
-        Some("head_lock")
-    } else if lower.contains("proof device/emulator unavailable")
+    if lower.contains("proof device/emulator unavailable")
         || aaf_domain::proof::classify_proof_env_block(&[why.to_string()])
             == Some(aaf_domain::proof::ProofBlockKind::DeviceUnavailable)
     {
         Some("device_unavailable")
+    } else if lower.contains("merge conflict") || lower.contains("rebase") {
+        Some("merge_conflict")
+    } else if lower.contains("head lock")
+        || lower.contains("head_lock")
+        || lower.contains("head-lock")
+    {
+        Some("head_lock")
     } else if lower.contains("proof") || lower.contains("screenshot") {
         Some("missing_proof")
     } else if lower.contains("budget") {

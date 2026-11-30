@@ -584,7 +584,8 @@ pub fn is_tier_s_skip_debate(task: &Task, cfg: &RepoConfig) -> bool {
 
 /// Deterministic Tier-S lightweight check for multi-challenger Plan Debate:
 /// P0 and P1 tasks ALWAYS use all configured challengers; non-P0/P1 docs-only
-/// or small non-high-risk Tier-S plans use only the first challenger.
+/// or deterministically small non-high-risk Tier-S plans (<= 2 ACs, <= 2 scope
+/// paths, <= 2 files) use only the first challenger.
 pub fn is_tier_s_lightweight_plan(
     task: &Task,
     plan: Option<&PlanContract>,
@@ -599,6 +600,8 @@ pub fn is_tier_s_lightweight_plan(
     plan.is_some_and(|p| {
         is_deterministic_docs_only_plan(task, cfg, p)
             || (p.tier_assessment.trim().eq_ignore_ascii_case("S")
+                && task.spec.acceptance.len() <= 2
+                && task.scope_paths.len() <= 2
                 && p.files_to_change.len() <= 2
                 && !p
                     .files_to_change
