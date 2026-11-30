@@ -142,11 +142,13 @@ fn text_has_concur_decision(segment: &str) -> bool {
     false
 }
 
-/// Extracts top-level leaf `{ ... }` object spans from malformed JSON/text without
-/// allowing sibling objects in compact JSON to bleed into each other.
+/// Extracts string-aware `{ ... }` object spans from malformed JSON/text in
+/// innermost-first order (sorted by ascending span length) so braces inside
+/// quoted string values (e.g. `"use {x}"`) or nested `evidence` sub-objects
+/// never discard the enclosing verdict object.
 fn extract_object_spans(raw: &str) -> Vec<&str> {
     let bytes = raw.as_bytes();
-    let mut spans = Vec::new();
+    let mut spans: Vec<&str> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
     let mut in_str = false;
     let mut escaped = false;
@@ -166,44 +168,64 @@ fn extract_object_spans(raw: &str) -> Vec<&str> {
             b'{' => stack.push(i),
             b'}' => {
                 if let Some(start) = stack.pop() {
-                    let slice = &raw[start..=i];
-                    if !slice[1..slice.len() - 1].contains('{') {
-                        spans.push(slice);
-                    }
+                    spans.push(&raw[start..=i]);
                 }
             }
             _ => {}
         }
     }
-    // Unclosed trailing object (truncated JSON) — include from the last unmatched `{`.
-    if let Some(&start) = stack.last() {
-        let slice = &raw[start..];
-        if !slice[1..].contains('{') {
-            spans.push(slice);
-        }
+    // Unclosed trailing object(s) from truncated JSON.
+    for &start in stack.iter().rev() {
+        spans.push(&raw[start..]);
     }
+    spans.sort_by_key(|s| s.len());
     spans
 }
 
-fn segment_mentions_issue_id(segment: &str, id: &str) -> bool {
-    let lower = segment.to_ascii_lowercase();
+/// Extracts the exact `"issue_id"` field value from a JSON-like object span so
+/// cross-references to another issue ID inside a `reason` string never match.
+fn object_matches_issue_id(obj: &str, id: &str) -> bool {
     let id_lower = id.to_ascii_lowercase();
     if id_lower.is_empty() {
         return false;
     }
-    let quoted = format!("\"{id_lower}\"");
-    if lower.contains(&quoted) {
-        return true;
+    let lower = obj.to_ascii_lowercase();
+    for key in ["\"issue_id\"", "issue_id:"] {
+        let mut pos = 0;
+        while let Some(idx) = lower[pos..].find(key) {
+            let after = &lower[pos + idx + key.len()..];
+            let trimmed = after.trim_start_matches(|c: char| {
+                c.is_ascii_whitespace() || matches!(c, ':' | '=' | '"' | '\'')
+            });
+            if trimmed.starts_with(&id_lower)
+                && trimmed.as_bytes().get(id_lower.len()).is_none_or(|b| {
+                    !b.is_ascii_alphanumeric() && !matches!(*b, b'_' | b'-' | b':' | b'#' | b'.')
+                })
+            {
+                return true;
+            }
+            pos += idx + key.len();
+        }
+    }
+    false
+}
+
+fn line_mentions_issue_id(line: &str, id: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    let id_lower = id.to_ascii_lowercase();
+    if id_lower.is_empty() {
+        return false;
     }
     let bytes = lower.as_bytes();
     let mut pos = 0;
     while let Some(idx) = lower[pos..].find(&id_lower) {
         let abs = pos + idx;
-        let before_ok =
-            abs == 0 || (!bytes[abs - 1].is_ascii_alphanumeric() && bytes[abs - 1] != b'_');
+        let before_ok = abs == 0
+            || (!bytes[abs - 1].is_ascii_alphanumeric() && !matches!(bytes[abs - 1], b'_' | b'-'));
         let after_idx = abs + id_lower.len();
         let after_ok = after_idx >= bytes.len()
-            || (!bytes[after_idx].is_ascii_alphanumeric() && bytes[after_idx] != b'_');
+            || (!bytes[after_idx].is_ascii_alphanumeric()
+                && !matches!(bytes[after_idx], b'_' | b'-'));
         if before_ok && after_ok {
             return true;
         }
@@ -223,33 +245,34 @@ pub fn repair_downgraded_prior_concur(
     if repaired.dropped_p1_issues.is_empty() || !text_has_concur_decision(raw) {
         return false;
     }
-    let dropped_ids: std::collections::HashSet<&str> = repaired
+    let dropped_ids: Vec<&str> = repaired
         .dropped_p1_issues
         .iter()
         .map(|(iss, _)| iss.id.as_str())
         .collect();
     let objects = extract_object_spans(raw);
-    if !objects.is_empty() {
-        let mut matched_any_object = false;
-        for obj in &objects {
-            for iss in original_issues {
-                if segment_mentions_issue_id(obj, &iss.id) {
-                    matched_any_object = true;
-                    if dropped_ids.contains(iss.id.as_str()) && text_has_concur_decision(obj) {
-                        return true;
-                    }
-                }
+    let mut all_dropped_matched = !dropped_ids.is_empty();
+    for dropped_id in &dropped_ids {
+        // Pick the innermost `{ ... }` span whose `issue_id` field equals `dropped_id`.
+        if let Some(span) = objects
+            .iter()
+            .find(|obj| object_matches_issue_id(obj, dropped_id))
+        {
+            if text_has_concur_decision(span) {
+                return true;
             }
-        }
-        if matched_any_object {
-            return false;
+        } else {
+            all_dropped_matched = false;
         }
     }
-    // Non-JSON / prose fallback: check per-line decisions, then fail-closed if all dropped.
+    if all_dropped_matched {
+        return false;
+    }
+    // Non-JSON / prose / unmatched fallback: check per-line decisions, then fail-closed if all dropped.
     for line in raw.lines() {
         for iss in original_issues {
-            if dropped_ids.contains(iss.id.as_str())
-                && segment_mentions_issue_id(line, &iss.id)
+            if dropped_ids.contains(&iss.id.as_str())
+                && line_mentions_issue_id(line, &iss.id)
                 && text_has_concur_decision(line)
             {
                 return true;

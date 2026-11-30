@@ -311,3 +311,65 @@ fn unblock_with_steer_after_plan_approval_refuses_auto_approve() {
         "unblocking after human steer must force re-planning instead of reusing stale plan"
     );
 }
+
+#[test]
+fn unblock_clears_proof_device_pause_only_for_device_unavailable_blocks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Db::open(&tmp.path().join("aaf.db")).unwrap();
+    let repo = "/repo-proof";
+
+    // Pause repo due to offline proof device.
+    aaf_engine::unblocker::ladder::pause_proof_device(&db, repo, 1_000).unwrap();
+    assert!(aaf_engine::unblocker::ladder::is_proof_device_paused(&db, repo, 1_010).unwrap());
+
+    // Case 1: Unblocking an unrelated task whose error text casually mentions "emulator"
+    // must NOT clear the repo-wide proof device pause.
+    let mut unrelated = Task::new_root(
+        "t-unrelated",
+        repo,
+        "unrelated app bug mentioning emulator",
+        ImmutableSpec {
+            description: "desc".into(),
+            acceptance: vec!["ok".into()],
+        },
+        Priority::P1,
+        1_000,
+    );
+    unrelated.state = TaskState::Blocked;
+    unrelated.blocked_reason = Some(BlockedReason::NeedsHuman {
+        why: "unit test EmulatorViewModelTest failed on assertion".into(),
+    });
+    db.insert_task(&unrelated).unwrap();
+    unblock_task(&db, "t-unrelated", "aaf board unblock", "human", 1_020).unwrap();
+    assert!(
+        aaf_engine::unblocker::ladder::is_proof_device_paused(&db, repo, 1_025).unwrap(),
+        "unblocking unrelated task must preserve repo-wide proof device pause"
+    );
+
+    // Case 2: Unblocking a real device-unavailable block built by `proof_only_block_message`
+    // MUST clear the repo-wide proof device pause immediately.
+    let wrapped = aaf_domain::proof::proof_only_block_message(
+        &["proof required: adb: no devices/emulators found".to_string()],
+        true,
+    )
+    .expect("expected wrapped DeviceUnavailable block message");
+    let mut device_task = Task::new_root(
+        "t-device-offline",
+        repo,
+        "blocked by offline emulator",
+        ImmutableSpec {
+            description: "desc".into(),
+            acceptance: vec!["ok".into()],
+        },
+        Priority::P1,
+        1_000,
+    );
+    device_task.state = TaskState::Blocked;
+    device_task.blocked_reason = Some(BlockedReason::NeedsHuman { why: wrapped });
+    db.insert_task(&device_task).unwrap();
+    unblock_task(&db, "t-device-offline", "aaf board unblock", "human", 1_030).unwrap();
+    assert!(
+        !aaf_engine::unblocker::ladder::is_proof_device_paused(&db, repo, 1_035).unwrap(),
+        "unblocking wrapped proof_only_block_message must clear proof_device_pause"
+    );
+}

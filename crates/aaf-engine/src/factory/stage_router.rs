@@ -345,15 +345,15 @@ impl StageRouter {
         self.resolve_plan_challengers_with_open(task, plan, cfg, false)
     }
 
-    /// Like [`resolve_plan_challengers`], but when `has_open_issues` is `true`
+    /// Like [`resolve_plan_challengers`], but when `keep_full_panel` is `true`
     /// keeps the full multi-challenger panel so a revised plan shrinking into
-    /// Tier S cannot drop a challenger whose P0/P1 issues are still open.
+    /// Tier S cannot drop a challenger whose feedback or issues are still open.
     pub fn resolve_plan_challengers_with_open(
         &self,
         task: &Task,
         plan: Option<&PlanContract>,
         cfg: &RepoConfig,
-        has_open_issues: bool,
+        keep_full_panel: bool,
     ) -> PortResult<Vec<(&str, &StageTarget)>> {
         let author = self
             .plan_author
@@ -367,7 +367,7 @@ impl StageRouter {
                     cfg.cross_audit.require_different_provider,
                 )?;
             }
-            if !has_open_issues
+            if !keep_full_panel
                 && self.plan_challengers.len() > 1
                 && is_tier_s_lightweight_plan(task, plan, cfg)
             {

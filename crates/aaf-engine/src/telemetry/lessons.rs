@@ -131,10 +131,7 @@ fn sanitize_key(raw: &str) -> String {
 
 fn classify_gate_reason(reason: &str) -> Option<&'static str> {
     let lower = reason.to_ascii_lowercase();
-    if aaf_domain::proof::classify_proof_env_block(&[reason.to_string()])
-        == Some(aaf_domain::proof::ProofBlockKind::DeviceUnavailable)
-        || lower.contains("proof device/emulator unavailable")
-    {
+    if aaf_domain::proof::is_device_unavailable_message(reason) {
         Some("device_unavailable")
     } else if lower.contains("head lock")
         || lower.contains("head_lock")
@@ -303,10 +300,7 @@ fn record_audit_failures(val: &Value, counts: &mut BTreeMap<(String, String), u6
 
 fn classify_blocked_why(why: &str) -> Option<&'static str> {
     let lower = why.to_ascii_lowercase();
-    if lower.contains("proof device/emulator unavailable")
-        || aaf_domain::proof::classify_proof_env_block(&[why.to_string()])
-            == Some(aaf_domain::proof::ProofBlockKind::DeviceUnavailable)
-    {
+    if aaf_domain::proof::is_device_unavailable_message(why) {
         Some("device_unavailable")
     } else if lower.contains("merge conflict") || lower.contains("rebase") {
         Some("merge_conflict")

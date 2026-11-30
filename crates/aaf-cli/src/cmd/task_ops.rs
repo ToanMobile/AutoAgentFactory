@@ -439,8 +439,7 @@ pub(crate) fn unblock_task(
             aaf_domain::blocked::BlockedReason::Quota { .. }
             | aaf_domain::blocked::BlockedReason::Dependency { .. } => return false,
         };
-        aaf_domain::proof::classify_proof_env_block(&[msg.to_string()])
-            == Some(aaf_domain::proof::ProofBlockKind::DeviceUnavailable)
+        aaf_domain::proof::is_device_unavailable_message(msg)
     });
     if is_device_block {
         let _ = aaf_engine::unblocker::ladder::clear_proof_device_pause(db, &task.repo_root);

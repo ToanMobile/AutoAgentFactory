@@ -1,13 +1,13 @@
-//! RED -> GREEN regression tests for Round 4 Tri-Audit findings:
+//! RED -> GREEN regression tests for Round 4 & Round 5 Tri-Audit findings:
 //! - Claude P1-1: reusing an issue ID across rounds or within a single reply never
 //!   erases an unresolved prior P0/P1 blocker
 //! - Claude P2-5 + Grok P2-4: `DebateSnapshot.had_multi_challenger` persists multi-panel
 //!   selection even on checklist-only failures and ignores `:` inside single-challenger IDs
-//! - Claude P2-6 + Grok P2-2: object-scoped `repair_downgraded_prior_concur` handles
-//!   compact mixed-verdict JSON without false positives, catches long-field CONCURs, and
-//!   catches unquoted `decision: CONCUR`
-//! - Grok P2-1: `prior_post_gate_fail_event_id` sets `reused_from` on crash re-entry but
-//!   stops at an intervening `TaskStateChanged { to: "running" }` so real rework accumulates strikes
+//! - Claude P2-6 + Grok P2-2 + Grok R5 P1-1: object-scoped `repair_downgraded_prior_concur`
+//!   handles compact mixed-verdict JSON, braces inside quoted strings (`"use {x}"`),
+//!   nested sub-objects, cross-referenced issue IDs in reasons, long fields, and unquoted
+//!   `decision: CONCUR`
+//! - Grok R5 P2-1: multi-segment `path:10:20:30` location suffix stripping
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -345,4 +345,64 @@ fn adjudication_object_guard_handles_compact_mixed_long_and_unquoted_verdicts() 
         repair_downgraded_prior_concur(unquoted, &issues, &faithful_repair),
         "unquoted decision: CONCUR must catch downgrade"
     );
+
+    // Case 4 (Grok R5 P1-1): Braces inside a quoted reason string (`"use {x}"`) next to a flat
+    // sibling MUST NOT exclude the verdict object from CONCUR detection.
+    let braced_reason = r#"{"verdicts":[{"issue_id":"P1-1","decision":"CONCUR","reason":"if x { return y; } is unguarded",},{"issue_id":"P1-2","decision":"CONCUR","reason":"real"}]}"#;
+    assert!(
+        repair_downgraded_prior_concur(braced_reason, &issues, &faithful_repair),
+        "braces inside quoted reason string must still catch CONCUR -> REBUT downgrade"
+    );
+
+    // Case 5 (Claude R5 P2-2): Cross-referencing P1-1 inside P1-2's CONCUR reason while P1-1
+    // itself was originally REBUT must NOT falsely reject a faithful repair that drops P1-1.
+    let cross_ref = r#"{"verdicts":[{"issue_id":"P1-1","decision":"REBUT","evidence":"src/a.rs:1","reason":"safe"},{"issue_id":"P1-2","decision":"CONCUR","reason":"unlike P1-1 this really fails",}]}"#;
+    assert!(
+        !repair_downgraded_prior_concur(cross_ref, &issues, &faithful_repair),
+        "cross-reference to P1-1 inside P1-2 CONCUR reason must not falsely reject dropping P1-1"
+    );
+
+    // Case 6 (Grok R5 P1-1): Nested sub-object inside verdict (`"meta": {"line": 1}`) must
+    // still catch CONCUR on the enclosing verdict object.
+    let nested_obj = r#"{"verdicts":[{"issue_id":"P1-1","decision":"CONCUR","meta":{"line":1},"reason":"bug",},{"issue_id":"P1-2","decision":"CONCUR","reason":"real"}]}"#;
+    assert!(
+        repair_downgraded_prior_concur(nested_obj, &issues, &faithful_repair),
+        "nested sub-object inside CONCUR verdict must still catch downgrade"
+    );
+}
+
+#[test]
+fn multi_segment_numeric_location_suffix_is_preserved_in_evaluation() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/a.rs"), "pub fn a() {}\n").unwrap();
+    let cfg = RepoConfig::default();
+    let task = Task::new_root(
+        "t-loc3",
+        dir.path().to_str().unwrap(),
+        "3-segment line suffix",
+        ImmutableSpec {
+            description: "Check path:10:20:30".to_string(),
+            acceptance: vec!["works".to_string()],
+        },
+        Priority::P1,
+        1_000,
+    );
+    let plan = sample_plan(&["src/a.rs"]);
+    let critique = PlanCritique {
+        checklist: full_passing_checklist(1),
+        resolved_from_previous: Vec::new(),
+        issues: vec![ReviewIssue {
+            id: "P1-1".to_string(),
+            severity: IssueSeverity::P1,
+            category: "LOGIC".to_string(),
+            location: "src/a.rs:10:20:30".to_string(),
+            description: "bug".to_string(),
+            proposed_fix: "fix".to_string(),
+        }],
+        verdict: PlanCritiqueVerdict::Revise,
+    };
+    let eval = evaluate_critique(&task, dir.path(), &cfg, 1, &plan, &critique, &[], &[]);
+    assert_eq!(eval.open_issues.len(), 1);
+    assert!(eval.dropped_locations.is_empty());
 }

@@ -270,10 +270,7 @@ fn apply_plan_debate_turn(snap: &mut DebateSnapshot, payload_json: &str) {
 pub(crate) fn strip_line_suffix(location: &str) -> &str {
     let is_digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
     let mut path = location.trim();
-    for _ in 0..2 {
-        let Some((head, tail)) = path.rsplit_once(':') else {
-            break;
-        };
+    while let Some((head, tail)) = path.rsplit_once(':') {
         let is_spec = is_digits(tail)
             || tail
                 .split_once('-')
