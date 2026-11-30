@@ -95,6 +95,15 @@ pub fn analyze_plan_conformance(
             .or_insert((line, invalid));
     }
 
+    let explicit_scopes: Vec<String> = scope_paths
+        .iter()
+        .filter_map(|p| normalize_repo_path(p).ok())
+        .collect();
+    let in_explicit_scope = |p: &str| {
+        explicit_scopes
+            .iter()
+            .any(|s| p == s || p.starts_with(&format!("{s}/")))
+    };
     let required_planned: BTreeSet<String> = plan
         .files_to_change
         .iter()
@@ -107,7 +116,10 @@ pub fn analyze_plan_conformance(
                 .map(|t| t.test_path.as_str()),
         )
         .filter_map(|p| normalize_repo_path(p).ok())
-        .filter(|p| !crate::gate::head_lock::is_locked_control_plane_path(p, head_lock_globs))
+        .filter(|p| {
+            in_explicit_scope(p)
+                || !crate::gate::head_lock::is_locked_control_plane_path(p, head_lock_globs)
+        })
         .collect();
     let planned: BTreeSet<String> = plan
         .files_to_change

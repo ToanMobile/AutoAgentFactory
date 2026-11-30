@@ -598,8 +598,7 @@ pub(crate) fn finalize_parallel_challengers(
         deps.move_to(task_id, TaskState::Ready, None, &why)?;
         return Ok(Next::Ready);
     }
-    let clean = IntegrationGuard::acquire(&*deps.git, &[])?;
-    let root = &clean.integration().tree.path;
+    let root = Path::new(&deps.settings.repo_root);
     let pairs: Vec<(&str, &PlanCritique)> = critiques
         .iter()
         .map(|(cid, _, c)| (cid.as_str(), c))

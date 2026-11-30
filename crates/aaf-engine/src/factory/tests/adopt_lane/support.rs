@@ -481,7 +481,7 @@ fn router(
         work.to_path_buf(),
         data.to_path_buf(),
         "origin",
-        None,
+        Some(aaf_domain::config::GlobalConfig::default()),
         false,
     );
     let default = StageTarget::new(

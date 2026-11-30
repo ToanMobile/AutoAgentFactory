@@ -227,8 +227,9 @@ pub fn build_author_prompt_with_failed_checks(
              <= 3 short `invariants_and_edge_cases`; no line-number dumps):\n\
              1. `files_to_change` non-empty, normalized repo-relative (`optional: true` only on \
                 ancillary files; verify cited symbols & callers on disk, include affected callers/\
-                migrations/docs; NEVER list head-locked files `.agents/**`, `.claude/**`, \
-                `.autofactory/**`, `.github/workflows/**` unless in `Scope paths`).\n\
+                migrations/docs; NEVER list head-locked agent/CI files `.agents/**`, `.claude/**`, \
+                `CLAUDE.md`, `AGENTS.md`, `.autofactory/**`, `.github/workflows/**` unless in \
+                `Scope paths`).\n\
              2. `red_green_tests` covers every `AC-1..N` (multi-AC ok; >=1 test if empty unless \
                 non-P0 docs-only; no doc `test_path` on code tasks; `existing_unchanged: true` \
                 only if passing unchanged).\n\
@@ -369,9 +370,9 @@ pub fn build_challenger_prompt_with_failed_checks(
             concrete codebase or plan evidence: {}.\n\
             - `PLAN-AC-1..N`: plan fully satisfies each acceptance criterion with verifiable steps.\n\
             - `PLAN-SCOPE`: `files_to_change` paths exist or are justified new files, minimal, \
-              consistent with repo architecture, and never list head-locked agent/control-plane \
-              files (`.agents/**`, `.claude/**`, `.autofactory/**`, `.github/workflows/**`) unless \
-              explicitly named in `Scope paths`.\n\
+              consistent with repo architecture, and never list head-locked agent/CI files \
+              (`.agents/**`, `.claude/**`, `CLAUDE.md`, `AGENTS.md`, `.autofactory/**`, \
+              `.github/workflows/**`) unless covered by `Scope paths`.\n\
             - `PLAN-SEC`: no security boundary bypass, path traversal, prompt injection, or \
               insecure defaults.\n\
             - `PLAN-TEST`: RED->GREEN tests cover every AC (or non-docs change) with falsifiable \

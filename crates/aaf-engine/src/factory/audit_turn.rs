@@ -252,6 +252,17 @@ pub(crate) fn run_auditor_turn_with_oracle_red(
                     behavioral_red_unproven,
                 )
             };
+        } else {
+            let base = cross_audit::prompt::build_scored_prompt_with_oracle_red(
+                &prepared_input,
+                require_scores,
+                max_diff_bytes,
+                behavioral_red_unproven,
+            );
+            repair_req.prompt = format!(
+                "{base}\n\nYour previous reply was empty. Reply with ONE strict JSON verdict \
+                 object matching the schema above."
+            );
         }
         repair_req.json_schema = use_schema.then_some(schema_str);
         // Fall back to the latest Inconclusive verdict if the runner errors

@@ -253,19 +253,25 @@ impl<'a> Scheduler<'a> {
                 }
             }
         }
-        let has_deferred_audit = deferred.iter().any(|j| {
-            matches!(
+        // Provider-scoped Finish-First reservation: a deferred audit waiting on
+        // provider P (e.g. Antigravity's single lock) throttles only Work on P,
+        // never unrelated coding/planning on distinct providers (e.g. Claude).
+        for j in &deferred {
+            if matches!(
                 j,
                 Job::Audit { .. }
                     | Job::PostAudit { .. }
                     | Job::DualReviewTurn { .. }
                     | Job::AdjudicateTurn { .. }
-            )
-        });
-        // When gating tasks are in-flight (about to need Cross-Audit) or an audit
-        // job was just deferred waiting for an account, cap concurrent new coding
-        // turns to 1 (or 0 once a coding turn is already active) so Ready coding
-        // tasks cannot steal every free account and starve tasks 1 step from Done.
+            ) && let JobDispatch::Ready { provider, .. } =
+                self.resolve_job_dispatch(j, &cooling_providers)
+            {
+                exhausted_work.insert(provider);
+            }
+        }
+        // When gating tasks are in-flight (about to need Cross-Audit), cap
+        // concurrent new coding turns to 1 so Ready coding tasks cannot steal
+        // every free account and starve tasks 1 step from Done.
         let repo_root = &self.deps.settings.repo_root;
         let probe_state = self
             .deps
@@ -276,7 +282,7 @@ impl<'a> Scheduler<'a> {
                 && !crate::unblocker::ladder::is_repo_frozen(&*self.deps.store, repo_root, now)?);
         let proof_device_paused = self.deps.settings.repo.proof.required
             && crate::unblocker::ladder::is_proof_device_paused(&*self.deps.store, repo_root, now)?;
-        let eff_coding_limit = if has_deferred_audit || proof_device_paused {
+        let eff_coding_limit = if proof_device_paused {
             0
         } else if in_half_open_probe || self.state.in_gate > 0 {
             coding_limit.min(1)
