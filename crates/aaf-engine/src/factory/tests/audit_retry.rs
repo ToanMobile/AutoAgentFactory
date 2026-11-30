@@ -493,3 +493,104 @@ fn spoofed_truncated_phrase_in_citation_failure_still_blocks_infra_and_quorum_bl
         Some(aaf_domain::blocked::BlockedReason::Infra { .. })
     ));
 }
+
+#[test]
+fn cached_dual_review_fail_replay_marks_reused_from_without_double_counting() {
+    let mut world = World::new();
+    world.repo.cross_audit.dual_review = true;
+    world.repo.cross_audit.score_gate = false;
+    world.add("t1");
+    let deps = world.deps();
+    let wt = std::path::PathBuf::from("/fake/wt/t1");
+    let job = crate::factory::worker::GateJob {
+        task_id: "t1".to_string(),
+        worktree: crate::git::TaskWorktree {
+            path: wt.clone(),
+            branch: "aaf/t1".to_string(),
+        },
+        audited: false,
+        cached_receipt: None,
+    };
+    let receipt = super::fakes::receipt(&wt, aaf_domain::gate::GateStatus::Clear, vec![]);
+    let make_fail = |id: &str, ex: &str, prov: &str| {
+        let mut p = dual_partial(id, ex, prov, "FAIL");
+        p.config_hash = receipt.config_hash.clone();
+        p.p1 = 1;
+        p.issues = vec![aaf_domain::pipeline::ReviewIssue {
+            id: "BUG-1".to_string(),
+            severity: aaf_domain::pipeline::IssueSeverity::P1,
+            category: "correctness".to_string(),
+            location: "src/foo.rs:12".to_string(),
+            description: "missing guard".to_string(),
+            proposed_fix: "add guard".to_string(),
+        }];
+        p
+    };
+    let partials = vec![
+        make_fail("antigravity", "antigravity", "gemini"),
+        make_fail("claude", "claude", "claude"),
+    ];
+
+    use aaf_domain::ports::TaskStore;
+    world
+        .db
+        .set_state("t1", TaskState::Running, None, 1)
+        .unwrap();
+    world
+        .db
+        .set_state("t1", TaskState::Gating, None, 2)
+        .unwrap();
+
+    let first = crate::factory::dual_audit::finalize_dual_review_round(
+        &deps, &job, &receipt, &partials, true,
+    )
+    .unwrap();
+    assert!(matches!(
+        first,
+        crate::factory::dual_audit::DualFinalizeResult::Done(crate::factory::worker::Next::Ready)
+    ));
+
+    world
+        .db
+        .set_state("t1", TaskState::Running, None, 3)
+        .unwrap();
+    world
+        .db
+        .set_state("t1", TaskState::Gating, None, 4)
+        .unwrap();
+
+    let second = crate::factory::dual_audit::finalize_dual_review_round(
+        &deps, &job, &receipt, &partials, false,
+    )
+    .unwrap();
+    assert!(matches!(
+        second,
+        crate::factory::dual_audit::DualFinalizeResult::Done(crate::factory::worker::Next::Ready)
+    ));
+
+    let audits: Vec<_> = aaf_domain::ports::EventSink::events_for_task_by_kinds(
+        &world.db,
+        "t1",
+        &[aaf_domain::event::EventKind::CrossAudit],
+        10,
+    )
+    .unwrap();
+    assert_eq!(audits.len(), 2);
+    let newest: serde_json::Value = serde_json::from_str(&audits[0].payload_json).unwrap();
+    let oldest: serde_json::Value = serde_json::from_str(&audits[1].payload_json).unwrap();
+    assert!(
+        oldest
+            .get("reused_from")
+            .is_none_or(serde_json::Value::is_null)
+    );
+    assert_eq!(
+        newest
+            .get("reused_from")
+            .and_then(serde_json::Value::as_i64),
+        audits[1].id
+    );
+    assert_eq!(
+        crate::factory::unblock::audit_fails_since_reset(&deps, "t1").unwrap(),
+        1
+    );
+}

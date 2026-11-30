@@ -26,7 +26,7 @@ mod tests;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aaf_domain::config::RunConfig;
 use aaf_domain::keychain::KeychainPolicy;
@@ -361,6 +361,14 @@ pub(crate) fn run_confined_with_tail(
     spec.cwd = Some(request.cwd.clone());
     spec.env
         .push((reaper::RUN_ID_ENV.to_string(), request.run_id.clone()));
+    let now_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    spec.env.push((
+        "AAF_RUN_DEADLINE_EPOCH".to_string(),
+        now_epoch.saturating_add(request.timeout_secs).to_string(),
+    ));
     if let Some(data_dir) = &env.data_dir {
         // Not the caller's `AAF_DATA_DIR` handed on, but the directory this
         // process really uses: `aaf-hook` guards it and `aaf slot` queues in

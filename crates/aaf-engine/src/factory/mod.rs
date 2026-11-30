@@ -443,12 +443,24 @@ pub fn is_frozen(store: &dyn KvStore) -> PortResult<bool> {
     Ok(store.get_meta(META_FACTORY_FROZEN)?.as_deref() == Some("1"))
 }
 
+/// True when `repo_root` is currently frozen (or global `META_FACTORY_FROZEN`
+/// is active with no repo-scoped override), honoring probe cooldowns.
+pub fn is_repo_frozen(store: &dyn KvStore, repo_root: &str, now: i64) -> PortResult<bool> {
+    crate::unblocker::ladder::is_repo_frozen(store, repo_root, now)
+}
+
 /// `aaf board unfreeze`: clears the freeze flag and the consecutive-failure
 /// counter, and records it as an event.
 pub fn unfreeze(store: &dyn Store, clock: &dyn Clock) -> PortResult<()> {
     // The ladder's limits play no part in unfreezing.
     let cfg = aaf_domain::config::UnblockerConfig::default();
     crate::unblocker::Ladder::new(store, store, store, store, clock, &cfg).unfreeze()
+}
+
+/// Clears freeze state for `repo_root` (plus legacy global freeze keys) and records an event.
+pub fn unfreeze_repo(store: &dyn Store, repo_root: &str, clock: &dyn Clock) -> PortResult<()> {
+    let cfg = aaf_domain::config::UnblockerConfig::default();
+    crate::unblocker::Ladder::new(store, store, store, store, clock, &cfg).unfreeze_repo(repo_root)
 }
 
 impl Deps {

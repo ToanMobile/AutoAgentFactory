@@ -10,7 +10,7 @@ use serde_json::json;
 use super::super::Deps;
 use super::super::rework_filter::is_valid_rework_finding;
 use super::super::worker::{Next, ensure_budget};
-use super::{is_human_unblock_event, one_line};
+use super::{is_ladder_reset_event, one_line};
 use crate::cross_audit::Finding;
 
 const AUDIT_FINDINGS_MAX_CHARS: usize = 3600;
@@ -50,7 +50,7 @@ pub(crate) fn audit_fails_since_reset(deps: &Deps, task_id: &str) -> PortResult<
         .store
         .events_for_task_by_kinds(task_id, &kinds, u32::MAX)?
     {
-        if event.kind == EventKind::ReworkRequested || is_human_unblock_event(&event) {
+        if event.kind == EventKind::ReworkRequested || is_ladder_reset_event(&event) {
             break;
         }
         if event.kind == EventKind::CrossAudit
@@ -82,7 +82,7 @@ pub(crate) fn has_audit_score_plateau(deps: &Deps, task_id: &str) -> PortResult<
         .store
         .events_for_task_by_kinds(task_id, &kinds, u32::MAX)?
     {
-        if event.kind == EventKind::ReworkRequested || is_human_unblock_event(&event) {
+        if event.kind == EventKind::ReworkRequested || is_ladder_reset_event(&event) {
             break;
         }
         if event.kind != EventKind::CrossAudit {

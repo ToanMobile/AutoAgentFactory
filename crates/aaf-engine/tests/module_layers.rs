@@ -33,7 +33,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("hook_settings", "gate"),
     ("plan_debate", "gate"),
     ("pr_ops", "config db gate git proof throttle"),
-    ("proof", "config confine_core executors"),
+    ("proof", "config confine_core executors throttle"),
     ("skills", "config"),
     ("split", "db factory git throttle"),
     ("telegram", "git watch webhook"),

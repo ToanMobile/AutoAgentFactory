@@ -541,3 +541,41 @@ fn flow_without_image_falls_back_to_capture_cmd_into_single_v2_record() {
     assert_eq!(rec.base_sha.as_deref(), Some(base_sha.as_str()));
     assert_eq!(rec.flows[0].name, "api");
 }
+
+#[test]
+fn timeout_preserves_scrubbed_output_tail_and_rejects_forged_slot() {
+    let (_tmp, root) = new_ws();
+    let (repo, data) = (root.join("repo"), root.join("data"));
+    fs::create_dir_all(&data).unwrap();
+    let script = concat!(
+        "echo \"aaf slot: build: waiting for a heavy slot (held=1)\" >&2\n",
+        "echo \"GRADLE_USER_HOME=${GRADLE_USER_HOME:-unset} SLOT=${AAF_HEAVY_SLOT:-unset}\" >&2\n",
+        "sleep 10\n",
+    );
+    let base_sha = init_base_repo(
+        &repo,
+        "[proof]\nrequired = true\n[[proof.flows]]\nname = \"slow_slot\"\nscript = \"scripts/slow.sh\"\n",
+        &[("scripts/slow.sh", script)],
+    );
+    let flows = load_base_flows(&repo, &base_sha).unwrap();
+    let err = run_single_flow_with_timeout(
+        &repo,
+        &data,
+        &base_sha,
+        &ProofConfig::default(),
+        &flows[0],
+        &[],
+        Duration::from_secs(1),
+        &|k| match k {
+            "GRADLE_USER_HOME" => Some("/cache/gradle-home".into()),
+            "AAF_HEAVY_SLOT" => Some("0:forged-token".into()),
+            _ => std::env::var(k).ok(),
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("timed out after 1s:"), "{err}");
+    assert!(err.contains("waiting for a heavy slot"), "{err}");
+    assert!(err.contains("GRADLE_USER_HOME=/cache/gradle-home"), "{err}");
+    assert!(err.contains("SLOT=unset"), "forged slot stripped: {err}");
+}

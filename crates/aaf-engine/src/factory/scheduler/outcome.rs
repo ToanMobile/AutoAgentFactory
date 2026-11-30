@@ -312,7 +312,11 @@ impl Scheduler<'_> {
         self.deps
             .move_to(&task.id, TaskState::Blocked, Some(&reason), &detail)?;
         if !budget.frozen {
-            unblock::ladder(self.deps).record_root_result(&task.root_id, false)?;
+            unblock::ladder(self.deps).record_distinct_repo_root_result(
+                &self.deps.settings.repo_root,
+                &task.root_id,
+                false,
+            )?;
         }
         self.summary.blocked.push(task.id.clone());
         Ok(())
@@ -427,7 +431,11 @@ impl<'a> Scheduler<'a> {
                     if budget.check() != BudgetCheck::Ok {
                         let task = board.candidates.remove(idx);
                         self.block_budget_exceeded(&task, &budget)?;
-                        if super::is_frozen(&*self.deps.store)? {
+                        if crate::factory::is_repo_frozen(
+                            &*self.deps.store,
+                            &self.deps.settings.repo_root,
+                            self.deps.now(),
+                        )? {
                             return Ok(false);
                         }
                         continue;

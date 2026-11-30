@@ -22,7 +22,7 @@ use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
 use aaf_engine::detector::repro::DEFAULT_RUNS;
 use aaf_engine::factory::adapters::SystemClock;
 use aaf_engine::factory::schedule_order::normalize_scope;
-use aaf_engine::factory::{is_frozen, unfreeze};
+use aaf_engine::factory::{is_frozen, is_repo_frozen, unfreeze, unfreeze_repo};
 use serde_json::{Value, json};
 
 use self::store::{err, open_db, open_db_read_only, refuse_inside_agent_run, repo_root};
@@ -311,7 +311,11 @@ fn list(args: &ListArgs, ctx: &Ctx) -> CmdResult {
         Some(db) => {
             let tasks = db.list_tasks(repo.as_deref(), state).map_err(port)?;
             let adopted = adopt_view::for_tasks(&db, &tasks)?;
-            (tasks, is_frozen(&db).map_err(port)?, adopted)
+            let frozen = match repo.as_deref() {
+                Some(r) => is_repo_frozen(&db, r, SystemClock.now()).map_err(port)?,
+                None => is_frozen(&db).map_err(port)?,
+            };
+            (tasks, frozen, adopted)
         }
         None => (Vec::new(), false, Default::default()),
     };
@@ -561,11 +565,27 @@ fn unfreeze_factory(ctx: &Ctx) -> CmdResult {
         return Ok(refused);
     }
     let db = open_db(ctx)?;
-    let was_frozen = is_frozen(&db).map_err(port)?;
-    unfreeze(&db, &SystemClock).map_err(port)?;
-    Ok(CmdOutput::ok("ok", "factory is not frozen")
+    let now = SystemClock.now();
+    let (was_frozen, repo) = match repo_root(ctx) {
+        Ok(root) => {
+            let s = root.to_string_lossy().into_owned();
+            let was = is_repo_frozen(&db, &s, now).map_err(port)?;
+            unfreeze_repo(&db, &s, &SystemClock).map_err(port)?;
+            (was, Some(s))
+        }
+        Err(_) => {
+            let was = is_frozen(&db).map_err(port)?;
+            unfreeze(&db, &SystemClock).map_err(port)?;
+            (was, None)
+        }
+    };
+    let mut out = CmdOutput::ok("ok", "factory is not frozen")
         .field("frozen", json!(false))
-        .field("was_frozen", json!(was_frozen)))
+        .field("was_frozen", json!(was_frozen));
+    if let Some(r) = repo {
+        out = out.field("repo_root", json!(r));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

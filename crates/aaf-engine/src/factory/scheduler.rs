@@ -35,7 +35,7 @@ use super::stage_router::{ProviderKey, StageRouter};
 use super::sweep;
 pub use super::sweep::recover;
 use super::worker::{self, GateJob, Job, Outcome, PreGateAudit};
-use super::{Deps, Mode, RunSummary, is_frozen};
+use super::{Deps, Mode, RunSummary, is_frozen, is_repo_frozen};
 pub(super) use cost_guard::CostGate;
 use dispatch::WorkerLane;
 use outcome::gate_loop;
@@ -105,7 +105,7 @@ pub fn run_with_router_and_stop(
     should_stop: &(dyn Fn() -> bool + Sync),
 ) -> PortResult<RunSummary> {
     let mut summary = RunSummary::default();
-    if is_frozen(&*deps.store)? {
+    if is_repo_frozen(&*deps.store, &deps.settings.repo_root, deps.now())? {
         summary.frozen = true;
         return Ok(summary);
     }
@@ -245,7 +245,11 @@ impl<'a> Scheduler<'a> {
             // A deadline can pass while the loop waits for any message, not
             // only on the idle-slot timeout: un-park its task either way.
             self.expire_waits();
-            let frozen = is_frozen(&*self.deps.store)?;
+            let frozen = is_repo_frozen(
+                &*self.deps.store,
+                &self.deps.settings.repo_root,
+                self.deps.now(),
+            )?;
             let gate = if frozen {
                 CostGate::Allow
             } else {
@@ -418,7 +422,9 @@ impl<'a> Scheduler<'a> {
         let now = self.deps.now();
         let stopping = self.is_stopping();
         let store = &*self.deps.store;
-        let can_settle = self.summary.halted.is_none() && !stopping && !is_frozen(store)?;
+        let can_settle = self.summary.halted.is_none()
+            && !stopping
+            && !is_repo_frozen(store, &self.deps.settings.repo_root, now)?;
         let repo = Some(self.deps.settings.repo_root.as_str());
         loop {
             let all_tasks = store.list_tasks(repo, None)?;

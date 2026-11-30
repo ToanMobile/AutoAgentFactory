@@ -134,6 +134,24 @@ pub fn build_prompt(task: &Task, branch: &str) -> String {
         } else {
             skipped
         };
+        let needs_audit_rework_dir = pinned_rework.is_some()
+            || deduped[tail_start..].iter().any(|n| {
+                n.starts_with("post_audit_findings:")
+                    || n.starts_with("post-gate rejected")
+                    || n.starts_with("post-gate cross-audit rejected")
+                    || n.starts_with("audit_rework:")
+                    || n.starts_with("rework:")
+                    || n.starts_with("dual-review")
+            });
+        if needs_audit_rework_dir {
+            prompt.push_str(
+                "IMPORTANT — Cross-Audit Rework Required: Your previous commit on this branch was \
+                 REJECTED by Cross-Audit. The working tree is clean only because the rejected \
+                 changes are already committed on this branch. Do NOT stop with \"nothing to \
+                 commit\" — you MUST edit the code or tests to resolve every listed finding and \
+                 create a new commit on this branch.\n\n",
+            );
+        }
         if skipped > 0 {
             if pinned_rework.is_some() {
                 let tail_len = deduped.len().saturating_sub(tail_start);

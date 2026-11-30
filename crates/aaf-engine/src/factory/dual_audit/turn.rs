@@ -13,8 +13,8 @@ use serde_json::json;
 use super::matrix::{collect_score_issues, summarize_issues, to_verdict_rec};
 use super::review_inputs::ReviewInputs;
 use super::{
-    PartialTurnResult, build_dual_audit_record, canon_root, dual_audit_satisfies_policy,
-    dual_mech_score, dual_mech_score_with, emit_fail_and_rework, fp_io, sign_and_emit_pass,
+    PartialTurnResult, build_adjudicated_record, canon_root, dual_audit_satisfies_policy,
+    dual_mech_score, dual_mech_score_with, emit_adjudicate_fail, fp_io, sign_and_emit_pass,
 };
 use crate::cross_audit::AUDIT_EXECUTOR;
 use crate::cross_audit::dual_verdict::{
@@ -22,7 +22,7 @@ use crate::cross_audit::dual_verdict::{
     build_adjudicate_prompt_with_limit, build_dual_checklist,
     build_dual_review_prompt_with_conformance, can_use_compact_format_repair,
     dual_review_json_schema, evaluate_adjudication, names_dual_blocker,
-    parse_and_validate_dual_review_with_limit,
+    parse_and_validate_dual_review_with_spec,
 };
 use crate::cross_audit::prompt::{
     PRIOR_BEGIN, PRIOR_END, clip_repair_prior, neutralise, summarize_diff_for_audit,
@@ -283,7 +283,7 @@ pub(crate) fn run_reviewer_turn(
                 };
                 break;
             }
-            res = parse_and_validate_dual_review_with_limit(
+            res = parse_and_validate_dual_review_with_spec(
                 &out.final_text,
                 &checklist,
                 &diff,
@@ -292,6 +292,7 @@ pub(crate) fn run_reviewer_turn(
                 cfg.min_average_score,
                 cfg.min_criterion_score,
                 mech,
+                &task.spec.acceptance,
                 cfg.max_diff_bytes,
             );
             if attempt == 1 && saw_named_blocker && matches!(res, DualReviewerOutcome::Pass { .. })
@@ -445,18 +446,18 @@ pub(crate) fn run_adjudicate_turn(
         }),
     )?;
     let mech = dual_mech_score(deps, job, receipt);
+    let cfg = &deps.settings.repo.cross_audit;
     if adj.surviving_issues.is_empty() {
         let recs = partials.iter().map(|p| to_verdict_rec(p, true)).collect();
-        let rec = build_dual_audit_record(
+        let rec = build_adjudicated_record(
             &canon_root(job),
             &receipt.tree_fp,
             &receipt.config_hash,
             mech,
             recs,
-            true,
+            cfg,
             deps.now(),
         );
-        let cfg = &deps.settings.repo.cross_audit;
         if dual_audit_satisfies_policy(&rec, cfg) {
             return sign_and_emit_pass(deps, &task.id, job, receipt, &rec);
         }
@@ -480,13 +481,13 @@ pub(crate) fn run_adjudicate_turn(
             "dual-review score gate failed after adjudication: {}",
             summarize_issues(&rework_issues, "dual-review score gate failed")
         );
-        return emit_fail_and_rework(
+        return emit_adjudicate_fail(
             deps,
             &task,
             job,
             receipt,
             mech,
-            true,
+            partials,
             &rework_issues,
             &summary,
         );
@@ -495,13 +496,13 @@ pub(crate) fn run_adjudicate_turn(
         &adj.surviving_issues,
         "adjudication upheld blocking findings",
     );
-    emit_fail_and_rework(
+    emit_adjudicate_fail(
         deps,
         &task,
         job,
         receipt,
         mech,
-        true,
+        partials,
         &adj.surviving_issues,
         &summary,
     )

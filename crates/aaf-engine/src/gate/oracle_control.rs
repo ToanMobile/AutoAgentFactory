@@ -15,6 +15,7 @@ use aaf_domain::oracle_config::OracleCompileRedPolicy;
 use super::changes::Change;
 use super::oracle::{OracleVerdict, TestFilesEnv, is_oracle_test_path, map_outcome};
 use super::oracle_classify::{OracleOutcome, classify};
+use super::oracle_control_cache;
 use super::oracle_worktree::{is_gitlink_at, prepare_safe_write_target, safe_remove};
 use super::proc::git_bytes;
 use super::runner::HeavyContext;
@@ -134,7 +135,27 @@ pub(super) fn verify_proven(ctx: &ControlContext<'_>) -> Result<OracleVerdict, G
         })
         .collect();
 
-    // 3. Run the control pass on the pure base state for all changed paths.
+    // 3. Reuse signed pure-base control pass when identical base_sha + command +
+    //    file set already passed within TTL; otherwise run it and cache on exit 0.
+    let cache_key = oracle_control_cache::compute_key(
+        ctx.heavy.stats_repo_id,
+        ctx.base_sha,
+        ctx.job.command,
+        ctx.env_remove,
+        &control_changed,
+        &control_files,
+    );
+    let now = ctx.heavy.clock.now();
+    if !ctx.heavy.data_dir.as_os_str().is_empty()
+        && oracle_control_cache::is_fresh_pass(ctx.heavy.data_dir, &cache_key, now)
+    {
+        return Ok(map_outcome(
+            ctx.oracle_mode,
+            ctx.compile_red_policy,
+            OracleOutcome::Proven,
+        ));
+    }
+
     let (control, _mode) = ctx
         .heavy
         .throttle
@@ -146,6 +167,13 @@ pub(super) fn verify_proven(ctx: &ControlContext<'_>) -> Result<OracleVerdict, G
             ctx.env_remove,
         )
         .map_err(super::runner::map_throttle_err)?;
+
+    if !control.timed_out
+        && control.exit_code == Some(0)
+        && !ctx.heavy.data_dir.as_os_str().is_empty()
+    {
+        oracle_control_cache::write_pass(ctx.heavy.data_dir, &cache_key, ctx.heavy.clock.now());
+    }
 
     Ok(map_control_result(
         ctx.oracle_mode,

@@ -489,7 +489,7 @@ impl Db {
                 }
                 let payload: String = row.get(1).map_err(sql_err)?;
                 if kind == EventKind::TaskStateChanged.as_str() {
-                    if is_human_unblock_payload(&payload) {
+                    if crate::db::is_ladder_reset_payload(&payload) {
                         break;
                     }
                     continue;
@@ -501,28 +501,6 @@ impl Db {
             Ok(count)
         })
     }
-}
-
-fn is_human_unblock_payload(payload_json: &str) -> bool {
-    let Ok(p) = serde_json::from_str::<serde_json::Value>(payload_json) else {
-        return false;
-    };
-    if p["to"].as_str() != Some("ready")
-        || p["why"].as_str() == Some("plan_approved")
-        || p["plan_approved"].as_bool() == Some(true)
-        || p["from"].as_str().is_some_and(|from| from != "blocked")
-    {
-        return false;
-    }
-    let why_is_unblock = p["why"].as_str().is_some_and(|w| {
-        w == "unblocked"
-            || w.ends_with(" unblock")
-            || w.contains(" unblock ")
-            || w.ends_with(" unblock-all")
-    });
-    let blocked_by_human = (p["from"].as_str() == Some("blocked") || p.get("was").is_some())
-        && p["by"].as_str() == Some("human");
-    why_is_unblock || blocked_by_human
 }
 
 fn is_cross_audit_fail_payload(payload_json: &str) -> bool {

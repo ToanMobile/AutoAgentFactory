@@ -26,7 +26,20 @@ const FLOW_LOG_TAIL_BYTES: usize = 2048;
 const MAX_ASSERTIONS_BYTES: u64 = 256 * 1024;
 const MAX_ASSERTION_FIELD_CHARS: usize = 200;
 const TEMP_DIR_MAX_ATTEMPTS: usize = 32;
-const BASE_FLOW_ENV: [&str; 7] = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "TERM"];
+const BASE_FLOW_ENV: [&str; 12] = [
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "USER",
+    "TERM",
+    "JAVA_HOME",
+    "ANDROID_HOME",
+    "ANDROID_SDK_ROOT",
+    "ANDROID_USER_HOME",
+    "GRADLE_USER_HOME",
+];
 
 /// Validated PNG bytes together with its `(width, height)` dimensions.
 pub type CapturedImage = (Vec<u8>, u32, u32);
@@ -383,6 +396,11 @@ pub fn run_single_flow_with_timeout(
             cmd.env(var, val);
         }
     }
+    if let Some(slot_val) = env_lookup(crate::throttle::SLOT_ENV)
+        && crate::throttle::inherited_slot(data_dir, &slot_val).is_some()
+    {
+        cmd.env(crate::throttle::SLOT_ENV, slot_val);
+    }
     for (name, val) in &secret_pairs {
         cmd.env(name, val);
     }
@@ -395,8 +413,15 @@ pub fn run_single_flow_with_timeout(
     let done = crate::confine_core::proc::capture(cmd, timeout, Some(FLOW_LOG_TAIL_BYTES), true)?;
     let duration_ms = u64::try_from(done.duration.as_millis()).unwrap_or(u64::MAX);
     if done.timed_out {
+        let raw_tail = String::from_utf8_lossy(&done.output);
+        let scrubbed = scrub_secrets(raw_tail.trim(), &secret_values);
+        let detail = if scrubbed.is_empty() {
+            String::new()
+        } else {
+            format!(": {scrubbed}")
+        };
         return Err(ProofError::Invalid(format!(
-            "proof flow {} failed: timed out after {}s",
+            "proof flow {} failed: timed out after {}s{detail}",
             flow.name,
             timeout.as_secs()
         )));

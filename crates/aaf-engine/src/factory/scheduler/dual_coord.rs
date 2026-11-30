@@ -495,7 +495,13 @@ impl Scheduler<'_> {
         let task_id = job.task_id.clone();
         let Some(result) = self.try_dual(
             &task_id,
-            dual_audit::finalize_dual_review(self.deps, &job, &receipt, &partials),
+            dual_audit::finalize_dual_review_round(
+                self.deps,
+                &job,
+                &receipt,
+                &partials,
+                made_progress,
+            ),
         ) else {
             return Ok(());
         };

@@ -10,8 +10,9 @@ use aaf_domain::pipeline::{
 };
 use aaf_engine::cross_audit::GOLDEN_IDS;
 use aaf_engine::factory::dual_audit::{
-    DeferredSiblingOutcome, DualMatrixDecision, build_dual_audit_record, decide_dual_matrix,
-    dual_audit_satisfies_policy, governing_reviewer, merge_deferred_outcome, validate_dual_quorum,
+    DeferredSiblingOutcome, DualMatrixDecision, build_adjudicated_record, build_dual_audit_record,
+    decide_dual_matrix, dual_audit_satisfies_policy, governing_reviewer, merge_deferred_outcome,
+    validate_dual_quorum,
 };
 use aaf_engine::factory::stage_router::ProviderKey;
 use aaf_engine::handover_dual::check_dual_review_missing;
@@ -279,21 +280,71 @@ fn decide_dual_matrix_covers_all_six_branches() {
         other => panic!("expected Branch 2 Rework, got {other:?}"),
     }
 
-    // Branch 3: 0 P0/P1 on both, 1 fails score_gate -> Rework with deduction reasons.
-    let low_score = partial(
+    // Branch 3a: 0 P0/P1 on both, 1 PASS + 1 score-fail (>= 70 floor) with cross_adjudicate = true -> NeedsAdjudication.
+    let mid_score = partial(
         "agy",
         "antigravity",
         "FAIL",
-        Some([88, 98, 98, 98, 98, 98, 98]),
+        Some([84, 98, 98, 98, 98, 98, 98]),
         vec![],
     );
-    match run_matrix(&[low_score, pass_b.clone()], &cfg) {
+    match run_matrix(&[mid_score.clone(), pass_b.clone()], &cfg) {
+        DualMatrixDecision::NeedsAdjudication {
+            pass_reviewer_id,
+            findings,
+            ..
+        } => {
+            assert_eq!(pass_reviewer_id, "claude");
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].category, "G1");
+        }
+        other => panic!("expected Branch 3a NeedsAdjudication, got {other:?}"),
+    }
+    // Branch 3b: Same score split with cross_adjudicate = false OR score < 70 floor OR mech < min_avg -> Rework.
+    let no_adj_cfg = dual_cfg(true, false, true);
+    match run_matrix(&[mid_score.clone(), pass_b.clone()], &no_adj_cfg) {
         DualMatrixDecision::Rework { findings, .. } => {
             assert_eq!(findings.len(), 1);
             assert_eq!(findings[0].category, "G1");
         }
-        other => panic!("expected Branch 3 Rework, got {other:?}"),
+        other => panic!("expected Branch 3b Rework (adjudicate=false), got {other:?}"),
     }
+    let low_floor = partial(
+        "agy",
+        "antigravity",
+        "FAIL",
+        Some([68, 98, 98, 98, 98, 98, 98]),
+        vec![],
+    );
+    match run_matrix(&[low_floor, pass_b.clone()], &cfg) {
+        DualMatrixDecision::Rework { findings, .. } => {
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].category, "G1");
+        }
+        other => panic!("expected Branch 3b Rework (below floor), got {other:?}"),
+    }
+    match decide_dual_matrix(
+        &[mid_score, pass_b.clone()],
+        &cfg,
+        "/repo",
+        "fp",
+        "cfg",
+        80,
+        10,
+    ) {
+        DualMatrixDecision::Rework { findings, .. } => assert!(!findings.is_empty()),
+        other => panic!("expected Branch 3b Rework (mech < min_avg), got {other:?}"),
+    }
+    // Adjudicated consensus on rebutted score-only split satisfies policy; non-adjudicated does not.
+    let split_recs = vec![
+        verdict_rec("agy", "antigravity", Some([84, 98, 98, 98, 98, 98, 98])),
+        verdict_rec("claude", "claude", Some([98; 7])),
+    ];
+    let adj_ok = build_adjudicated_record("/repo", "fp", "cfg", 100, split_recs.clone(), &cfg, 10);
+    assert!(adj_ok.effective_score >= 90);
+    assert!(dual_audit_satisfies_policy(&adj_ok, &cfg));
+    let non_adj = build_dual_audit_record("/repo", "fp", "cfg", 100, split_recs, false, 10);
+    assert!(!dual_audit_satisfies_policy(&non_adj, &cfg));
 
     // Branch 4: 1 has P0/P1, other is clean PASS, cross_adjudicate = true -> NeedsAdjudication.
     match run_matrix(&[fail_a.clone(), pass_b.clone()], &cfg) {

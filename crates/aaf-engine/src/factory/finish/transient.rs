@@ -108,7 +108,21 @@ pub(in crate::factory) fn is_transient_slot_starvation(receipt: &Receipt) -> boo
         return false;
     }
     let failed: Vec<&CommandResult> = receipt.commands.iter().filter(|c| !c.passed()).collect();
-    if failed.is_empty() || !failed.iter().all(|c| command_starved_for_slot(c)) {
+    if failed.is_empty() {
+        let mut saw_proof = false;
+        return receipt.reasons.iter().all(|r| {
+            if r.starts_with("proof required:") {
+                saw_proof = true;
+                crate::proof::is_proof_slot_starvation_reason(r)
+            } else {
+                r.starts_with("commands skipped:")
+                    || r.starts_with("warning:")
+                    || r.starts_with(THROTTLE_NOTE)
+                    || r.starts_with("work tree: removed ")
+            }
+        }) && saw_proof;
+    }
+    if !failed.iter().all(|c| command_starved_for_slot(c)) {
         return false;
     }
     !receipt.reasons.iter().any(|r| {

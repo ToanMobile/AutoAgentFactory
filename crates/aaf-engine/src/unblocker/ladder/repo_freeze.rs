@@ -2,9 +2,10 @@
 
 use std::path::Path;
 
+use aaf_domain::event::{EventKind, FactoryEvent};
 use aaf_domain::ports::{
-    KvStore, META_CONSECUTIVE_NO_CHANGE_ROOTS, META_CONSECUTIVE_ROOT_FAILS, META_FACTORY_FROZEN,
-    PortError, PortResult,
+    EventSink, KvStore, META_CONSECUTIVE_NO_CHANGE_ROOTS, META_CONSECUTIVE_ROOT_FAILS,
+    META_FACTORY_FROZEN, META_FACTORY_UNFROZEN_AT, PortError, PortResult,
 };
 
 /// Cooldown before a frozen repository allows one half-open probe task.
@@ -32,6 +33,43 @@ pub fn repo_consecutive_fails_key(repo_root: &str) -> String {
 
 pub fn repo_probe_count_key(repo_root: &str) -> String {
     format!("repo_probe_count:{}", aaf_fp::repo_id(Path::new(repo_root)))
+}
+
+pub fn repo_failed_roots_key(repo_root: &str) -> String {
+    format!(
+        "repo_failed_roots:{}",
+        aaf_fp::repo_id(Path::new(repo_root))
+    )
+}
+
+/// Records `root_id` in `ids_key` and increments `count_key` only if `root_id`
+/// has not already been recorded in the current consecutive failure streak.
+pub(super) fn record_distinct_root_fail(
+    store: &dyn KvStore,
+    ids_key: &str,
+    count_key: &str,
+    root_id: &str,
+) -> PortResult<(u32, bool)> {
+    let cur_count = parse_u32_meta(store, count_key)?;
+    let mut ids: Vec<String> = store
+        .get_meta(ids_key)?
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    let needle = root_id.trim();
+    if !needle.is_empty() && ids.iter().any(|existing| existing == needle) {
+        return Ok((cur_count, false));
+    }
+    if !needle.is_empty() {
+        ids.push(needle.to_string());
+        store.set_meta(ids_key, &ids.join(","))?;
+    }
+    let next = cur_count.saturating_add(1);
+    store.set_meta(count_key, &next.to_string())?;
+    Ok((next, true))
 }
 
 pub(super) fn parse_u32_meta(store: &dyn KvStore, key: &str) -> PortResult<u32> {
@@ -156,14 +194,143 @@ pub(super) fn record_repo_root_result_with_threshold(
     is_repo_frozen(store, repo_root, now)
 }
 
+pub(super) fn record_distinct_repo_root_result_with_threshold(
+    store: &dyn KvStore,
+    repo_root: &str,
+    root_id: &str,
+    success: bool,
+    threshold: u32,
+    now: i64,
+) -> PortResult<bool> {
+    if success {
+        store.set_meta(&repo_failed_roots_key(repo_root), "")?;
+        return record_repo_root_result_with_threshold(
+            store, repo_root, root_id, true, threshold, now,
+        );
+    }
+    let frozen_key = repo_frozen_key(repo_root);
+    let state = store.get_meta(&frozen_key)?;
+    let in_probe = state.as_deref() == Some("probe")
+        || (state.as_deref() == Some("1") && probe_ready(store, repo_root, now)?);
+    if in_probe {
+        return record_repo_root_result_with_threshold(
+            store, repo_root, root_id, false, threshold, now,
+        );
+    }
+    let fails_key = repo_consecutive_fails_key(repo_root);
+    let ids_key = repo_failed_roots_key(repo_root);
+    let (fails, added) = record_distinct_root_fail(store, &ids_key, &fails_key, root_id)?;
+    if !added {
+        return is_repo_frozen(store, repo_root, now);
+    }
+    if fails >= threshold.max(1) && state.as_deref() != Some("1") {
+        store.set_meta(&frozen_key, "1")?;
+        store.set_meta(
+            &repo_frozen_until_key(repo_root),
+            &(now.saturating_add(REPO_FREEZE_COOLDOWN_SECS)).to_string(),
+        )?;
+        store.set_meta(&repo_probe_count_key(repo_root), "0")?;
+    }
+    is_repo_frozen(store, repo_root, now)
+}
+
 /// Clears both repo-scoped freeze keys for `repo_root` and legacy global freeze keys.
 pub fn unfreeze_repo(store: &dyn KvStore, repo_root: &str) -> PortResult<()> {
     store.set_meta(&repo_frozen_key(repo_root), "0")?;
     store.set_meta(&repo_frozen_until_key(repo_root), "")?;
     store.set_meta(&repo_consecutive_fails_key(repo_root), "0")?;
     store.set_meta(&repo_probe_count_key(repo_root), "0")?;
+    store.set_meta(&repo_failed_roots_key(repo_root), "")?;
     store.set_meta(META_FACTORY_FROZEN, "0")?;
     store.set_meta(META_CONSECUTIVE_ROOT_FAILS, "0")?;
     store.set_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS, "")?;
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_repo_root_with_event(
+    store: &dyn KvStore,
+    events: &dyn EventSink,
+    repo_root: &str,
+    root_id: &str,
+    success: bool,
+    dedup_root: bool,
+    threshold: u32,
+    now: i64,
+) -> PortResult<bool> {
+    let was_frozen = is_repo_frozen(store, repo_root, now)?;
+    let threshold = threshold.max(1);
+    let frozen = if dedup_root {
+        record_distinct_repo_root_result_with_threshold(
+            store, repo_root, root_id, success, threshold, now,
+        )?
+    } else {
+        record_repo_root_result_with_threshold(store, repo_root, root_id, success, threshold, now)?
+    };
+    if frozen && !was_frozen {
+        let fails = parse_u32_meta(store, &repo_consecutive_fails_key(repo_root))?;
+        let payload = serde_json::json!({
+            "root_id": root_id,
+            "consecutive_fails": fails,
+            "threshold": threshold,
+        })
+        .to_string();
+        events
+            .emit(&FactoryEvent::new(EventKind::FactoryFrozen, payload, now).for_task(root_id))?;
+    }
+    Ok(frozen)
+}
+
+pub(super) fn record_global_root_result(
+    store: &dyn KvStore,
+    events: &dyn EventSink,
+    root_id: &str,
+    success: bool,
+    threshold: u32,
+    now: i64,
+) -> PortResult<bool> {
+    let is_global_frozen =
+        || -> PortResult<bool> { Ok(store.get_meta(META_FACTORY_FROZEN)?.as_deref() == Some("1")) };
+    if success {
+        store.set_meta(META_CONSECUTIVE_ROOT_FAILS, "0")?;
+        store.set_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS, "")?;
+        return is_global_frozen();
+    }
+    let fails = match store.get_meta(META_CONSECUTIVE_ROOT_FAILS)? {
+        None => 0,
+        Some(raw) => raw.trim().parse::<u32>().map_err(|_| {
+            PortError::Invalid(format!(
+                "{META_CONSECUTIVE_ROOT_FAILS} is not a number: {raw}"
+            ))
+        })?,
+    }
+    .saturating_add(1);
+    store.set_meta(META_CONSECUTIVE_ROOT_FAILS, &fails.to_string())?;
+    let threshold = threshold.max(1);
+    if fails >= threshold && !is_global_frozen()? {
+        store.set_meta(META_FACTORY_FROZEN, "1")?;
+        let payload = serde_json::json!({
+            "root_id": root_id,
+            "consecutive_fails": fails,
+            "threshold": threshold,
+        })
+        .to_string();
+        events
+            .emit(&FactoryEvent::new(EventKind::FactoryFrozen, payload, now).for_task(root_id))?;
+    }
+    is_global_frozen()
+}
+
+pub(super) fn unfreeze_global(
+    store: &dyn KvStore,
+    events: &dyn EventSink,
+    now: i64,
+) -> PortResult<()> {
+    store.set_meta(META_FACTORY_FROZEN, "0")?;
+    store.set_meta(META_CONSECUTIVE_ROOT_FAILS, "0")?;
+    store.set_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS, "")?;
+    store.set_meta(META_FACTORY_UNFROZEN_AT, &now.to_string())?;
+    events
+        .emit(&FactoryEvent::new(EventKind::FactoryUnfrozen, "{}", now))
+        .map(|_| ())
 }

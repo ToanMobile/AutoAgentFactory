@@ -365,11 +365,13 @@ fn reject_locked_audit(
     worktree: TaskWorktree,
     reason: &str,
     signal_tail: &str,
+    audit_rejected: Option<String>,
 ) -> PortResult<Next> {
     let note = format!("cross-audit rejected the changes to locked files ({reason})");
     deps.store
         .append_context_note(&task_id, &unblock::one_line(&note, 400), deps.now())?;
-    let signal = audit_rejection_signal(signal_tail);
+    let mut signal = audit_rejection_signal(signal_tail);
+    signal.audit_rejected = audit_rejected;
     Ok(Next::Unblock {
         task_id,
         worktree,
@@ -424,12 +426,20 @@ pub(crate) fn execute_audit(
                 "same_account": same_account, "lock_fp": lock_fp, "short_circuited": true,
             }),
         )?;
-        let signal_tail = if reason.contains("diff was truncated") {
+        let truncated = reason.contains("diff was truncated");
+        let signal_tail = if truncated {
             format!("audit_diff_truncated: {reason}")
         } else {
             "cross-audit rejected the changes to locked files".to_string()
         };
-        return reject_locked_audit(deps, task.id, job.worktree, &reason, &signal_tail);
+        let rejected =
+            (!truncated && deps.settings.repo.pipeline.max_audit_reworks > 0).then(|| {
+                format!(
+                    "cross_audit_short_circuit: {}",
+                    unblock::one_line(&reason, 120)
+                )
+            });
+        return reject_locked_audit(deps, task.id, job.worktree, &reason, &signal_tail, rejected);
     }
 
     // Auditor runs in a clean base tree so it never loads the author's CLAUDE.md/hooks.
@@ -555,11 +565,14 @@ pub(crate) fn execute_audit(
         return Ok(Next::Blocked);
     }
     let summary = rework_filter::fallback_verdict_summary(&report.verdict, &text);
+    let rejected = (deps.settings.repo.pipeline.max_audit_reworks > 0)
+        .then(|| format!("cross_audit_rejected: {}", unblock::one_line(&summary, 160)));
     reject_locked_audit(
         deps,
         task.id,
         job.worktree,
         &summary,
         "cross-audit rejected the changes to locked files",
+        rejected,
     )
 }

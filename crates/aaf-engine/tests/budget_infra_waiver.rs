@@ -21,7 +21,7 @@ use aaf_engine::factory::{
     AccountPool, Deps, GateRunner, GitOps, Grant, Hooks, Integration, Mode, Notifier, Settings, run,
 };
 use aaf_engine::git::{MergeOutcome, PrOutcome, TaskWorktree};
-use aaf_engine::unblocker::QuotaRoute;
+use aaf_engine::unblocker::{QuotaRoute, ladder};
 
 struct StepClock(AtomicI64);
 impl Clock for StepClock {
@@ -391,19 +391,18 @@ fn subtasks_of_one_exhausted_root_count_only_once_toward_factory_freeze() {
     };
     let _ = run(&deps, Mode::Once, &hooks).unwrap();
 
-    let fails: u32 = db
-        .get_meta("consecutive_root_fails")
-        .unwrap()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    assert_eq!(
-        fails, 1,
-        "one exhausted root with 3 subtasks must count once, not 3x"
-    );
+    let repo = tmp.path().to_string_lossy();
+    let raw = db
+        .get_meta(&ladder::repo_consecutive_fails_key(&repo))
+        .unwrap();
+    let fails: u32 = raw.and_then(|s| s.parse().ok()).unwrap_or(0);
+    assert_eq!(fails, 1, "one exhausted root must count once, not 3x");
     assert_ne!(
-        db.get_meta("factory_frozen").unwrap().as_deref(),
+        db.get_meta(&ladder::repo_frozen_key(&repo))
+            .unwrap()
+            .as_deref(),
         Some("1"),
-        "factory must not freeze from a single root's subtasks"
+        "repo must not freeze from a single root's subtasks"
     );
 }
 

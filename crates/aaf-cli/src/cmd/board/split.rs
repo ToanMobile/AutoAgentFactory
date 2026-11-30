@@ -15,7 +15,7 @@ use aaf_engine::factory::adapters::{RouterPool, SystemClock, provider_for};
 use aaf_engine::factory::prompt::sandbox_policy_for;
 use aaf_engine::factory::stage_router::writer_requires_hook;
 use aaf_engine::factory::{
-    AccountPool, Deps, GitOps, IntegrationGuard, Purpose, RealGit, SelectingPool, is_frozen,
+    AccountPool, Deps, GitOps, IntegrationGuard, Purpose, RealGit, SelectingPool, is_repo_frozen,
     resolve_base,
 };
 use aaf_engine::hook_settings;
@@ -344,7 +344,10 @@ pub(crate) fn run_auto_split_with_stop(
     should_stop: &dyn Fn() -> bool,
 ) -> Result<AutoSplitOutcome, CmdError> {
     let mut split_count = 0_u32;
-    if should_stop() || is_frozen(&*deps.store).map_err(|e| err("store", e))? {
+    if should_stop()
+        || is_repo_frozen(&*deps.store, &deps.settings.repo_root, deps.clock.now())
+            .map_err(|e| err("store", e))?
+    {
         return Ok(AutoSplitOutcome {
             split_count,
             halted: None,
@@ -357,7 +360,10 @@ pub(crate) fn run_auto_split_with_stop(
     let profiles = deps.accounts.profiles().map_err(|e| err("accounts", e))?;
 
     for task in ready {
-        if should_stop() || is_frozen(&*deps.store).map_err(|e| err("store", e))? {
+        if should_stop()
+            || is_repo_frozen(&*deps.store, &deps.settings.repo_root, deps.clock.now())
+                .map_err(|e| err("store", e))?
+        {
             break;
         }
         if task.depth != 0 {
@@ -450,7 +456,8 @@ pub(crate) fn run_auto_split_with_stop(
             limit_hit = taken.1;
             if attempt == 0
                 && !should_stop()
-                && !is_frozen(&*deps.store).map_err(|e| err("store", e))?
+                && !is_repo_frozen(&*deps.store, &deps.settings.repo_root, deps.clock.now())
+                    .map_err(|e| err("store", e))?
                 && limit_hit.is_none()
                 && infra
                     .as_ref()

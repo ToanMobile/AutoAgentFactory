@@ -187,7 +187,10 @@ pub(super) fn collect_cost_paused_repos(
     let now = SystemClock.now();
     repos
         .iter()
-        .filter(|repo| is_repo_cost_paused_at(ctx, db, repo, now))
+        .filter(|repo| {
+            is_repo_cost_paused_at(ctx, db, repo, now)
+                || aaf_engine::factory::is_repo_frozen(db, repo, now).unwrap_or(false)
+        })
         .cloned()
         .collect()
 }

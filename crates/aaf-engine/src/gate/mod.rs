@@ -14,6 +14,7 @@ pub mod hidden;
 pub mod oracle;
 pub mod oracle_classify;
 mod oracle_control;
+mod oracle_control_cache;
 pub(crate) mod oracle_worktree;
 pub(crate) mod proc;
 pub mod proof_need;

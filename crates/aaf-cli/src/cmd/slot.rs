@@ -22,6 +22,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use aaf_domain::ports::Clock;
 use aaf_engine::throttle::{
     Progress, SLOT_ENV, SignalRelay, SlotJob, SystemProbe, Throttle, daemons, inherited_slot,
 };
@@ -37,6 +38,37 @@ pub const EXIT_NO_SLOT: i32 = 75;
 pub const EXIT_EXEC_TIMEOUT: i32 = 124;
 const EXIT_CANNOT_RUN: i32 = 126;
 const EXIT_NOT_FOUND: i32 = 127;
+/// Default max queue wait inside an autonomous agent run when `--timeout` is omitted.
+const AGENT_DEFAULT_WAIT_CAP_SECS: u64 = 300;
+const AGENT_DEADLINE_MARGIN_SECS: i64 = 60;
+const AGENT_DEADLINE_MIN_WAIT_SECS: u64 = 30;
+
+fn env_value<'a>(vars: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    vars.iter()
+        .rev()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
+}
+
+fn effective_wait_limit(
+    explicit: Option<u64>,
+    aaf_env: &[(String, String)],
+    now_epoch: i64,
+) -> Option<u64> {
+    if env_value(aaf_env, "AAF_RUN_ID").is_none() {
+        return explicit;
+    }
+    let deadline_cap = env_value(aaf_env, "AAF_RUN_DEADLINE_EPOCH")
+        .and_then(|v| v.parse::<i64>().ok())
+        .map(|deadline| {
+            u64::try_from((deadline - now_epoch).saturating_sub(AGENT_DEADLINE_MARGIN_SECS))
+                .unwrap_or(AGENT_DEADLINE_MIN_WAIT_SECS)
+                .max(AGENT_DEADLINE_MIN_WAIT_SECS)
+        });
+    let base = explicit.unwrap_or(AGENT_DEFAULT_WAIT_CAP_SECS);
+    Some(deadline_cap.map_or(base, |cap| base.min(cap)))
+}
 
 #[derive(Debug, clap::Args)]
 pub struct SlotArgs {
@@ -256,6 +288,8 @@ fn run_command(args: &SlotArgs, ctx: &Ctx) -> Result<i32, CmdError> {
     };
     // Outside a repo the machine limits of tier 1 still apply.
     let cfg = ctx.load_config(repo_root.as_deref().unwrap_or(&ctx.cwd))?;
+    let clock = SystemClock;
+    let wait_limit = effective_wait_limit(args.timeout, &ctx.aaf_env, clock.now());
     let progress = |event: &Progress<'_>| notice("slot", &progress_line(event));
     let probe = SystemProbe::detect();
     let throttle = Throttle::system(&cfg.global.machine, &probe, &progress);
@@ -264,7 +298,7 @@ fn run_command(args: &SlotArgs, ctx: &Ctx) -> Result<i32, CmdError> {
         label: &label,
         argv: &args.command,
         cwd: &ctx.cwd,
-        wait_limit_secs: args.timeout,
+        wait_limit_secs: wait_limit,
         exec_timeout: args.exec_timeout.map(Duration::from_secs),
         estimate_rss_bytes: args
             .estimate_mb
@@ -278,7 +312,7 @@ fn run_command(args: &SlotArgs, ctx: &Ctx) -> Result<i32, CmdError> {
         let ppid = std::os::unix::process::parent_id();
         (ppid > 1).then_some(ppid)
     };
-    match throttle.run_slot_watching_parent(&ctx.data_dir, &SystemClock, &job, watch_parent_pid) {
+    match throttle.run_slot_watching_parent(&ctx.data_dir, &clock, &job, watch_parent_pid) {
         Ok(Some(run)) => {
             if run.waited_secs > 0 {
                 notice(
@@ -326,7 +360,7 @@ fn run_command(args: &SlotArgs, ctx: &Ctx) -> Result<i32, CmdError> {
                     "slot",
                     &format!(
                         "{label}: no heavy slot within {}s; the command was not started",
-                        args.timeout.unwrap_or(0)
+                        wait_limit.unwrap_or(0)
                     ),
                 );
             }
@@ -458,5 +492,26 @@ mod tests {
         };
         let ok = run_nested(&fast_args, &program, "fast-test", false).unwrap();
         assert_eq!(ok, 0);
+    }
+
+    #[test]
+    fn effective_wait_limit_caps_inside_agent_runs() {
+        let no_agent = vec![("AAF_DATA_DIR".to_string(), "/tmp/aaf".to_string())];
+        assert_eq!(effective_wait_limit(None, &no_agent, 1_000), None);
+        assert_eq!(effective_wait_limit(Some(900), &no_agent, 1_000), Some(900));
+
+        let in_agent = vec![("AAF_RUN_ID".to_string(), "run-1".to_string())];
+        assert_eq!(effective_wait_limit(None, &in_agent, 1_000), Some(300));
+        assert_eq!(effective_wait_limit(Some(600), &in_agent, 1_000), Some(600));
+
+        let near_deadline = vec![
+            ("AAF_RUN_ID".to_string(), "run-1".to_string()),
+            ("AAF_RUN_DEADLINE_EPOCH".to_string(), "1120".to_string()),
+        ];
+        assert_eq!(effective_wait_limit(None, &near_deadline, 1_000), Some(60));
+        assert_eq!(
+            effective_wait_limit(Some(240), &near_deadline, 1_000),
+            Some(60)
+        );
     }
 }

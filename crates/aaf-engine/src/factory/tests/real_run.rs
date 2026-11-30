@@ -3,11 +3,12 @@
 //! while other accounts are free.
 
 use aaf_domain::event::EventKind;
-use aaf_domain::ports::{EventSink, KvStore, META_CONSECUTIVE_ROOT_FAILS, RunStore};
+use aaf_domain::ports::{EventSink, KvStore, RunStore};
 use aaf_domain::task::TaskState;
 
 use super::fakes::limit_outcome;
 use super::world::World;
+use crate::unblocker::ladder::repo_consecutive_fails_key;
 
 const GH_ERROR: &str = "io: `gh pr create` failed (exit Some(1)): none of the git remotes \
                         configured for this repository point to a known GitHub host";
@@ -28,12 +29,9 @@ fn a_clear_task_whose_pull_request_cannot_be_opened_still_lands_in_review() {
     assert_eq!(task.state, TaskState::Review);
     assert_eq!(task.blocked_reason, None);
     assert!(world.notifier.0.lock().unwrap().is_empty());
+    let fails_key = repo_consecutive_fails_key(&world.deps().settings.repo_root);
     assert_eq!(
-        world
-            .db
-            .get_meta(META_CONSECUTIVE_ROOT_FAILS)
-            .unwrap()
-            .as_deref(),
+        world.db.get_meta(&fails_key).unwrap().as_deref(),
         Some("0"),
         "the root reached its merge point: the failure counter is reset, not raised"
     );
