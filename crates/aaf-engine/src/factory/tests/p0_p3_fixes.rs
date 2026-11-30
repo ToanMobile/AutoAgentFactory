@@ -260,11 +260,13 @@ fn p1_3_2_doc_plan_omission_downgrades_to_p2_unless_in_ac_or_code() {
                 path: "src/lib.rs".into(),
                 responsibility: "code".into(),
                 risk: "low".into(),
+                ..Default::default()
             },
             PlanFileChange {
                 path: ".agents/memory.md".into(),
                 responsibility: "doc note".into(),
                 risk: "low".into(),
+                ..Default::default()
             },
         ],
         invariants_and_edge_cases: vec![],
@@ -319,6 +321,7 @@ fn p1_3_2_doc_plan_omission_downgrades_to_p2_unless_in_ac_or_code() {
         path: "docs/spec.md".into(),
         responsibility: "spec".into(),
         risk: "low".into(),
+        ..Default::default()
     });
     let ac_answers: Vec<_> = ac_checklist
         .iter()
@@ -366,6 +369,7 @@ fn p1_3_2_doc_plan_omission_downgrades_to_p2_unless_in_ac_or_code() {
         path: "src/missing.rs".into(),
         responsibility: "missing code".into(),
         risk: "med".into(),
+        ..Default::default()
     });
     let code_answers: Vec<_> = checklist
         .iter()

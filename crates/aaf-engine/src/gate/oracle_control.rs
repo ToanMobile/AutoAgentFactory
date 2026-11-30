@@ -37,6 +37,7 @@ pub(super) struct ControlContext<'a> {
     pub base_sha: &'a str,
     pub oracle_mode: OracleMode,
     pub compile_red_policy: OracleCompileRedPolicy,
+    pub idle_timeout: Option<std::time::Duration>,
     pub skip_flake_rerun: bool,
     pub changes: &'a [Change],
     pub inline_rust_tests: &'a BTreeSet<String>,
@@ -57,10 +58,11 @@ pub(super) fn verify_proven(ctx: &ControlContext<'_>) -> Result<OracleVerdict, G
         let (rerun, _mode) = ctx
             .heavy
             .throttle
-            .run_heavy_confined_with_env_and_removals(
+            .run_heavy_confined_with_idle(
                 ctx.heavy.data_dir,
                 ctx.heavy.clock,
                 ctx.job,
+                ctx.idle_timeout,
                 ctx.extra_env,
                 ctx.env_remove,
             )
@@ -159,10 +161,11 @@ pub(super) fn verify_proven(ctx: &ControlContext<'_>) -> Result<OracleVerdict, G
     let (control, _mode) = ctx
         .heavy
         .throttle
-        .run_heavy_confined_with_env_and_removals(
+        .run_heavy_confined_with_idle(
             ctx.heavy.data_dir,
             ctx.heavy.clock,
             ctx.job,
+            ctx.idle_timeout,
             &control_env,
             ctx.env_remove,
         )

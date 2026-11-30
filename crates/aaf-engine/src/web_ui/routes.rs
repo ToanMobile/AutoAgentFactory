@@ -157,6 +157,7 @@ pub(super) fn normalize_action(raw: &str) -> Option<&'static str> {
         "rework" => Some("rework"),
         "steer" => Some("steer"),
         "unfreeze" => Some("unfreeze"),
+        "unfreeze_repo" | "unfreeze-repo" => Some("unfreeze_repo"),
         "approve_plan" | "approve-plan" => Some("approve_plan"),
         "unblock_all" | "unblock-all" => Some("unblock_all"),
         "delete_done" | "delete-done" => Some("delete_done"),
@@ -177,6 +178,7 @@ pub(super) fn action_needs_task_id(normalized: &str) -> bool {
     !matches!(
         normalized,
         "unfreeze"
+            | "unfreeze_repo"
             | "unblock_all"
             | "ready_all"
             | "delete_done"

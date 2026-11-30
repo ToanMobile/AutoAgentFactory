@@ -353,11 +353,12 @@ fn finish_challenger(
         )?;
         return Ok(Next::Ready);
     }
-    if eval.stalled {
+    if eval.needs_human || eval.stalled {
         emit_plan_generated(ctx.deps, &ctx.task.id, plan, hash, Some(run_id))?;
         let reason = eval
-            .stall_reason
+            .needs_human_reason
             .as_deref()
+            .or(eval.stall_reason.as_deref())
             .unwrap_or("stalled without convergence");
         unblock::block_untried(
             ctx.deps,

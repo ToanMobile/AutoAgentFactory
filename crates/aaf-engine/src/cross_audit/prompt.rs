@@ -119,7 +119,9 @@ pub fn build_scored_prompt_with_limit(
          \"no\", answering \"yes\" ONLY with a concrete diff `file:line` (or `file:start-end`) \
          citation in \"evidence\"; otherwise \"no\". Flag only defects introduced by this diff; \
          if a change breaks an untouched caller outside the diff, cite the changed diff \
-         `file:line` along with the broken caller `file:line`. For omissions (`AC-N`, `STUB`), \
+         `file:line` along with the broken caller `file:line`. Do NOT mark items \"yes\" or \
+         reject for obeying explicit SPEC constraints (e.g. forbidden edits, line caps, or \
+         deferred real-device/hardware checks). For omissions (`AC-N`, `STUB`), \
          cite the affected diff `file:line`. Note: a \"yes\" on a blocking item without such a \
          citation leaves the audit inconclusive, never a pass; uncited advisory \"yes\" is \
          ignored.\n\n\

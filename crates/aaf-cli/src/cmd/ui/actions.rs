@@ -353,6 +353,49 @@ pub(super) fn dispatch_db_action(
             aaf_engine::factory::unfreeze(db, &SystemClock).map_err(s_err)?;
             Ok(json!({ "action": "unfreeze", "frozen": false }))
         }
+        "unfreeze_repo" | "unfreeze-repo" => {
+            let trimmed_note = note.trim();
+            let target_repo = match (repo, trimmed_note.is_empty()) {
+                (Some(scoped), true) => scoped.to_string(),
+                (Some(scoped), false) => {
+                    let scoped_canon = std::fs::canonicalize(scoped).ok();
+                    let note_canon = std::fs::canonicalize(trimmed_note).ok();
+                    if trimmed_note == scoped
+                        || (scoped_canon.is_some() && scoped_canon == note_canon)
+                    {
+                        scoped.to_string()
+                    } else {
+                        return Err(format!(
+                            "refused: target repository {trimmed_note:?} is outside current cockpit scope"
+                        ));
+                    }
+                }
+                (None, false) => {
+                    let known = db.list_tasks(None, None).map_err(s_err)?;
+                    let note_canon = std::fs::canonicalize(trimmed_note).ok();
+                    let matched = known
+                        .iter()
+                        .map(|t| t.repo_root.as_str())
+                        .find(|known_repo| {
+                            *known_repo == trimmed_note
+                                || (note_canon.is_some()
+                                    && std::fs::canonicalize(known_repo).ok() == note_canon)
+                        })
+                        .map(str::to_string);
+                    let Some(resolved) = matched else {
+                        return Err(format!(
+                            "unknown repository {trimmed_note:?}: no tracked tasks found"
+                        ));
+                    };
+                    resolved
+                }
+                (None, true) => {
+                    return Err("unfreeze_repo requires a target repository".into());
+                }
+            };
+            aaf_engine::factory::unfreeze_repo(db, &target_repo, &SystemClock).map_err(s_err)?;
+            Ok(json!({ "action": "unfreeze_repo", "repo_root": target_repo, "frozen": false }))
+        }
         "stop_run" => super::proof_stop::do_stop_run(db, ctx, task_id),
         "account_cooldown" => {
             super::extras::do_account_cooldown(db, ctx, config_base, task_id, note, false)
@@ -544,4 +587,88 @@ pub(super) fn build_board_json(
         })
         .collect();
     Ok(json!({ "scope": scope, "frozen": enrichment.frozen, "tasks": items }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use aaf_domain::task::{ImmutableSpec, Priority, Task};
+
+    #[test]
+    fn unfreeze_repo_rejects_cross_scope_and_unknown_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("aaf.db")).unwrap();
+        let ctx = Ctx {
+            cwd: dir.path().to_path_buf(),
+            home: dir.path().join("home"),
+            data_dir: dir.path().to_path_buf(),
+            worktrees_dir: dir.path().join("wt"),
+            config_dir: dir.path().to_path_buf(),
+            path_var: std::ffi::OsString::new(),
+            run_id: None,
+            stdin_is_tty: false,
+            aaf_env: Vec::new(),
+        };
+        let mut t = Task::new_root(
+            "t-repo",
+            "/repo/real",
+            "Task",
+            ImmutableSpec {
+                description: "d".to_string(),
+                acceptance: vec!["ok".to_string()],
+            },
+            Priority::P1,
+            1,
+        );
+        t.state = TaskState::Ready;
+        db.insert_task(&t).unwrap();
+
+        let err_scoped = dispatch_db_action(
+            &db,
+            &ctx,
+            dir.path(),
+            Some("/repo/real"),
+            "unfreeze_repo",
+            "",
+            "/repo/other",
+        )
+        .unwrap_err();
+        assert!(
+            err_scoped.contains("outside current cockpit scope"),
+            "{err_scoped}"
+        );
+
+        let err_unknown = dispatch_db_action(
+            &db,
+            &ctx,
+            dir.path(),
+            None,
+            "unfreeze_repo",
+            "",
+            "/repo/nonexistent",
+        )
+        .unwrap_err();
+        assert!(err_unknown.contains("unknown repository"), "{err_unknown}");
+
+        let err_empty =
+            dispatch_db_action(&db, &ctx, dir.path(), None, "unfreeze_repo", "", "").unwrap_err();
+        assert!(
+            err_empty.contains("requires a target repository"),
+            "{err_empty}"
+        );
+
+        let ok = dispatch_db_action(
+            &db,
+            &ctx,
+            dir.path(),
+            Some("/repo/real"),
+            "unfreeze_repo",
+            "",
+            "",
+        )
+        .unwrap();
+        assert_eq!(ok["repo_root"], json!("/repo/real"));
+        assert_eq!(ok["frozen"], json!(false));
+    }
 }

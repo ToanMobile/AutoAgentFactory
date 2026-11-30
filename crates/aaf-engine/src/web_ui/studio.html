@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="/assets/core.css">
 <style>
 :root{--warn:#B45309;--bar:#2563EB;--bar2:#BFDBFE}
-[data-theme="dark"]{--bar:#3B82F6;--bar2:#1E3A5F}
+[data-theme="dark"]{--warn:#FBBF24;--accent-soft:rgba(59,130,246,.16);--bar:#3B82F6;--bar2:#1E3A5F}
 html,body{font-size:14.5px;line-height:1.5}
 button{border-radius:9px;padding:7px 12px}
 button:hover:not(:disabled){border-color:var(--border)}
@@ -38,7 +38,7 @@ a.btnlink:hover,a.needbtn:hover{background:var(--surface2)}
 .needbtn.hot,.needbtn.hot:hover{background:var(--err-bg);border-color:transparent;color:var(--err)}
 .badge{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 7px;border-radius:999px;font-size:12.5px;font-weight:700;background:var(--surface2);color:var(--ink)}
 .hot .badge{background:var(--err);color:var(--surface)}
-main{max-width:1360px;margin:0 auto;padding:20px 24px 64px;display:grid;gap:18px}
+main{max-width:1360px;margin:0 auto;padding:20px 24px calc(64px + env(safe-area-inset-bottom));display:grid;gap:18px}
 .banner{display:none;border:0;padding:12px 16px;border-radius:12px;font-weight:600}
 .grid{display:grid;gap:12px;grid-template-columns:repeat(6,minmax(0,1fr))}
 @media (max-width:1100px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}}

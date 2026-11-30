@@ -104,19 +104,38 @@ fn works_in_a_repo_without_commits() {
 
 #[test]
 fn signature_rejects_a_changed_payload_and_a_wrong_key() {
-    let signed = aaf_fp::sign(&[7u8; 32], "{\"a\":1}".to_string()).unwrap();
-    assert!(aaf_fp::verify(&[7u8; 32], &signed));
-    assert!(!aaf_fp::verify(&[8u8; 32], &signed));
+    let signed =
+        aaf_fp::sign_tagged(&[7u8; 32], aaf_fp::RECEIPT_DOMAIN, "{\"a\":1}".to_string()).unwrap();
+    assert!(aaf_fp::verify_tagged(
+        &[7u8; 32],
+        aaf_fp::RECEIPT_DOMAIN,
+        &signed
+    ));
+    assert!(!aaf_fp::verify_tagged(
+        &[8u8; 32],
+        aaf_fp::RECEIPT_DOMAIN,
+        &signed
+    ));
+    assert!(!aaf_fp::verify_tagged(&[7u8; 32], "", &signed));
+    assert!(aaf_fp::sign_tagged(&[7u8; 32], "", "{\"a\":1}".to_string()).is_err());
     let forged = Signed {
         payload: "{\"a\":2}".to_string(),
         hmac: signed.hmac.clone(),
     };
-    assert!(!aaf_fp::verify(&[7u8; 32], &forged));
+    assert!(!aaf_fp::verify_tagged(
+        &[7u8; 32],
+        aaf_fp::RECEIPT_DOMAIN,
+        &forged
+    ));
     let garbage = Signed {
         payload: signed.payload,
         hmac: "zz".to_string(),
     };
-    assert!(!aaf_fp::verify(&[7u8; 32], &garbage));
+    assert!(!aaf_fp::verify_tagged(
+        &[7u8; 32],
+        aaf_fp::RECEIPT_DOMAIN,
+        &garbage
+    ));
 }
 
 fn receipt(repo_root: &Path, tree_fp: &str) -> Receipt {

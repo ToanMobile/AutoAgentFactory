@@ -91,15 +91,28 @@ pub const MANIFEST_JSON: &str = r##"{
 }
 "##;
 
-/// Writes a static PWA asset response with strict security headers and safe caching.
+/// Writes a static PWA asset response with strict security headers, ETag validation, and 304 support.
 pub(super) fn write_pwa_asset(
     stream: &mut TcpStream,
     content_type: &str,
     body: &[u8],
+    if_none_match: Option<&str>,
 ) -> std::io::Result<()> {
+    let etag = format!("\"{}\"", &aaf_fp::sha256_hex(body)[..16]);
+    if if_none_match.is_some_and(|hdr| hdr.split(',').any(|t| t.trim() == etag || t.trim() == "*"))
+    {
+        let header = format!(
+            "HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\n\
+             X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\
+             Referrer-Policy: no-referrer\r\nCache-Control: no-cache\r\n\
+             Connection: close\r\n\r\n"
+        );
+        stream.write_all(header.as_bytes())?;
+        return stream.flush();
+    }
     let header = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
-         X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\
+         ETag: {etag}\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\
          Referrer-Policy: no-referrer\r\nCache-Control: no-cache\r\n\
          Connection: close\r\n\r\n",
         body.len()
@@ -124,44 +137,62 @@ pub(super) enum StaticAsset {
 }
 
 /// Dispatches static PWA & UI asset routes.
-pub(super) fn serve_static(stream: &mut TcpStream, asset: StaticAsset) {
+pub(super) fn serve_static(
+    stream: &mut TcpStream,
+    asset: StaticAsset,
+    if_none_match: Option<&str>,
+) {
     let _ = match asset {
         StaticAsset::Manifest => write_pwa_asset(
             stream,
             "application/manifest+json; charset=utf-8",
             MANIFEST_JSON.as_bytes(),
+            if_none_match,
         ),
-        StaticAsset::AppleTouchIcon => write_pwa_asset(stream, "image/png", APPLE_TOUCH_ICON_PNG),
-        StaticAsset::IconSvg => {
-            write_pwa_asset(stream, "image/svg+xml; charset=utf-8", ICON_SVG.as_bytes())
+        StaticAsset::AppleTouchIcon => {
+            write_pwa_asset(stream, "image/png", APPLE_TOUCH_ICON_PNG, if_none_match)
         }
-        StaticAsset::CoreCss => {
-            write_pwa_asset(stream, "text/css; charset=utf-8", CORE_UI_CSS.as_bytes())
-        }
+        StaticAsset::IconSvg => write_pwa_asset(
+            stream,
+            "image/svg+xml; charset=utf-8",
+            ICON_SVG.as_bytes(),
+            if_none_match,
+        ),
+        StaticAsset::CoreCss => write_pwa_asset(
+            stream,
+            "text/css; charset=utf-8",
+            CORE_UI_CSS.as_bytes(),
+            if_none_match,
+        ),
         StaticAsset::CoreJs => write_pwa_asset(
             stream,
             "application/javascript; charset=utf-8",
             CORE_UI_JS.as_bytes(),
+            if_none_match,
         ),
         StaticAsset::DiffJs => write_pwa_asset(
             stream,
             "application/javascript; charset=utf-8",
             DIFF_UI_JS.as_bytes(),
+            if_none_match,
         ),
         StaticAsset::PipelineJs => write_pwa_asset(
             stream,
             "application/javascript; charset=utf-8",
             PIPELINE_UI_JS.as_bytes(),
+            if_none_match,
         ),
         StaticAsset::I18nJs => write_pwa_asset(
             stream,
             "application/javascript; charset=utf-8",
             I18N_UI_JS.as_bytes(),
+            if_none_match,
         ),
         StaticAsset::KnowledgeJs => write_pwa_asset(
             stream,
             "application/javascript; charset=utf-8",
             KNOWLEDGE_UI_JS.as_bytes(),
+            if_none_match,
         ),
     };
 }

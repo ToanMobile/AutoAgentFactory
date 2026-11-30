@@ -111,7 +111,7 @@ fn judge() -> Outcome {
                 &aaf_hook::Decision::Deny(aaf_hook::Denial::new(
                     "hook_input",
                     msg,
-                    "invoke `aaf-hook` with optional `--host <auto|claude|codex|gemini|antigravity|opencode>`",
+                    "invoke `aaf-hook` with optional `--host <auto|claude|codex|gemini|antigravity|opencode|grok>`",
                 )),
                 aaf_hook::host::HookHost::Claude,
             );
@@ -149,6 +149,7 @@ fn judge() -> Outcome {
             .insert(cwd.to_path_buf(), found.clone());
         found
     };
+    let needs_trusted_aaf_bins = input.windows(3).any(|w| w.eq_ignore_ascii_case(b"aaf"));
     let hook_env = HookEnv {
         repo_root: &lookup,
         git_config: &config,
@@ -158,7 +159,11 @@ fn judge() -> Outcome {
         home,
         cwd: env::current_dir().ok(),
         in_factory_run: env::var_os("AAF_RUN_ID").is_some_and(|v| !v.is_empty()),
-        trusted_aaf_bins: discover_trusted_aaf_bins(),
+        trusted_aaf_bins: if needs_trusted_aaf_bins {
+            discover_trusted_aaf_bins()
+        } else {
+            Vec::new()
+        },
     };
     aaf_hook::host::run_for_host(&input, &hook_env, host)
 }

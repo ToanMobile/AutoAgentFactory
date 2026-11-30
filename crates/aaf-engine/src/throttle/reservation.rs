@@ -15,6 +15,9 @@ pub struct Reservation {
     pub reserved_bytes: Option<u64>,
     /// The command's process group, once it has started.
     pub pgid: Option<u32>,
+    /// Latest resident memory reported by the holder's own watchdog so shared
+    /// waiters can estimate remaining headroom even when OS probing is unavailable.
+    pub current_rss_bytes: Option<u64>,
 }
 
 impl Reservation {
@@ -25,6 +28,7 @@ impl Reservation {
                 Admission::Unmeasured => None,
             },
             pgid: None,
+            current_rss_bytes: None,
         }
     }
 
@@ -35,6 +39,9 @@ impl Reservation {
         };
         if let Some(pgid) = self.pgid {
             text.push_str(&format!("pgid={pgid}\n"));
+        }
+        if let Some(rss) = self.current_rss_bytes {
+            text.push_str(&format!("rss={rss}\n"));
         }
         text
     }
@@ -55,6 +62,7 @@ impl Reservation {
             pgid: value("pgid")
                 .and_then(|pgid| pgid.parse::<u32>().ok())
                 .filter(|pgid| *pgid > 1),
+            current_rss_bytes: value("rss").and_then(|rss| rss.parse::<u64>().ok()),
         })
     }
 }

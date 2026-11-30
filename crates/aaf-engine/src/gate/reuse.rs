@@ -187,6 +187,7 @@ pub(crate) fn reusable_receipt(data_dir: &Path, key: &[u8], asked: &Asked<'_>) -
 
 /// Probes the cross-worktree common receipt cache for an exact tree fingerprint
 /// and base commit without checking out a working tree.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn probe_common_receipt(
     data_dir: &Path,
     repo_root: &Path,
@@ -195,8 +196,9 @@ pub(crate) fn probe_common_receipt(
     tree_fp: &str,
     base_sha: &str,
     require_independent_approval: bool,
+    proof_needed: bool,
 ) -> Option<Receipt> {
-    if cfg.proof.required {
+    if proof_needed {
         return None;
     }
     let key = aaf_fp::load_key(data_dir).ok()?;

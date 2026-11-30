@@ -62,7 +62,7 @@ pub(crate) fn is_valid_binary(path: &Path) -> bool {
     binary_stamp(path).is_some_and(|s| s.len >= MIN_BINARY_BYTES)
 }
 
-pub(super) struct BinaryWatch {
+pub(crate) struct BinaryWatch {
     path: PathBuf,
     initial: FileStamp,
     detected: AtomicBool,
@@ -72,7 +72,7 @@ pub(super) struct BinaryWatch {
 impl BinaryWatch {
     /// Captures the current executable's identity ONLY when launched under
     /// `ui-supervisor` (`AAF_SUPERVISED=1`). Returns `None` for manual runs.
-    pub(super) fn capture_if_supervised() -> Option<Self> {
+    pub(crate) fn capture_if_supervised() -> Option<Self> {
         if std::env::var(ENV_SUPERVISED).ok().as_deref() != Some("1") {
             return None;
         }
@@ -80,7 +80,7 @@ impl BinaryWatch {
         Self::at_path(path)
     }
 
-    fn at_path(path: PathBuf) -> Option<Self> {
+    pub(crate) fn at_path(path: PathBuf) -> Option<Self> {
         let initial = binary_stamp(&path)?;
         Some(Self {
             path,
@@ -94,7 +94,7 @@ impl BinaryWatch {
     /// (works in both `Mode::Drain` and `Mode::Auto`): checks disk at most
     /// once per `CHECK_INTERVAL` and latches `true` once a stable replacement
     /// is observed so active jobs drain cleanly and no new jobs start.
-    pub(super) fn should_recycle(&self) -> bool {
+    pub(crate) fn should_recycle(&self) -> bool {
         self.should_recycle_with(CHECK_INTERVAL, STABILITY_WAIT, MIN_BINARY_BYTES)
     }
 

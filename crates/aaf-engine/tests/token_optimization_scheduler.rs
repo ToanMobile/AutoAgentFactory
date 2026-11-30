@@ -186,6 +186,8 @@ fn make_critique_json(
         ("PLAN-SEC", true),
         ("PLAN-TEST", ac2_pass),
         ("PLAN-ROLLBACK", true),
+        ("PLAN-FEASIBILITY", true),
+        ("PLAN-COMPLETENESS", true),
     ]
     .into_iter()
     .map(|(id, pass)| {
@@ -247,12 +249,14 @@ fn plan_debate_scheduler_enforces_stage_max_turns_and_repair_prior() {
             path: "src/parser.rs".into(),
             responsibility: "Reject empty input".into(),
             risk: "low".into(),
+            ..Default::default()
         }],
         red_green_tests: vec![RedGreenTestPlan {
             ac_ref: "AC-1".into(),
             test_path: "tests/parser.rs".into(),
             red_condition: "empty input panics".into(),
             green_condition: "returns Err".into(),
+            ..Default::default()
         }],
         invariants_and_edge_cases: vec!["whitespace-only input".into()],
         dispositions: vec![],
@@ -265,6 +269,7 @@ fn plan_debate_scheduler_enforces_stage_max_turns_and_repair_prior() {
         test_path: "tests/parser.rs".into(),
         red_condition: "valid input rejected".into(),
         green_condition: "valid input succeeds".into(),
+        ..Default::default()
     });
     plan_r2.dispositions.push(PlanDisposition {
         issue_id: "ISS-1".into(),

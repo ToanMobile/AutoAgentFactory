@@ -24,6 +24,11 @@ pub(super) enum ShellInput<'a> {
 }
 
 pub(super) fn shell_input(words: &[Tok]) -> ShellInput<'_> {
+    let shell_name = words
+        .first()
+        .map(|t| fold_name(&t.text))
+        .unwrap_or_default();
+    let zsh_glued_opt = shell_name == "zsh";
     let (mut command, mut stdin) = (false, false);
     let mut at = 1;
     while let Some(word) = words.get(at).map(|tok| tok.text.as_str()) {
@@ -43,11 +48,30 @@ pub(super) fn shell_input(words: &[Tok]) -> ShellInput<'_> {
             continue;
         }
         let set = word.starts_with('-');
-        command |= set && flags.contains('c');
-        stdin |= set && flags.contains('s');
-        // `-o pipefail`, `+O extglob`: the option name is the next word.
-        if flags.contains(['o', 'O']) {
-            at += 1;
+        if zsh_glued_opt {
+            if let Some(opt_pos) = flags.find(['o', 'O']) {
+                let before = &flags[..opt_pos];
+                command |= set && before.contains('c');
+                stdin |= set && before.contains('s');
+                if opt_pos + 1 == flags.len() {
+                    at += 1;
+                }
+            } else {
+                command |= set && flags.contains('c');
+                stdin |= set && flags.contains('s');
+            }
+        } else {
+            // POSIX/bash/dash: flags after `o`/`O` remain active flags, and each `o`/`O`
+            // consumes the next word as its option name (e.g. `bash -oc pipefail '...'`,
+            // `bash -oo pipefail errexit -c '...'`).
+            for ch in flags.chars() {
+                match ch {
+                    'c' if set => command = true,
+                    's' if set => stdin = true,
+                    'o' | 'O' => at += 1,
+                    _ => {}
+                }
+            }
         }
     }
     match words.get(at) {

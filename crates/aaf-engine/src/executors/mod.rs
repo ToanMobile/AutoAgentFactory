@@ -421,9 +421,13 @@ pub(crate) fn run_confined_with_tail(
         }
     }
 
-    let mut output = pty::run_pty(
+    let idle_timeout = (request.timeout_secs >= 120
+        && matches!(executor, "claude" | "claude_code" | "codex"))
+    .then(|| Duration::from_secs(((request.timeout_secs * 2) / 3).clamp(120, 900)));
+    let mut output = pty::run_pty_with_idle(
         &spec,
         Duration::from_secs(request.timeout_secs),
+        idle_timeout,
         tail_bytes,
         on_line,
     )?;

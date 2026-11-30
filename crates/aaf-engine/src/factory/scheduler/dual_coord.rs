@@ -248,6 +248,16 @@ impl Scheduler<'_> {
             return Ok(());
         };
         let plan_hash = plan_opt.map_or_else(String::new, |(_, hash)| hash);
+        let Some(short_circuit) = self.try_dual(
+            &job.task_id,
+            dual_audit::pre_dual_hard_scope_rework(self.deps, &job, &receipt),
+        ) else {
+            return Ok(());
+        };
+        if let Some(next) = short_circuit {
+            self.apply_dual_done_next(job.task_id, next);
+            return Ok(());
+        }
         let Some((missing, existing_partials)) = self.try_dual(
             &job.task_id,
             dual_audit::missing_reviewers(self.deps, &job, &receipt, &plan_hash),
@@ -484,6 +494,45 @@ impl Scheduler<'_> {
         }
     }
 
+    fn apply_dual_done_next(&mut self, task_id: String, next: Next) {
+        match next {
+            Next::Ready => {
+                self.clear_gating(&task_id);
+                self.clear_restarts_for_task(&task_id);
+                self.state.clear_retry_counters(&task_id);
+                self.summary.requeued.push(task_id);
+            }
+            Next::Blocked => {
+                self.clear_gating(&task_id);
+                self.state.clear_retry_counters(&task_id);
+                self.push_blocked_unique(task_id);
+            }
+            Next::Unblock {
+                task_id: uid,
+                worktree,
+                signal,
+            } => {
+                self.state.clear_retry_counters(&uid);
+                self.state.jobs.push_front(Job::Unblock {
+                    job: GateJob {
+                        task_id: uid,
+                        worktree,
+                        audited: false,
+                        cached_receipt: None,
+                    },
+                    signal,
+                    needs_account: false,
+                });
+            }
+            _ => {
+                self.block_dual_infra(
+                    &task_id,
+                    "unexpected Next variant from finalize_dual_review",
+                );
+            }
+        }
+    }
+
     fn finish_dual_review(
         &mut self,
         job: GateJob,
@@ -512,39 +561,8 @@ impl Scheduler<'_> {
                     self.block_dual_infra(&task_id, &err.to_string());
                 }
             }
-            DualFinalizeResult::Done(Next::Ready) => {
-                self.clear_gating(&task_id);
-                self.clear_restarts_for_task(&task_id);
-                self.state.clear_retry_counters(&task_id);
-                self.summary.requeued.push(task_id);
-            }
-            DualFinalizeResult::Done(Next::Blocked) => {
-                self.clear_gating(&task_id);
-                self.state.clear_retry_counters(&task_id);
-                self.push_blocked_unique(task_id);
-            }
-            DualFinalizeResult::Done(Next::Unblock {
-                task_id: uid,
-                worktree,
-                signal,
-            }) => {
-                self.state.clear_retry_counters(&uid);
-                self.state.jobs.push_front(Job::Unblock {
-                    job: GateJob {
-                        task_id: uid,
-                        worktree,
-                        audited: false,
-                        cached_receipt: None,
-                    },
-                    signal,
-                    needs_account: false,
-                });
-            }
-            DualFinalizeResult::Done(_) => {
-                self.block_dual_infra(
-                    &task_id,
-                    "unexpected Next variant from finalize_dual_review",
-                );
+            DualFinalizeResult::Done(other) => {
+                self.apply_dual_done_next(task_id, other);
             }
             DualFinalizeResult::NeedsAdjudication {
                 pass_reviewer_id,

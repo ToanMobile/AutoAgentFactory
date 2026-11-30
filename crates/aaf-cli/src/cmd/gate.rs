@@ -75,7 +75,11 @@ pub(crate) fn progress_line(event: &Progress<'_>) -> String {
                         .to_string()
                 }
                 Busy::NotEnoughMemory { free, needed } => match free {
-                    Some(free) => format!("needs {} MB free, {} MB are", needed / MB, free / MB),
+                    Some(free) => format!(
+                        "needs {} MB free, {} MB available net after active reservations",
+                        needed / MB,
+                        free / MB
+                    ),
                     None => format!("needs {} MB free, free memory unreadable", needed / MB),
                 },
                 Busy::Orphaned { pgid } => format!(

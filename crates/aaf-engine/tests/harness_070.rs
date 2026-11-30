@@ -24,13 +24,13 @@ fn schema_v8_migrates_idempotently_and_enforces_cap_and_prune() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("aaf.db");
     let db = Db::open(&db_path).unwrap();
-    assert_eq!(SCHEMA_VERSION, 8);
-    assert_eq!(db.schema_version(), 8);
+    const { assert!(SCHEMA_VERSION >= 9) };
+    assert_eq!(db.schema_version(), SCHEMA_VERSION);
 
     // Re-opening is an idempotent no-op.
     drop(db);
     let db = Db::open(&db_path).unwrap();
-    assert_eq!(db.schema_version(), 8);
+    assert_eq!(db.schema_version(), SCHEMA_VERSION);
 
     let now = 200 * 86_400;
     // Insert 205 rows -> automatic eviction caps total rows at MAX_MEMORIES_PER_REPO (200).

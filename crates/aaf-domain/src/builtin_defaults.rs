@@ -147,6 +147,7 @@ pub struct RunConfigRaw {
     effort: String,
     env_pass: Vec<String>,
     max_open_review: u32,
+    max_turns: Option<u32>,
 }
 
 impl Default for RunConfigRaw {
@@ -163,6 +164,7 @@ impl Default for RunConfigRaw {
             effort: d.effort,
             env_pass: d.env_pass,
             max_open_review: d.max_open_review,
+            max_turns: d.max_turns,
         }
     }
 }
@@ -189,6 +191,7 @@ impl From<RunConfigRaw> for crate::config::RunConfig {
             effort: raw.effort,
             env_pass: raw.env_pass,
             max_open_review: raw.max_open_review,
+            max_turns: raw.max_turns,
         }
     }
 }
@@ -330,6 +333,7 @@ mod tests {
         assert_eq!(repo.run.auto_merge, d.run.auto_merge);
         assert_eq!(repo.run.land.auto_lands(), d.run.auto_merge);
         assert_eq!(repo.run.max_parallel, d.run.max_parallel);
+        assert_eq!(repo.run.max_turns, Some(45));
         assert_eq!(repo.cross_audit.executor, d.cross_audit.executor);
         assert_eq!(repo.pipeline.plan_stage, d.pipeline.plan_stage);
         assert_eq!(repo.gate.red_green_oracle, d.gate.red_green_oracle);
@@ -343,9 +347,14 @@ mod tests {
         .unwrap();
         assert_eq!(global.telegram.enabled, d.telegram.enabled);
 
-        let repo = parse_repo_with("[run]\nauto_merge = false\nmax_parallel = 3\n", true).unwrap();
+        let repo = parse_repo_with(
+            "[run]\nauto_merge = false\nmax_parallel = 3\nmax_turns = 0\n",
+            true,
+        )
+        .unwrap();
         assert!(!repo.run.auto_merge && !repo.run.land.auto_lands());
         assert_eq!(repo.run.max_parallel, 3);
+        assert_eq!(repo.run.max_turns, Some(0));
         let repo = parse_repo_with("[run]\nland = \"pr\"\n", true).unwrap();
         assert!(
             !repo.run.auto_merge,

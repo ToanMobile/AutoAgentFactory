@@ -419,16 +419,60 @@ pub(crate) fn run_adjudicate_turn(
             &task,
             tree,
             prompt,
-            schema,
+            schema.clone(),
             DUAL_ADJUDICATE_MAX_TURNS,
             grant,
         )? {
             Ok((rid, out)) => {
                 let raw = if out.succeeded() { &out.final_text } else { "" };
-                Ok(Ok((
-                    rid,
-                    evaluate_adjudication(raw, findings, &diff, &tree.path),
-                )))
+                let mut res = evaluate_adjudication(raw, findings, &diff, &job.worktree.path);
+                let invalid_json = res
+                    .upheld_reasons
+                    .first()
+                    .is_some_and(|r| r.starts_with("adjudication invalid (fail-closed CONCUR):"));
+                if out.succeeded()
+                    && !raw.trim().is_empty()
+                    && invalid_json
+                    && worker::ensure_budget(deps, &task.root_id)?.check() == BudgetCheck::Ok
+                {
+                    let reason = res
+                        .upheld_reasons
+                        .first()
+                        .map(String::as_str)
+                        .unwrap_or("invalid JSON");
+                    let repair_prompt = format!(
+                        "READ-ONLY ADJUDICATION JSON FORMAT REPAIR ONLY. Do NOT call any tools \
+                         and reply with ONE strict JSON object matching:\n{schema}\n\
+                         {PRIOR_BEGIN}\nParse error: {}\n{}\n{PRIOR_END}\n",
+                        neutralise(reason),
+                        neutralise(&clip_repair_prior(raw, DUAL_REPAIR_PRIOR_CHARS)),
+                    );
+                    if let Ok(Ok((rid2, repair_out))) = run_clean_turn(
+                        deps,
+                        target,
+                        &task,
+                        tree,
+                        repair_prompt,
+                        schema.clone(),
+                        DUAL_COMPACT_REPAIR_MAX_TURNS,
+                        grant,
+                    ) {
+                        let raw2 = if repair_out.succeeded() {
+                            &repair_out.final_text
+                        } else {
+                            ""
+                        };
+                        let res2 = evaluate_adjudication(raw2, findings, &diff, &job.worktree.path);
+                        let still_invalid = res2.upheld_reasons.first().is_some_and(|r| {
+                            r.starts_with("adjudication invalid (fail-closed CONCUR):")
+                        });
+                        if !still_invalid {
+                            res = res2;
+                            return Ok(Ok((rid2, res)));
+                        }
+                    }
+                }
+                Ok(Ok((rid, res)))
             }
             Err(next) => Ok(Err(next)),
         }

@@ -22,6 +22,16 @@ pub const MAX_PLAN_CONTRACT_BYTES: usize = 32 * 1024;
 /// neither Tier 1 nor Tier 2 explicitly sets `spike_factor`.
 pub const DEFAULT_SPIKE_FACTOR: u32 = 4;
 
+/// Canonical IDs of the 6 built-in coding-agent CLI executors supported by the engine.
+pub const BUILTIN_EXECUTOR_IDS: [&str; 6] = [
+    "claude",
+    "codex",
+    "gemini",
+    "opencode",
+    "antigravity",
+    "grok",
+];
+
 /// Maximum length of a [`ReviewerConfig::id`] in bytes.
 const MAX_REVIEWER_ID_LEN: usize = 64;
 
@@ -242,21 +252,29 @@ impl TaskTier {
 }
 
 /// One planned file modification in a [`PlanContract`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanFileChange {
     pub path: String,
     pub responsibility: String,
     #[serde(default)]
     pub risk: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub optional: bool,
 }
 
 /// One planned RED -> GREEN test case in a [`PlanContract`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RedGreenTestPlan {
     pub ac_ref: String,
     pub test_path: String,
     pub red_condition: String,
     pub green_condition: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub existing_unchanged: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// Author response action to a prior-round challenger issue.
@@ -363,6 +381,8 @@ pub enum PlanCritiqueVerdict {
     Converged,
     #[serde(rename = "REVISE")]
     Revise,
+    #[serde(rename = "NEEDS_HUMAN")]
+    NeedsHuman,
 }
 
 /// Structured critique returned by the Plan Challenger.

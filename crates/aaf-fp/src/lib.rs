@@ -31,7 +31,7 @@ pub use signed::{
     check_store_receipt, check_store_receipt_in, clear_audits_for_repo, common_receipt_path,
     load_key, load_or_create_key, partial_audit_path, proof_path, read_approval,
     read_audit_verdict, read_common_receipt, read_partial_audit, read_proof, read_receipt,
-    receipt_path, remove_common_receipt, sign, sign_tagged, verify, verify_tagged, write_approval,
+    receipt_path, remove_common_receipt, sign_tagged, verify_tagged, write_approval,
     write_audit_verdict, write_common_receipt, write_partial_audit, write_proof, write_receipt,
 };
 pub use tools::{find_program, program, repository_dirs, resolve_programs};

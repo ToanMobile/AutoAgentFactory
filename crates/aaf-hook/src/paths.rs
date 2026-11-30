@@ -314,12 +314,22 @@ pub fn is_inside(path: &Path, dir: &Path) -> bool {
 }
 
 const SUFFIXES: &[&str] = &[".keystore", ".jks", ".p12", ".mobileprovision"];
-const NAMES: &[&str] = &["google-services.json", "googleservice-info.plist"];
+const NAMES: &[&str] = &[
+    "google-services.json",
+    "googleservice-info.plist",
+    ".mcp.json",
+];
 const NESTED: &[(&str, &str)] = &[
     (".autofactory", "config.toml"),
     (".autofactory", "memory.md"),
     (".claude", "settings.json"),
     (".claude", "settings.local.json"),
+    (".codex", "config.toml"),
+    (".codex", "hooks.json"),
+    (".gemini", "settings.json"),
+    (".gemini", "settings.local.json"),
+    (".grok", "config.toml"),
+    (".grok", "auth.json"),
 ];
 
 /// Names a glob could expand to, one per protected pattern.
@@ -479,7 +489,10 @@ const PROTECTED_GLOBS: &[&str] = &[
     "*.mobileprovision",
     "google-services.json",
     "googleservice-info.plist",
+    ".mcp.json",
     "config.toml",
+    "hooks.json",
+    "auth.json",
     "settings.json",
     "settings.local.json",
 ];

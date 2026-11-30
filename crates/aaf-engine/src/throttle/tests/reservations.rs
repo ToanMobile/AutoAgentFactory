@@ -208,3 +208,25 @@ fn second_command_waits_in_admit_until_the_first_is_done() {
     assert!(second.waited_secs >= 3);
     assert!(first.lock().unwrap().is_none());
 }
+
+#[test]
+fn self_reported_rss_in_reservation_provides_headroom_when_group_rss_is_unreadable() {
+    let data = TempDir::new().unwrap();
+    let mut first = try_acquire(data.path(), 2, measured(4), &|| Some(64 * GIB))
+        .unwrap()
+        .unwrap();
+    first.record_pgid(88);
+    first.record_rss(4 * GIB);
+    let rec = read_reservation(data.path(), 0).unwrap();
+    assert_eq!(rec.current_rss_bytes, Some(4 * GIB));
+
+    // Reserve of slot 0 is 5 GiB, self-reported RSS is 4 GiB -> only 1 GiB
+    // outstanding headroom needed when OS group_rss probe returns None.
+    // Another 4 GiB job (5 GiB needed) fits inside 6 GiB free (6 - 1 = 5 >= 5),
+    // whereas without self-reported RSS it would think 5 GiB is outstanding.
+    assert_eq!(attempt(&data, measured(4), 6 * GIB, None), Ok(1));
+
+    // Self-reported RSS higher than reserved_bytes clamps cleanly at reserved_bytes.
+    first.record_rss(8 * GIB);
+    assert_eq!(attempt(&data, measured(4), 5 * GIB, None), Ok(1));
+}

@@ -44,6 +44,7 @@ fn make_plan(files: Vec<&str>, tests: Vec<(&str, &str)>, tier: &str) -> PlanCont
                 path: p.to_string(),
                 responsibility: "implement".to_string(),
                 risk: "low".to_string(),
+                ..Default::default()
             })
             .collect(),
         invariants_and_edge_cases: vec!["no path traversal".to_string()],
@@ -54,6 +55,7 @@ fn make_plan(files: Vec<&str>, tests: Vec<(&str, &str)>, tier: &str) -> PlanCont
                 test_path: tp.to_string(),
                 red_condition: "fails before".to_string(),
                 green_condition: "passes after".to_string(),
+                ..Default::default()
             })
             .collect(),
         dispositions: vec![],
@@ -69,7 +71,14 @@ fn passing_checklist(ac_count: usize) -> Vec<PlanChecklistItem> {
             evidence: "covered".to_string(),
         })
         .collect();
-    for id in ["PLAN-SCOPE", "PLAN-SEC", "PLAN-TEST", "PLAN-ROLLBACK"] {
+    for id in [
+        "PLAN-SCOPE",
+        "PLAN-SEC",
+        "PLAN-TEST",
+        "PLAN-ROLLBACK",
+        "PLAN-FEASIBILITY",
+        "PLAN-COMPLETENESS",
+    ] {
         list.push(PlanChecklistItem {
             id: id.to_string(),
             pass: true,
@@ -408,4 +417,76 @@ fn prompt_framing_strips_debate_fields_and_neutralises_delimiters() {
     let chal = build_challenger_prompt(&task, 1, &plan, &[], &[], &ctx);
     assert_eq!(chal.matches("<<<AAF_UNTRUSTED_PLAN_END>>>").count(), 1);
     assert!(chal.contains("PLAN-AC-1") && chal.contains("PLAN-ROLLBACK"));
+    assert!(chal.contains("PLAN-FEASIBILITY") && chal.contains("PLAN-COMPLETENESS"));
+}
+
+#[test]
+fn plan_debate_enforces_open_questions_needs_human_multi_ac_and_non_doc_tests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = RepoConfig::default();
+    let task = make_task(Priority::P1, vec!["Add API", "Add validation"]);
+
+    // 1. Multi-AC ref ("AC-1, AC-2") satisfies both AC-1 and AC-2, while doc test_path on code task fails.
+    let mut doc_test_plan = make_plan(
+        vec!["src/api.rs"],
+        vec![("AC-1, AC-2", "docs/test.md")],
+        "M",
+    );
+    let critique = PlanCritique {
+        checklist: passing_checklist(2),
+        resolved_from_previous: vec![],
+        issues: vec![],
+        verdict: PlanCritiqueVerdict::Converged,
+    };
+    let ev_doc = evaluate_critique(
+        &task,
+        tmp.path(),
+        &cfg,
+        1,
+        &doc_test_plan,
+        &critique,
+        &[],
+        &[],
+    );
+    assert!(!ev_doc.converged);
+    assert!(
+        ev_doc
+            .failed_checks
+            .iter()
+            .any(|c| c.contains("documentation"))
+    );
+
+    doc_test_plan.red_green_tests[0].test_path = "tests/api_test.rs".to_string();
+    let ev_ok = evaluate_critique(
+        &task,
+        tmp.path(),
+        &cfg,
+        1,
+        &doc_test_plan,
+        &critique,
+        &[],
+        &[],
+    );
+    assert!(ev_ok.converged, "expected convergence: {ev_ok:?}");
+
+    // 2. Non-empty open_questions prevents silent convergence and triggers needs_human.
+    let mut open_q_plan = doc_test_plan.clone();
+    open_q_plan.open_questions = vec!["Which endpoint path?".to_string()];
+    let ev_q = evaluate_critique(
+        &task,
+        tmp.path(),
+        &cfg,
+        1,
+        &open_q_plan,
+        &critique,
+        &[],
+        &[],
+    );
+    assert!(!ev_q.converged && ev_q.needs_human);
+
+    // 3. Explicit NEEDS_HUMAN verdict blocks convergence immediately.
+    let mut nh = critique;
+    nh.verdict = PlanCritiqueVerdict::NeedsHuman;
+    let ev_nh = evaluate_critique(&task, tmp.path(), &cfg, 1, &doc_test_plan, &nh, &[], &[]);
+    assert!(!ev_nh.converged && ev_nh.needs_human);
 }

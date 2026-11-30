@@ -16,7 +16,7 @@ use crate::cross_audit::evaluate_score_gate;
 /// 0-P0/P1 split to qualify for Cross-Adjudication instead of immediate Rework.
 pub const SCORE_ADJUDICATE_FLOOR: u8 = 70;
 
-fn all_criteria_above_floor(scores: &[aaf_domain::gate::GoldenScore]) -> bool {
+pub(super) fn all_criteria_above_floor(scores: &[aaf_domain::gate::GoldenScore]) -> bool {
     scores.len() == 7 && scores.iter().all(|s| s.score >= SCORE_ADJUDICATE_FLOOR)
 }
 

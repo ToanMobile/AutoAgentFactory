@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use aaf_engine::executors::pty::{CommandSpec, PtyOutput, run_pty};
+use aaf_engine::executors::pty::{CommandSpec, PtyOutput, run_pty, run_pty_with_idle};
 use aaf_engine::executors::reaper;
 
 fn sh(script: &str) -> CommandSpec {
@@ -156,4 +156,35 @@ fn background_job_left_by_a_finished_child_is_killed() {
     assert!(!out.timed_out);
     assert_eq!(out.exit_code, Some(0));
     assert_gone(child_pid(&out.tail));
+}
+
+#[test]
+fn idle_timeout_and_repeated_loop_watchdogs_terminate_stalled_children() {
+    let idle = run_pty_with_idle(
+        &sh("echo started; sleep 30"),
+        Duration::from_secs(30),
+        Some(Duration::from_millis(450)),
+        4096,
+        None,
+    )
+    .unwrap();
+    assert!(idle.timed_out);
+    assert_eq!(idle.exit_code, None);
+    assert!(idle.tail.contains("stream idle timeout"), "{:?}", idle.tail);
+
+    let looped = run_pty_with_idle(
+        &sh("yes 'repeated-watchdog-error-line'"),
+        Duration::from_secs(30),
+        None,
+        4096,
+        None,
+    )
+    .unwrap();
+    assert!(looped.timed_out);
+    assert_eq!(looped.exit_code, None);
+    assert!(
+        looped.tail.contains("repeated-output loop"),
+        "{:?}",
+        looped.tail
+    );
 }

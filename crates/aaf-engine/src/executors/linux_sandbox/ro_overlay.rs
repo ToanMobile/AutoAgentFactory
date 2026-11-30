@@ -193,7 +193,7 @@ impl<'a> RoOverlay<'a> {
         worktree: Option<&Path>,
         is_primary_checkout: bool,
     ) -> Result<(), String> {
-        for rel in ["hooks", "refs/aaf", "config", "config.worktree"] {
+        for rel in ["hooks", "refs/aaf", "config", "config.worktree", "modules"] {
             self.protect_existing(&git_dir.join(rel))?;
         }
         for rel in ["commondir", "info/exclude", "packed-refs"] {
@@ -235,7 +235,14 @@ impl<'a> RoOverlay<'a> {
                 children.sort();
                 for child in children {
                     push_flag_path(self.argv, self.bound_rw, "--bind", &child)?;
-                    for rel in ["hooks", "config", "config.worktree", "commondir", "gitdir"] {
+                    for rel in [
+                        "hooks",
+                        "config",
+                        "config.worktree",
+                        "commondir",
+                        "gitdir",
+                        "modules",
+                    ] {
                         self.protect_existing(&child.join(rel))?;
                     }
                     if !is_primary_checkout {

@@ -402,37 +402,45 @@ fn regate(
     }))
 }
 
-fn plans_share_files(parent: &Task, plans: &[SubtaskPlan]) -> bool {
-    if plans.len() < 2 {
+fn extract_plan_paths(plan: &SubtaskPlan) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for token in plan
+        .title
+        .split_whitespace()
+        .chain(plan.description.split_whitespace())
+    {
+        let trimmed = token.trim_matches(|c: char| {
+            matches!(
+                c,
+                '`' | '\'' | '"' | ',' | ';' | ':' | '(' | ')' | '[' | ']' | '.'
+            )
+        });
+        if trimmed.contains('/')
+            && trimmed.contains('.')
+            && !trimmed.starts_with("http")
+            && !trimmed.starts_with('/')
+            && let Ok(norm) = super::schedule_order::normalize_scope(trimmed)
+            && seen.insert(norm.clone())
+        {
+            paths.push(norm);
+        }
+    }
+    paths
+}
+
+fn plans_share_files(parent: &Task, per_plan_paths: &[Vec<String>]) -> bool {
+    if per_plan_paths.len() < 2 {
         return false;
     }
-    if !parent.scope_paths.is_empty() {
+    // Only fall back to sequential chaining on a scoped parent if at least one
+    // subtask lacks distinct file paths; otherwise compare extracted paths.
+    if !parent.scope_paths.is_empty() && per_plan_paths.iter().any(Vec::is_empty) {
         return true;
     }
-    let mut seen = std::collections::HashSet::new();
-    for plan in plans {
-        let mut plan_paths = std::collections::HashSet::new();
-        for token in plan
-            .title
-            .split_whitespace()
-            .chain(plan.description.split_whitespace())
-        {
-            let trimmed = token.trim_matches(|c: char| {
-                matches!(
-                    c,
-                    '`' | '\'' | '"' | ',' | ';' | ':' | '(' | ')' | '[' | ']' | '.'
-                )
-            });
-            if trimmed.contains('/')
-                && trimmed.contains('.')
-                && !trimmed.starts_with("http")
-                && !trimmed.starts_with('/')
-            {
-                plan_paths.insert(trimmed.to_string());
-            }
-        }
-        for path in plan_paths {
-            if !seen.insert(path) {
+    for i in 0..per_plan_paths.len() {
+        for j in (i + 1)..per_plan_paths.len() {
+            if super::schedule_order::scopes_overlap(&per_plan_paths[i], &per_plan_paths[j]) {
                 return true;
             }
         }
@@ -440,9 +448,32 @@ fn plans_share_files(parent: &Task, plans: &[SubtaskPlan]) -> bool {
     false
 }
 
+fn can_narrow_subtask_scopes(
+    parent: &Task,
+    per_plan_paths: &[Vec<String>],
+    chain_sequentially: bool,
+) -> bool {
+    let all_within_parent = parent.scope_paths.is_empty()
+        || per_plan_paths.iter().all(|paths| {
+            paths.iter().all(|child_path| {
+                let cp = child_path.trim_end_matches('/').to_ascii_lowercase();
+                parent.scope_paths.iter().any(|par| {
+                    let pp = par.trim_end_matches('/').to_ascii_lowercase();
+                    cp == pp || cp.starts_with(&format!("{pp}/"))
+                })
+            })
+        });
+    per_plan_paths.len() >= 2
+        && !chain_sequentially
+        && all_within_parent
+        && per_plan_paths.iter().all(|p| !p.is_empty())
+}
+
 fn spawn_subtasks(deps: &Deps, parent: &Task, plans: Vec<SubtaskPlan>) -> PortResult<()> {
     let existing = deps.store.children_of(&parent.id)?.len();
-    let chain_sequentially = plans_share_files(parent, &plans);
+    let per_plan_paths: Vec<Vec<String>> = plans.iter().map(extract_plan_paths).collect();
+    let chain_sequentially = plans_share_files(parent, &per_plan_paths);
+    let can_narrow_scopes = can_narrow_subtask_scopes(parent, &per_plan_paths, chain_sequentially);
     let mut prev_id: Option<String> = None;
     for (index, plan) in plans.into_iter().enumerate() {
         let mut id = format!("{}-s{}", parent.id, existing + index + 1);
@@ -454,8 +485,11 @@ fn spawn_subtasks(deps: &Deps, parent: &Task, plans: Vec<SubtaskPlan>) -> PortRe
             description: plan.description,
             acceptance: plan.acceptance,
         };
-        let child = Task::new_subtask(id, parent, plan.title, spec, deps.now())
+        let mut child = Task::new_subtask(id, parent, plan.title, spec, deps.now())
             .map_err(|e| aaf_domain::ports::PortError::Invalid(e.to_string()))?;
+        if can_narrow_scopes {
+            child.scope_paths = per_plan_paths[index].clone();
+        }
         deps.store.insert_task(&child)?;
         deps.store.add_dep(&parent.id, &child.id)?;
         if chain_sequentially && let Some(ref prev) = prev_id {
@@ -593,4 +627,101 @@ pub(crate) fn root_succeeded(deps: &Deps, task: &Task) -> PortResult<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use aaf_domain::task::{ImmutableSpec, Priority};
+
+    use super::*;
+
+    fn sub(title: &str, desc: &str) -> SubtaskPlan {
+        SubtaskPlan {
+            title: title.to_string(),
+            description: desc.to_string(),
+            acceptance: vec!["ok".to_string()],
+        }
+    }
+
+    #[test]
+    fn plans_share_files_allows_disjoint_subtasks_even_when_parent_has_scope() {
+        let mut parent = Task::new_root(
+            "p-1",
+            "/repo",
+            "split",
+            ImmutableSpec {
+                description: "d".to_string(),
+                acceptance: vec!["a".to_string()],
+            },
+            Priority::P1,
+            1,
+        );
+        parent.scope_paths = vec!["src".to_string()];
+
+        let disjoint = [
+            sub("Fix alpha", "Edit `src/alpha.rs` cleanly"),
+            sub("Fix beta", "Update `src/beta.rs` tests"),
+        ];
+        let disjoint_paths: Vec<Vec<String>> = disjoint.iter().map(extract_plan_paths).collect();
+        assert!(!plans_share_files(&parent, &disjoint_paths));
+
+        let overlapping = [
+            sub("Fix alpha", "Edit `src/shared/a.rs` cleanly"),
+            sub("Fix dir", "Update `src/shared/a.rs` tests"),
+        ];
+        let overlap_paths: Vec<Vec<String>> = overlapping.iter().map(extract_plan_paths).collect();
+        assert!(plans_share_files(&parent, &overlap_paths));
+
+        let unscoped_child = [
+            sub("Fix alpha", "Edit `src/alpha.rs` cleanly"),
+            sub("General cleanup", "Clean things up"),
+        ];
+        let unscoped_paths: Vec<Vec<String>> =
+            unscoped_child.iter().map(extract_plan_paths).collect();
+        assert!(plans_share_files(&parent, &unscoped_paths));
+    }
+
+    #[test]
+    fn narrow_subtask_scopes_never_widens_parent_scope_paths() {
+        let mut parent = Task::new_root(
+            "t-scope-parent",
+            "/repo",
+            "Scoped parent",
+            ImmutableSpec {
+                description: "Parent work".to_string(),
+                acceptance: vec!["ok".to_string()],
+            },
+            Priority::P1,
+            1,
+        );
+        parent.scope_paths = vec!["src".to_string()];
+
+        let sub = |title: &str, desc: &str| SubtaskPlan {
+            title: title.to_string(),
+            description: desc.to_string(),
+            acceptance: vec!["ok".to_string()],
+        };
+
+        // Any child referencing a file outside parent's `src` disables narrowing.
+        let outside_paths: Vec<Vec<String>> = [
+            sub("Child A", "Update `src/a.rs` and `crates/other/lib.rs`"),
+            sub("Child B", "Update `src/b.rs` cleanly"),
+        ]
+        .iter()
+        .map(extract_plan_paths)
+        .collect();
+        assert!(!plans_share_files(&parent, &outside_paths));
+        assert!(!can_narrow_subtask_scopes(&parent, &outside_paths, false));
+
+        // Strictly inside `src`: narrowing is permitted.
+        let inside_paths: Vec<Vec<String>> = [
+            sub("Child A", "Update `src/a.rs` cleanly"),
+            sub("Child B", "Update `src/b.rs` cleanly"),
+        ]
+        .iter()
+        .map(extract_plan_paths)
+        .collect();
+        assert!(!plans_share_files(&parent, &inside_paths));
+        assert!(can_narrow_subtask_scopes(&parent, &inside_paths, false));
+    }
 }

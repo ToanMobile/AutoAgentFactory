@@ -73,21 +73,41 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<Vec<u8>> {
     rx
 }
 
-/// Sends SIGKILL to the child's entire process group on Unix so git helpers
-/// (ssh, credential helpers, hook scripts) are terminated with it, then falls
-/// back to `child.kill()`. Uses `/bin/kill` because `unsafe_code = "forbid"`.
+/// Sends SIGTERM gracefully first, waits briefly so git can release locks, then
+/// sends SIGKILL to the child's process group on Unix and calls `child.kill()`.
 fn kill_process_group(child: &mut Child) {
     #[cfg(unix)]
     {
         let group = format!("-{}", child.id());
+        let _ = Command::new("/bin/kill")
+            .args(["-TERM", "--", &group])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let grace_end = Instant::now() + Duration::from_millis(250);
+        let mut child_exited = false;
+        while Instant::now() < grace_end {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                child_exited = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
         let _ = Command::new("/bin/kill")
             .args(["-KILL", "--", &group])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        if !child_exited {
+            let _ = child.kill();
+        }
     }
-    let _ = child.kill();
+    #[cfg(not(unix))]
+    {
+        let _ = child.kill();
+    }
 }
 
 /// The sleep before the next exit check of a call running for `elapsed`,

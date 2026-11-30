@@ -380,8 +380,16 @@ pub fn parse_and_validate_dual_review_with_spec(
         let hunks = parse_diff_hunks_with_truncation(vis_diff, trunc);
         let planned: BTreeSet<String> = plan
             .map(|p| {
-                let f = p.files_to_change.iter().map(|x| x.path.as_str());
-                let t = p.red_green_tests.iter().map(|x| x.test_path.as_str());
+                let f = p
+                    .files_to_change
+                    .iter()
+                    .filter(|x| !x.optional)
+                    .map(|x| x.path.as_str());
+                let t = p
+                    .red_green_tests
+                    .iter()
+                    .filter(|x| !x.existing_unchanged)
+                    .map(|x| x.test_path.as_str());
                 f.chain(t)
                     .filter_map(|s| normalize_repo_path(s).ok())
                     .collect()

@@ -479,12 +479,15 @@ pub(crate) fn evaluate_with_options(
         timeout: Duration::from_secs(cfg.gate.command_timeout_secs),
         log_tail_bytes: ORACLE_OUTPUT_CAP_BYTES,
     };
+    let idle_timeout =
+        (cfg.gate.idle_timeout_secs > 0).then(|| Duration::from_secs(cfg.gate.idle_timeout_secs));
     let (run, _mode) = heavy
         .throttle
-        .run_heavy_confined_with_env_and_removals(
+        .run_heavy_confined_with_idle(
             heavy.data_dir,
             heavy.clock,
             &job,
+            idle_timeout,
             &extra_env,
             &env_remove,
         )
@@ -500,6 +503,7 @@ pub(crate) fn evaluate_with_options(
             base_sha,
             oracle_mode,
             compile_red_policy: cfg.gate.oracle_compile_red_policy,
+            idle_timeout,
             skip_flake_rerun,
             changes,
             inline_rust_tests: &inline_rust_tests,

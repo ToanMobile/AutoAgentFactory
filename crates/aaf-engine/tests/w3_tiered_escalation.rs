@@ -192,15 +192,16 @@ fn mk_plan(tier: &str, files: &[&str]) -> PlanContract {
         "summary": "P",
         "tier_assessment": tier,
         "files_to_change": f,
-        "red_green_tests": [{"ac_ref": "AC-1", "test_path": "tests/t.rs", "red_condition": "r", "green_condition": "g"}]
+        "red_green_tests": [{"ac_ref": "AC-1", "test_path": "tests/t.rs", "red_condition": "fails before fix", "green_condition": "passes after fix"}]
     }))
     .unwrap()
 }
 fn crit_converged() -> String {
-    let chk: Vec<Value> = "PLAN-AC-1,PLAN-SCOPE,PLAN-SEC,PLAN-TEST,PLAN-ROLLBACK"
-        .split(',')
-        .map(|id| json!({"id": id, "pass": true, "evidence": "ok"}))
-        .collect();
+    let chk: Vec<Value> =
+        "PLAN-AC-1,PLAN-SCOPE,PLAN-SEC,PLAN-TEST,PLAN-ROLLBACK,PLAN-FEASIBILITY,PLAN-COMPLETENESS"
+            .split(',')
+            .map(|id| json!({"id": id, "pass": true, "evidence": "ok"}))
+            .collect();
     json!({"checklist": chk, "resolved_from_previous": [], "issues": [], "verdict": "CONVERGED"})
         .to_string()
 }

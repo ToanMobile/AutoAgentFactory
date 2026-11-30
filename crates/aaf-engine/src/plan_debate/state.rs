@@ -66,6 +66,8 @@ pub struct CritiqueEvaluation {
     pub converged: bool,
     pub stalled: bool,
     pub stall_reason: Option<String>,
+    pub needs_human: bool,
+    pub needs_human_reason: Option<String>,
     pub open_issues: Vec<ReviewIssue>,
     pub issue_set: BTreeSet<(String, String)>,
     pub dropped_locations: Vec<String>,
@@ -289,23 +291,76 @@ fn is_deterministic_docs_only_plan(task: &Task, cfg: &RepoConfig, plan: &PlanCon
     )
 }
 
+fn is_doc_only_test_path(path: &str, cfg: &RepoConfig) -> bool {
+    normalize_repo_path(path).ok().is_some_and(|norm| {
+        matches!(
+            docs_fast::is_docs_only(
+                &[Change {
+                    kind: ChangeKind::Modified,
+                    path: norm,
+                    old_path: None,
+                }],
+                &cfg.gate.head_lock_globs,
+                &cfg.gate.docs_fast_path_exclude_globs,
+            ),
+            Ok(true)
+        )
+    })
+}
+
+fn ac_ref_mentions(ac_ref: &str, idx: usize) -> bool {
+    let lower = ac_ref.to_ascii_lowercase();
+    let needle = format!("ac-{idx}");
+    let bytes = lower.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = lower[start..].find(&needle) {
+        let abs = start + pos;
+        let before_ok =
+            abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric() && bytes[abs - 1] != b'_';
+        let after_idx = abs + needle.len();
+        let after_ok = after_idx >= bytes.len() || !bytes[after_idx].is_ascii_digit();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
 fn check_required_checklist(task: &Task, critique: &PlanCritique, failed: &mut Vec<String>) {
     let required = (1..=task.spec.acceptance.len())
         .map(|i| format!("PLAN-AC-{i}"))
-        .chain(["PLAN-SCOPE", "PLAN-SEC", "PLAN-TEST", "PLAN-ROLLBACK"].map(str::to_string));
+        .chain(
+            [
+                "PLAN-SCOPE",
+                "PLAN-SEC",
+                "PLAN-TEST",
+                "PLAN-ROLLBACK",
+                "PLAN-FEASIBILITY",
+                "PLAN-COMPLETENESS",
+            ]
+            .map(str::to_string),
+        );
     for req in required {
         let mut found = false;
         let mut all_pass = true;
+        let mut all_ev = true;
         for item in &critique.checklist {
             if item.id.trim().eq_ignore_ascii_case(&req) {
                 found = true;
                 all_pass &= item.pass;
+                all_ev &= !item.evidence.trim().is_empty();
             }
         }
         if !found {
             failed.push(format!("missing required checklist item {req}"));
-        } else if !all_pass {
-            failed.push(format!("checklist item {req} failed"));
+        } else {
+            if !all_pass {
+                failed.push(format!("checklist item {req} failed"));
+            }
+            if !all_ev {
+                failed.push(format!("checklist item {req} missing evidence"));
+            }
         }
     }
 }
@@ -319,21 +374,36 @@ fn check_plan_structure(
     if plan.files_to_change.is_empty() {
         failed.push("plan.files_to_change must not be empty".to_string());
     }
+    let docs_only = is_deterministic_docs_only_plan(task, cfg, plan);
     if !task.spec.acceptance.is_empty() {
         for idx in 1..=task.spec.acceptance.len() {
             let expected = format!("AC-{idx}");
             if !plan
                 .red_green_tests
                 .iter()
-                .any(|t| t.ac_ref.trim().eq_ignore_ascii_case(&expected))
+                .any(|t| ac_ref_mentions(&t.ac_ref, idx))
             {
                 failed.push(format!("missing red_green_tests coverage for {expected}"));
             }
         }
-    } else if plan.red_green_tests.is_empty() && !is_deterministic_docs_only_plan(task, cfg, plan) {
+    } else if plan.red_green_tests.is_empty() && !docs_only {
         failed.push(
             "plan.red_green_tests requires at least 1 test for non-docs or P0 task".to_string(),
         );
+    }
+    for test in &plan.red_green_tests {
+        if test.red_condition.trim().len() < 3 || test.green_condition.trim().len() < 3 {
+            failed.push(format!(
+                "red_green_tests {:?} requires non-trivial red_condition and green_condition",
+                test.test_path
+            ));
+        }
+        if !docs_only && !test.existing_unchanged && is_doc_only_test_path(&test.test_path, cfg) {
+            failed.push(format!(
+                "red_green_tests test_path {:?} is documentation, not an executable test",
+                test.test_path
+            ));
+        }
     }
 }
 
@@ -399,13 +469,37 @@ pub fn evaluate_critique(
     let issue_set = compute_issue_set(&open_issues);
     let open_count = open_issues.len();
 
+    let needs_human_reason = if critique.verdict == PlanCritiqueVerdict::NeedsHuman {
+        Some(if let Some(q) = plan.open_questions.first() {
+            format!("challenger flagged NEEDS_HUMAN ({q})")
+        } else {
+            "challenger flagged NEEDS_HUMAN (blocking ambiguity or infeasible assumption)"
+                .to_string()
+        })
+    } else if !plan.open_questions.is_empty()
+        && failed_checks.is_empty()
+        && (critique.verdict == PlanCritiqueVerdict::Converged || open_issues.is_empty())
+    {
+        Some(format!(
+            "plan has {} open question(s) requiring human decision: {}",
+            plan.open_questions.len(),
+            plan.open_questions[0]
+        ))
+    } else {
+        None
+    };
+    let needs_human = needs_human_reason.is_some();
+
     // Check convergence FIRST before stagnation or round cap (§D.2.4).
-    let converged = failed_checks.is_empty()
+    let converged = !needs_human
+        && failed_checks.is_empty()
         && open_issues.is_empty()
         && critique.verdict == PlanCritiqueVerdict::Converged;
 
     let stall_reason = if converged {
         None
+    } else if let Some(ref reason) = needs_human_reason {
+        Some(reason.clone())
     } else if !issue_set.is_empty()
         && prior_round_sets
             .iter()
@@ -434,6 +528,8 @@ pub fn evaluate_critique(
         converged,
         stalled: stall_reason.is_some(),
         stall_reason,
+        needs_human,
+        needs_human_reason,
         open_issues,
         issue_set,
         dropped_locations,

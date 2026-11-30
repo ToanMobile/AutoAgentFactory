@@ -13,8 +13,8 @@ use super::super::worker::{Next, ensure_budget};
 use super::{is_ladder_reset_event, one_line};
 use crate::cross_audit::Finding;
 
-const AUDIT_FINDINGS_MAX_CHARS: usize = 3600;
-const PER_FINDING_MAX_CHARS: usize = 450;
+const AUDIT_FINDINGS_MAX_CHARS: usize = 4800;
+const PER_FINDING_MAX_CHARS: usize = 600;
 
 /// Neutralises any closing `</untrusted-data` tag (ASCII case-insensitive) so
 /// untrusted audit findings cannot escape their wrapper block.
@@ -115,13 +115,39 @@ pub(crate) fn format_sanitized_audit_findings(findings: &[Finding]) -> Option<St
         .iter()
         .filter(|f| is_valid_rework_finding(f))
         .map(|f| {
-            let entry = format!("{}: {} ({})", f.id, f.question, f.evidence.trim());
+            let ev = f.evidence.trim();
+            let entry = if ev.is_empty() || super::super::rework_filter::is_score_finding(&f.id) {
+                format!("{}: {} ({ev})", f.id, f.question)
+            } else {
+                format!("{}: {ev} — {}", f.id, f.question)
+            };
             one_line(&entry, PER_FINDING_MAX_CHARS)
         })
         .collect::<Vec<_>>()
         .join("; ");
     (!raw.is_empty())
         .then(|| sanitize_untrusted_close_tag(&one_line(&raw, AUDIT_FINDINGS_MAX_CHARS)))
+}
+
+fn is_plan_or_scope_defect(id: &str) -> bool {
+    let u = id.trim().to_ascii_uppercase();
+    u == "PLAN-SCOPE"
+        || u == "PLAN-OMISSION"
+        || u.starts_with("SCOPE-HARD-")
+        || u.starts_with("AC-")
+}
+
+fn should_trigger_replan(deps: &Deps, task: &Task, findings: &[&Finding]) -> PortResult<bool> {
+    if !deps.settings.repo.pipeline.plan_debate {
+        return Ok(false);
+    }
+    if !findings.iter().any(|f| is_plan_or_scope_defect(&f.id)) {
+        return Ok(false);
+    }
+    if audit_fails_since_reset(deps, &task.id)? < 2 {
+        return Ok(false);
+    }
+    Ok(super::super::plan_job::latest_converged_plan(deps, &task.id)?.is_some())
 }
 
 /// Automatic audit-rework routing on explicit `AuditVerdict::Fail`.
@@ -179,6 +205,29 @@ pub(crate) fn handle_audit_failure(
         format!("audit_rework: <untrusted-data id=\"audit-findings\">{safe}</untrusted-data>");
     deps.store
         .append_context_note(&task.id, &note, deps.now())?;
+    if should_trigger_replan(deps, task, &valid)? {
+        let ids: Vec<&str> = valid
+            .iter()
+            .filter(|f| is_plan_or_scope_defect(&f.id))
+            .map(|f| f.id.as_str())
+            .take(5)
+            .collect();
+        let steer_note = format!(
+            "{} revise plan after repeated audit failure on {}",
+            super::super::prompt::STEER_PREFIX,
+            ids.join(", ")
+        );
+        deps.store
+            .append_context_note(&task.id, &steer_note, deps.now())?;
+        deps.emit(
+            EventKind::ReworkRequested,
+            &task.id,
+            json!({
+                "why": "repeated_plan_or_scope_audit_defect",
+                "findings": ids,
+            }),
+        )?;
+    }
     deps.move_to(&task.id, TaskState::Ready, None, "audit_rework")?;
     Ok(Some(Next::Ready))
 }

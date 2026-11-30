@@ -315,3 +315,46 @@ fn wrap_rewrites_command_spec_to_bwrap() {
         &["--", "/usr/bin/env", "claude"]
     );
 }
+
+#[test]
+fn build_bwrap_args_protects_git_modules_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let wt = root.join("wt");
+    let git_dir = root.join("repo.git");
+    let child_wt = git_dir.join("worktrees/wt1");
+    fs::create_dir_all(&wt).unwrap();
+    fs::create_dir_all(git_dir.join("modules/sub")).unwrap();
+    fs::create_dir_all(child_wt.join("modules/sub")).unwrap();
+
+    let paths = SandboxPaths {
+        worktree: Some(wt.to_string_lossy().into_owned()),
+        git_dirs: vec![git_dir.to_string_lossy().into_owned()],
+        ..SandboxPaths::default()
+    };
+    let argv = build_bwrap_args(&paths, "/bin/true", &[]).unwrap();
+    let root_mod = git_dir.join("modules");
+    let child_mod = child_wt.join("modules");
+    assert!(
+        find_flag_pair(
+            &argv,
+            "--ro-bind",
+            root_mod.to_str().unwrap(),
+            root_mod.to_str().unwrap()
+        )
+        .is_some(),
+        "expected --ro-bind for {}",
+        root_mod.display()
+    );
+    assert!(
+        find_flag_pair(
+            &argv,
+            "--ro-bind",
+            child_mod.to_str().unwrap(),
+            child_mod.to_str().unwrap()
+        )
+        .is_some(),
+        "expected --ro-bind for {}",
+        child_mod.display()
+    );
+}

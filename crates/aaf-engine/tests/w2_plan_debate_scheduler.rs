@@ -222,6 +222,8 @@ fn crit_json(verdict: &str, issues: Value, fixed: &[&str]) -> String {
         "PLAN-SEC",
         "PLAN-TEST",
         "PLAN-ROLLBACK",
+        "PLAN-FEASIBILITY",
+        "PLAN-COMPLETENESS",
     ]
     .map(|id| json!({"id": id, "pass": true, "evidence": "ok"}))
     .into();
@@ -359,12 +361,7 @@ fn mode_once_runs_full_plan_debate_then_implements() {
         json!([]),
         &["SECRET_OPEN_Q"],
     );
-    let p_r2 = plan_v(
-        "Hardened plan",
-        "src/new_widget.rs",
-        disp,
-        &["SECRET_OPEN_Q"],
-    );
+    let p_r2 = plan_v("Hardened plan", "src/new_widget.rs", disp, &[]);
     let i1 = json!([p1("I-1", "validation", "src/new_widget.rs:10")]);
     w.author.push(p_r1.to_string());
     w.author.push(p_r2.to_string());

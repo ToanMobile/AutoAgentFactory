@@ -95,6 +95,19 @@ pub fn analyze_plan_conformance(
             .or_insert((line, invalid));
     }
 
+    let required_planned: BTreeSet<String> = plan
+        .files_to_change
+        .iter()
+        .filter(|f| !f.optional)
+        .map(|f| f.path.as_str())
+        .chain(
+            plan.red_green_tests
+                .iter()
+                .filter(|t| !t.existing_unchanged)
+                .map(|t| t.test_path.as_str()),
+        )
+        .filter_map(|p| normalize_repo_path(p).ok())
+        .collect();
     let planned: BTreeSet<String> = plan
         .files_to_change
         .iter()
@@ -113,7 +126,7 @@ pub fn analyze_plan_conformance(
         .map(|(p, _)| p.to_ascii_lowercase())
         .collect();
 
-    let missing_planned: Vec<String> = planned
+    let missing_planned: Vec<String> = required_planned
         .iter()
         .filter(|p| !diff_lower.contains(&p.to_ascii_lowercase()))
         .cloned()

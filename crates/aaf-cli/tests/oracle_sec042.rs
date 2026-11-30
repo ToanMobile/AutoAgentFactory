@@ -217,3 +217,64 @@ fn release_publish_uses_validated_job_output_for_tag_name() {
     let out = nested(prod, false, "outputs", key).expect("missing output");
     assert!(!has_inputs(out), "SEC-042: {jid}.{key} forwards raw inputs");
 }
+
+#[test]
+fn workflow_actions_pinned_to_40_char_sha_and_release_publishes_minisig() {
+    let workflows_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+    let mut yml_files: Vec<_> = fs::read_dir(&workflows_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "yml" || e == "yaml"))
+        .collect();
+    yml_files.sort();
+    assert!(!yml_files.is_empty());
+
+    let is_sha40 = |s: &str| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    for wf in &yml_files {
+        let text = fs::read_to_string(wf).unwrap();
+        for (line_no, raw) in text.lines().enumerate() {
+            let trimmed = raw.trim();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            let after_dash = trimmed.strip_prefix("- ").unwrap_or(trimmed).trim();
+            if let Some(rest) = after_dash.strip_prefix("uses:") {
+                let target = unq(rest);
+                if target.starts_with("./") {
+                    continue;
+                }
+                let (_, rev) = target.split_once('@').unwrap_or_else(|| {
+                    panic!(
+                        "{}:{} missing @<sha> in uses: {target}",
+                        wf.display(),
+                        line_no + 1
+                    )
+                });
+                assert!(
+                    is_sha40(rev),
+                    "{}:{} action ref {target:?} must be pinned to 40-char commit SHA",
+                    wf.display(),
+                    line_no + 1
+                );
+            }
+        }
+    }
+
+    let text = read_yml();
+    let lines: Vec<_> = text.lines().collect();
+    let jobs = jobs_of(&lines);
+    let pj = by(&jobs, "publish").expect("no publish job");
+    let steps = items(&get(pj, false, "steps").expect("no steps")[1..]);
+    assert!(
+        text.contains("SHA256SUMS.txt.minisig"),
+        "release.yml must publish dist/SHA256SUMS.txt.minisig"
+    );
+    for step in &steps {
+        let joined = step.join("\n");
+        assert!(
+            !(joined.contains("apt-get") && joined.contains("MINISIGN_SECRET_KEY")),
+            "apt-get package installation must be isolated from MINISIGN_SECRET_KEY step"
+        );
+    }
+}

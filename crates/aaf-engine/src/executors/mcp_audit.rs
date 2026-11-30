@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::secret_mask::mask_named_and_patterns;
+use super::secret_mask::{is_credential_key_name, mask_named_and_patterns};
 
 /// Repo-relative path of the MCP server registry file.
 pub const MCP_CONFIG_REL: &str = ".mcp.json";
@@ -71,56 +71,6 @@ impl McpAuditReport {
     }
 }
 
-const CREDENTIAL_SUBSTRINGS: &[&str] = &[
-    "_TOKEN",
-    "_KEY",
-    "_SECRET",
-    "PASSWORD",
-    "PASSWD",
-    "CREDENTIAL",
-    "PRIVATE_KEY",
-    "DATABASE_URL",
-    "AUTH_HEADER",
-    "BEARER",
-    "COOKIE",
-    "API_KEY",
-    "APIKEY",
-    "AUTHORIZATION",
-];
-
-fn is_credential_key(key: &str) -> bool {
-    let normalized = key.trim().to_ascii_uppercase().replace('-', "_");
-    let benign = matches!(
-        normalized.as_str(),
-        "SSH_AUTH_SOCK"
-            | "COLORTERM"
-            | "TERM_SESSION_ID"
-            | "KEYMAP"
-            | "CONTENT_TYPE"
-            | "USER_AGENT"
-            | "ACCEPT"
-    ) || normalized.contains("PUBLIC_KEY")
-        || normalized.contains("KEYMAP");
-    if benign {
-        return false;
-    }
-    matches!(
-        normalized.as_str(),
-        "TOKEN"
-            | "SECRET"
-            | "PASSWORD"
-            | "PASSWD"
-            | "API_KEY"
-            | "APIKEY"
-            | "AUTHORIZATION"
-            | "AUTH"
-            | "COOKIE"
-            | "CREDENTIAL"
-            | "CREDENTIALS"
-            | "DATABASE_URL"
-    ) || CREDENTIAL_SUBSTRINGS.iter().any(|s| normalized.contains(s))
-}
-
 fn is_env_ident(s: &str) -> bool {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
@@ -168,7 +118,7 @@ fn check_secret_field(scope: &str, key: &str, val: &str, warnings: &mut Vec<Stri
         warnings.push(format!(
             "{scope}.{key} contains a literal secret pattern (replace with ${{ENV_VAR}})"
         ));
-    } else if is_credential_key(key) {
+    } else if is_credential_key_name(key) {
         warnings.push(format!(
             "{scope}.{key} sets a literal value on a credential key (replace with ${{ENV_VAR}})"
         ));

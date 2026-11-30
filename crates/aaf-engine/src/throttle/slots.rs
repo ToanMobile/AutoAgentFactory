@@ -229,6 +229,15 @@ impl SlotGuard {
         }
     }
 
+    /// Records the running command's latest resident memory in its lock files so
+    /// shared waiters can estimate remaining headroom when OS probing returns `None`.
+    pub fn record_rss(&mut self, rss_bytes: u64) {
+        self.reservation.current_rss_bytes = Some(rss_bytes);
+        for file in &self.files {
+            let _ = write_holder(file, &self.token, self.reservation, self.started.as_deref());
+        }
+    }
+
     /// Moves to slot 0 when it is free. A command paused in a later slot
     /// uses this so that one command always makes progress.
     pub fn promote(
@@ -267,6 +276,7 @@ fn claim(file: &SlotFile) -> io::Result<()> {
     let nothing_yet = Reservation {
         reserved_bytes: None,
         pgid: None,
+        current_rss_bytes: None,
     };
     file.claim(&content(nothing_yet, None))
         .inspect_err(|_| release_all(std::slice::from_ref(file)))
@@ -577,14 +587,19 @@ fn acquire_shared(
         let Some(Reservation {
             reserved_bytes: Some(reserved),
             pgid,
+            current_rss_bytes,
         }) = read_reservation(data_dir, other)
         else {
             // Unreadable, or a command of unknown size: no sharing.
             return Ok(Err(Busy::SlotsTaken));
         };
-        // Not started yet, or its memory cannot be read: all of the
-        // reservation is still to come.
-        let used = pgid.and_then(|pgid| (view.group_rss)(pgid)).unwrap_or(0);
+        // Not started yet, or its memory cannot be read: fall back to the
+        // holder's self-reported RSS in its lock file, clamped to `reserved`.
+        let used = pgid
+            .and_then(|pgid| (view.group_rss)(pgid))
+            .or(current_rss_bytes)
+            .unwrap_or(0)
+            .min(reserved);
         outstanding = outstanding.saturating_add(reserved.saturating_sub(used));
     }
     // Unknown free memory never admits beside another command.

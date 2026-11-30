@@ -387,3 +387,86 @@ fn calm_loadavg_never_queries_slow_cpu_busy_probe() {
     assert!(!admitted.degraded);
     assert_eq!(rig.probe.cpu_busy.calls(), 0);
 }
+
+struct AliveOrphanGroup(u32, &'static str);
+
+impl super::super::GroupControl for AliveOrphanGroup {
+    fn rss_bytes(&self, _pgid: u32) -> Option<u64> {
+        None
+    }
+    fn stop(&self, _pgid: u32) -> bool {
+        false
+    }
+    fn resume(&self, _pgid: u32) -> bool {
+        false
+    }
+    fn read_group_state(
+        &self,
+        pgid: u32,
+    ) -> Result<Option<super::super::GroupState>, super::super::probe::Unreadable> {
+        if pgid == self.0 {
+            Ok(Some(super::super::GroupState {
+                leader_started: Some(self.1.to_string()),
+                stopped: false,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+#[test]
+fn orphan_slot_reaped_even_when_sibling_live_slot_surfaces_slots_taken() {
+    let data = TempDir::new().unwrap();
+    let mut rig = Rig::calm();
+    rig.machine.heavy_wait_secs = 2;
+    rig.machine.max_heavy_parallel = 2;
+    measure(&rig, &data);
+
+    // Hold Slot 1 live while Slot 0 holds an unlocked unmeasured orphan.
+    let slot0_live = try_acquire(
+        data.path(),
+        2,
+        Admission::Measured { peak_rss_bytes: 1 },
+        &|| Some(16 * GIB),
+    )
+    .unwrap()
+    .unwrap();
+    let _live_slot1 = try_acquire(
+        data.path(),
+        2,
+        Admission::Measured { peak_rss_bytes: 1 },
+        &|| Some(16 * GIB),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!((slot0_live.index(), _live_slot1.index()), (0, 1));
+    drop(slot0_live);
+
+    let lstart = "Sun Nov 22 11:00:00 2026";
+    let slot0 = super::super::slots::slot_path(data.path(), 0);
+    std::fs::write(
+        &slot0,
+        format!("reserved=unknown\npgid=9999\nlstart={lstart}\n"),
+    )
+    .unwrap();
+
+    let group = AliveOrphanGroup(9999, lstart);
+    let progress = |_: &super::super::Progress<'_>| {};
+    let throttle = super::super::Throttle {
+        machine: &rig.machine,
+        probe: &rig.probe,
+        sleeper: &rig.sleeper,
+        control: &group,
+        progress: &progress,
+        cpus: rig.cpus,
+        tools: rig.tools.clone(),
+        jitter_seed: 1,
+        sample_every: rig.sample_every,
+    };
+    let admitted = throttle
+        .admit(data.path(), &*rig.clock, REPO, LABEL)
+        .unwrap();
+    assert_eq!(admitted.slot.index(), 0);
+    assert!(admitted.waited_secs >= 2);
+}

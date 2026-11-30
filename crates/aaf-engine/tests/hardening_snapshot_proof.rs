@@ -487,3 +487,29 @@ fn default_proof_trigger_globs_cover_ui_stacks_and_skip_non_ui() {
     assert!(default_proof_trigger_globs("backend").is_empty());
     assert!(default_proof_trigger_globs("auto").is_empty());
 }
+
+#[test]
+fn warm_slot_acquire_restores_from_base_snapshots_dir_while_drop_still_wipes() {
+    let (repo, data) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let base_sha = init_repo(repo.path(), "[worktree]\nclone_dirs = [\"target\"]\n");
+    let cid = stats_repo_id(repo.path());
+
+    // Promote clean base snapshot into base_snapshots_dir(data, cid).
+    {
+        let seed = acq(repo.path(), data.path(), &cid, &base_sha, "seed");
+        fs::create_dir_all(seed.path().join("target")).unwrap();
+        fs::write(seed.path().join("target/cache.rlib"), b"warm-rlib").unwrap();
+        promote_from_pure_base_slot(&seed, data.path(), &cid, &base_sha, &["target"]).unwrap();
+        let slot_path = seed.path().to_path_buf();
+        drop(seed);
+        // Drop still wipes the working slot (`clean -ffdx`) to uphold isolation.
+        assert!(!slot_path.join("target").exists());
+    }
+
+    // Re-acquiring WarmSlot automatically restores from base_snapshots_dir!
+    let next = acq(repo.path(), data.path(), &cid, &base_sha, "reacquire");
+    assert_eq!(
+        fs::read(next.path().join("target/cache.rlib")).unwrap(),
+        b"warm-rlib"
+    );
+}

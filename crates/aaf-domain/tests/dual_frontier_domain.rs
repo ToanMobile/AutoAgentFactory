@@ -294,6 +294,7 @@ fn plan_debate_and_adjudication_wire_shapes() {
             path: "src/lib.rs".to_string(),
             responsibility: "core logic".to_string(),
             risk: "low".to_string(),
+            ..Default::default()
         }],
         invariants_and_edge_cases: vec!["empty input".to_string()],
         red_green_tests: vec![RedGreenTestPlan {
@@ -301,6 +302,7 @@ fn plan_debate_and_adjudication_wire_shapes() {
             test_path: "tests/unit.rs".to_string(),
             red_condition: "returns Err".to_string(),
             green_condition: "returns Ok".to_string(),
+            ..Default::default()
         }],
         dispositions: vec![PlanDisposition {
             issue_id: "ISS-1".to_string(),

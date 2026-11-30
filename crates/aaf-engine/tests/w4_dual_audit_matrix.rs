@@ -488,23 +488,42 @@ fn merge_deferred_outcome_enforces_strict_precedence() {
 }
 
 #[test]
-fn decide_dual_matrix_p1_with_failing_score_gate_routes_directly_to_rework() {
+fn decide_dual_matrix_p1_with_failing_score_gate_adjudicates_above_floor_and_reworks_subfloor() {
     let cfg = dual_cfg(true, true, true);
-    let fail_both = partial(
+    let pass_b = partial("claude", "claude", "PASS", Some([98; 7]), vec![]);
+
+    // Above SCORE_ADJUDICATE_FLOOR (>=70): single-reviewer P1 + coupled score deduction
+    // routes to NeedsAdjudication so the passing reviewer can adjudicate.
+    let fail_above_floor = partial(
         "agy",
         "antigravity",
         "FAIL",
         Some([85, 98, 98, 98, 98, 98, 98]),
         vec![issue("A1", IssueSeverity::P1, "STUB", "src/auth.rs:10")],
     );
-    let pass_b = partial("claude", "claude", "PASS", Some([98; 7]), vec![]);
-    match run_matrix(&[fail_both, pass_b], &cfg) {
+    assert!(
+        matches!(
+            run_matrix(&[fail_above_floor, pass_b.clone()], &cfg),
+            DualMatrixDecision::NeedsAdjudication { .. }
+        ),
+        "single reviewer P1 + score >= 70 must route to NeedsAdjudication"
+    );
+
+    // Below SCORE_ADJUDICATE_FLOOR (<70): routes directly to Rework with both findings.
+    let fail_subfloor = partial(
+        "agy",
+        "antigravity",
+        "FAIL",
+        Some([65, 98, 98, 98, 98, 98, 98]),
+        vec![issue("A1", IssueSeverity::P1, "STUB", "src/auth.rs:10")],
+    );
+    match run_matrix(&[fail_subfloor, pass_b], &cfg) {
         DualMatrixDecision::Rework { findings, .. } => {
             assert!(findings.iter().any(|f| f.category == "STUB"));
             assert!(findings.iter().any(|f| f.category == "G1"));
             assert_eq!(findings.len(), 2);
         }
-        other => panic!("expected direct Rework (never NeedsAdjudication), got {other:?}"),
+        other => panic!("expected direct Rework for sub-floor score, got {other:?}"),
     }
 }
 

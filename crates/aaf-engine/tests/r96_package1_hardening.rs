@@ -41,11 +41,13 @@ fn sample_plan() -> PlanContract {
                 path: "src/feature/parser.rs".into(),
                 responsibility: "parse input".into(),
                 risk: "low".into(),
+                ..Default::default()
             },
             PlanFileChange {
                 path: "src/sandbox/seatbelt.rs".into(),
                 responsibility: "seatbelt rules".into(),
                 risk: "high".into(),
+                ..Default::default()
             },
         ],
         invariants_and_edge_cases: vec!["no panic".into()],
@@ -54,6 +56,7 @@ fn sample_plan() -> PlanContract {
             test_path: "tests/feature_test.rs".into(),
             red_condition: "fails".into(),
             green_condition: "passes".into(),
+            ..Default::default()
         }],
         dispositions: vec![],
         open_questions: vec![],

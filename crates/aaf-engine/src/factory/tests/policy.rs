@@ -28,7 +28,7 @@ fn the_prompt_carries_the_spec_and_every_note_verbatim() {
     assert!(prompt.contains("branch `aaf/t1`"));
     assert!(prompt.contains("# Task: Fix parser"));
     assert!(prompt.contains("Make the parser accept empty input."));
-    assert!(prompt.contains("- empty input parses to an empty list\n"));
+    assert!(prompt.contains("- AC-1: empty input parses to an empty list\n"));
     assert!(!prompt.contains("Notes from earlier attempts"));
 
     let marker = "unblock[T3] digest=0123456789abcdef: previous attempt failed (gate_failed): x";
@@ -137,6 +137,22 @@ fn the_loop_passes_the_sandbox_setting_and_the_account_to_the_runner() {
     assert!(!request.sandbox.enabled, "the test world runs unsandboxed");
     assert_eq!(request.account.map(|a| a.id), Some("a".to_string()));
     assert_eq!(request.timeout_secs, world.repo.run.run_timeout_secs);
+    assert_eq!(request.max_turns, Some(45));
+}
+
+#[test]
+fn run_max_turns_zero_disables_limit_on_worker_request() {
+    let world = World::new();
+    world.add("t1");
+    let mut deps = world.deps();
+    deps.settings.repo.run.max_turns = Some(0);
+    let hooks = crate::factory::Hooks {
+        idle: &|| false,
+        reap: &|_| Ok(()),
+    };
+    crate::factory::run(&deps, crate::factory::Mode::Once, &hooks).unwrap();
+    let request = world.runner.0.lock().unwrap().requests[0].clone();
+    assert_eq!(request.max_turns, None);
 }
 
 #[test]

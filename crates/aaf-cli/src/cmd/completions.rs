@@ -53,6 +53,17 @@ pub const SUBCOMMANDS: &[(&str, &str)] = &[
     ("gc", "Clean orphaned worktrees, refs, and streams"),
     ("handover", "Build read-only acceptance handover report"),
     ("accounts", "List accounts, pick next, manage cooldowns"),
+    ("notify", "Push needs-you alerts to webhook or Telegram"),
+    ("repro", "Run manual reproduction command"),
+    (
+        "report",
+        "Print period report of tasks, cost, and cycle time",
+    ),
+    (
+        "setup",
+        "Detect agents, register hooks, sync skills, run doctor",
+    ),
+    ("watchdog", "Run 0-LLM watchdog or manage launchd service"),
 ];
 
 pub fn run(args: &CompletionsArgs, _ctx: &Ctx) -> CmdResult {
@@ -326,9 +337,33 @@ mod tests {
                 "memory",
                 "prune",
                 "match",
+                "notify",
+                "repro",
+                "report",
+                "setup",
+                "watchdog",
             ] {
                 assert!(s.contains(expected), "{shell:?} missing {expected}");
             }
         }
+    }
+
+    #[test]
+    fn completions_subcommands_match_clap_cli_exactly() {
+        use clap::CommandFactory;
+        use std::collections::BTreeSet;
+
+        let clap_cmds: BTreeSet<String> = crate::Cli::command()
+            .get_subcommands()
+            .map(|c| c.get_name().to_string())
+            .collect();
+        let comp_cmds: BTreeSet<String> =
+            SUBCOMMANDS.iter().map(|(n, _)| (*n).to_string()).collect();
+        assert_eq!(
+            comp_cmds.len(),
+            SUBCOMMANDS.len(),
+            "duplicate in SUBCOMMANDS"
+        );
+        assert_eq!(comp_cmds, clap_cmds);
     }
 }

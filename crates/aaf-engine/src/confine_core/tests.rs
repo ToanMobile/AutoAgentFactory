@@ -9,8 +9,8 @@ use tempfile::TempDir;
 
 use super::path;
 use super::shell::{
-    ConfineMode, REASON_NO_DATA_DIR, bare_sh, build_bwrap_argv, build_seatbelt_profile,
-    linux_shell_argv_with_probe, macos_shell_argv, shell_argv,
+    ConfineMode, REASON_NO_DATA_DIR, build_bwrap_argv, build_seatbelt_profile,
+    linux_shell_argv_with_probe_and_container, macos_shell_argv, shell_argv,
 };
 
 fn canon_tempdir() -> (TempDir, PathBuf) {
@@ -267,14 +267,31 @@ fn bwrap_argv_pins_ancestors_shallow_to_deep_before_tmpfs_and_rejects_symlinks()
         "data dir path goes through a symlink; set AAF_DATA_DIR to its resolved path"
     );
 
-    // When bwrap probe fails, symlink-prefix check is skipped and mode is Unconfined.
-    let (unconf_argv, mode) =
-        linux_shell_argv_with_probe("true", &repo, &link, Err("bwrap missing")).unwrap();
-    assert_eq!(unconf_argv, bare_sh("true"));
+    // When bwrap probe fails outside a container, gate confinement fails closed;
+    // inside a hardened container, it falls back to Unconfined.
+    let probe_err =
+        linux_shell_argv_with_probe_and_container("true", &repo, &link, Err("bwrap missing"), None)
+            .unwrap_err();
+    assert!(
+        probe_err
+            .to_string()
+            .starts_with("gate commands cannot be confined:")
+    );
+    assert_eq!(probe_err.0, "bwrap missing");
+
+    let (cont_argv, cont_mode) = linux_shell_argv_with_probe_and_container(
+        "true",
+        &repo,
+        &link,
+        Err("bwrap missing"),
+        Some("docker"),
+    )
+    .unwrap();
+    assert_eq!(cont_argv, super::shell::bare_sh("true"));
     assert_eq!(
-        mode,
+        cont_mode,
         ConfineMode::Unconfined {
-            reason: "bwrap missing".to_string()
+            reason: "hardened container (docker); bwrap missing".to_string()
         }
     );
 }

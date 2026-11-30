@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use aaf_domain::event::{EventKind, FactoryEvent};
-use aaf_domain::ports::{PortResult, RunStore, TaskStore};
+use aaf_domain::ports::{PortResult, TaskStore};
 use aaf_domain::run::{RunRecord, RunStatus};
 use aaf_domain::task::{Task, TaskState};
 use serde::{Deserialize, Serialize};
@@ -127,10 +127,11 @@ pub fn collect_report(
     cost: &CostPolicy,
 ) -> PortResult<FactoryReport> {
     let all_tasks = db.list_tasks(repo_root, None)?;
+    let mut runs_by_task = db.runs_for_repo_grouped(repo_root)?;
     let mut tasks = Vec::with_capacity(all_tasks.len());
     let mut runs = Vec::new();
     for task in all_tasks {
-        let task_runs = db.runs_for_task(&task.id)?;
+        let task_runs = runs_by_task.remove(&task.id).unwrap_or_default();
         let has_win_run = task_runs.iter().any(|r| run_in_window(r, window));
         if in_window(&task, window) || has_win_run {
             runs.extend(task_runs);

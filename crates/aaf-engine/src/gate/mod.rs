@@ -514,7 +514,7 @@ pub fn run_gate_with_options(
         data_dir,
         &key,
         &common_repo_id,
-        cfg.proof.required,
+        proof_needed,
         write_common,
         &receipt,
     )?;

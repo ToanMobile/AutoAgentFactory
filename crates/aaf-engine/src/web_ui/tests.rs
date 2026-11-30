@@ -495,10 +495,7 @@ fn sse_events_accepts_query_token_and_clean_shutdown_unblocks() {
     }
     assert!(collected.starts_with("HTTP/1.1 200 OK\r\n"));
     assert!(collected.contains("text/event-stream"));
-    assert!(
-        collected.matches("event: status").count() >= 2,
-        "{collected}"
-    );
+    assert_eq!(collected.matches("event: status").count(), 1, "{collected}");
     assert_eq!(collected.matches("event: stream").count(), 1, "{collected}");
     assert!(collected.contains("run-42"));
 

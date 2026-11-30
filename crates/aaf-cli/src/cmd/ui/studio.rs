@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use aaf_domain::event::EventKind;
-use aaf_domain::ports::{AccountStore, Clock, EventSink, RunStore, TaskStore};
+use aaf_domain::ports::{AccountStore, Clock, EventSink, TaskStore};
 use aaf_domain::run::{RunRecord, RunStatus};
 use aaf_domain::task::{Task, TaskState};
 use aaf_engine::db::Db;
@@ -44,10 +44,13 @@ fn load_window_tasks_and_runs(
     let mut tasks = db
         .list_tasks(repo, None)
         .map_err(|e| format!("tasks: {e}"))?;
+    let mut all_runs = db
+        .runs_for_repo_grouped(repo)
+        .map_err(|e| format!("runs: {e}"))?;
     let mut runs_by_task: RunsByTask = HashMap::with_capacity(tasks.len());
     tasks.retain(|t| {
-        let runs: Vec<_> = db
-            .runs_for_task(&t.id)
+        let runs: Vec<_> = all_runs
+            .remove(&t.id)
             .unwrap_or_default()
             .into_iter()
             .filter(|r| {
@@ -427,6 +430,7 @@ pub(super) fn cached_doctor_json(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use aaf_domain::ports::RunStore;
 
     #[test]
     fn studio_url_keeps_the_token_fragment() {

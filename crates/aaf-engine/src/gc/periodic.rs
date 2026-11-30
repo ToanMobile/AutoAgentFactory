@@ -227,6 +227,25 @@ pub fn clean_repo_offline_unlocked_with_heads(
 
 /// Default minimum free disk space checked during lightweight sweeps (1 GiB).
 pub const DEFAULT_MIN_FREE_DISK_BYTES: u64 = 1024 * 1024 * 1024;
+/// Soft disk-guard threshold (15 GiB): triggers proactive cleanup of expired warm slots and caches.
+pub const SOFT_DISK_GUARD_BYTES: u64 = 15 * 1024 * 1024 * 1024;
+/// Hard disk-guard threshold (8 GiB): aggressively sweeps unlocked warm-slot snapshots/caches.
+pub const HARD_DISK_GUARD_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+/// Returns available disk bytes for the filesystem hosting `path` using POSIX `df -k -P`.
+pub fn available_disk_bytes(path: &Path) -> Option<u64> {
+    let probe = path.ancestors().find(|p| p.exists()).unwrap_or(path);
+    let output = Command::new("df")
+        .args(["-k", "-P"])
+        .arg(probe)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_df_available_bytes(&stdout)
+}
 
 /// Parses available bytes from POSIX `df -k -P` stdout.
 pub(super) fn parse_df_available_bytes(stdout: &str) -> Option<u64> {
@@ -374,5 +393,48 @@ pub fn lightweight_sweep(
         report.warnings.push(err.to_string());
     }
 
+    report
+}
+
+/// Active disk-guard sweep for factory loops:
+/// - Below [`SOFT_DISK_GUARD_BYTES`] (15 GiB): runs [`lightweight_sweep`] plus
+///   warm-slot expiry sweep (> 1h).
+/// - Below [`HARD_DISK_GUARD_BYTES`] (8 GiB): aggressively purges all unlocked
+///   warm-slot ephemerals and base snapshots and emits a low-disk warning.
+pub fn active_disk_guard_sweep(
+    repo_root: &Path,
+    data_dir: &Path,
+    worktrees_dir: &Path,
+    now: i64,
+) -> GcReport {
+    let Some(avail) = available_disk_bytes(worktrees_dir) else {
+        return GcReport::default();
+    };
+    if avail >= SOFT_DISK_GUARD_BYTES {
+        return GcReport::default();
+    }
+    let mut report = lightweight_sweep(repo_root, data_dir, worktrees_dir, now);
+    let now_time = SystemTime::UNIX_EPOCH + Duration::from_secs(u64::try_from(now).unwrap_or(0));
+    let max_snap_age = if avail < HARD_DISK_GUARD_BYTES {
+        Duration::ZERO
+    } else {
+        Duration::from_secs(3600)
+    };
+    crate::git::warm_slot::sweep_expired(
+        data_dir,
+        max_snap_age,
+        now_time,
+        false,
+        &mut report.removed_files,
+        &mut report.warnings,
+    );
+    if avail < HARD_DISK_GUARD_BYTES {
+        report.warnings.push(format!(
+            "disk-guard: {} only has {} MiB free (< {} MiB hard threshold)",
+            worktrees_dir.display(),
+            avail / (1024 * 1024),
+            HARD_DISK_GUARD_BYTES / (1024 * 1024)
+        ));
+    }
     report
 }

@@ -31,8 +31,23 @@ pub(super) fn on_clear(deps: &Deps, task: &Task) {
     // 1. Always reinforce memories that actually participated in this task's runs.
     let _ = deps.store.reinforce_memories_for_task(&task.id, now);
 
-    // 2. Distilled rows require an explicit repo-relative scope (never `**`).
-    let Some(scope_glob) = derive_distilled_scope_glob(&task.scope_paths) else {
+    // 2. Distilled rows require an explicit repo-relative scope (never `**`),
+    // falling back to planned `files_to_change` when `task.scope_paths` is empty.
+    let fallback_scopes: Vec<String> = if task.scope_paths.is_empty() {
+        super::plan_job::latest_converged_plan(deps, &task.id)
+            .ok()
+            .flatten()
+            .map(|(plan, _)| plan.files_to_change.into_iter().map(|f| f.path).collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let effective_scopes = if task.scope_paths.is_empty() {
+        &fallback_scopes
+    } else {
+        &task.scope_paths
+    };
+    let Some(scope_glob) = derive_distilled_scope_glob(effective_scopes) else {
         return;
     };
     let expires_at = Some(now.saturating_add(MEMORY_MACHINE_TTL_SECS));

@@ -390,6 +390,36 @@ fn hard_plan_scope_violations(
     Ok(deterministic_scope_violations(&conf))
 }
 
+/// Checks converged-plan hard scope violations before dispatching LLM Dual-Reviewers
+/// (0 LLM tokens). Returns `Ok(Some(next))` when violations exist so the scheduler
+/// short-circuits directly to rework without running blind reviewer turns.
+pub(crate) fn pre_dual_hard_scope_rework(
+    deps: &Deps,
+    job: &GateJob,
+    receipt: &Receipt,
+) -> PortResult<Option<Next>> {
+    let task = deps.store.get_task(&job.task_id)?;
+    let hard_violations = hard_plan_scope_violations(deps, &task, job)?;
+    if hard_violations.is_empty() {
+        return Ok(None);
+    }
+    let mech = dual_mech_score(deps, job, receipt);
+    let summary = matrix::summarize_issues(&hard_violations, "deterministic hard scope violation");
+    let next = emit_fail_and_rework_with(
+        deps,
+        &task,
+        job,
+        receipt,
+        mech,
+        None,
+        false,
+        false,
+        &hard_violations,
+        &summary,
+    )?;
+    Ok(Some(next))
+}
+
 /// Aggregates all completed partials via [`decide_dual_matrix`], enforcing
 /// deterministic hard scope violations and emitting 1 `CrossAudit` per round.
 #[cfg(test)]

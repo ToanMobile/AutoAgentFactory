@@ -41,7 +41,11 @@ pub(super) fn handle_route(
     match route {
         Route::Index => write_html(stream, INDEX_HTML),
         Route::Studio => write_html(stream, STUDIO_HTML),
-        Route::Static(asset) => super::pwa::serve_static(stream, asset),
+        Route::Static(asset) => super::pwa::serve_static(
+            stream,
+            asset,
+            req.headers.get("if-none-match").map(String::as_str),
+        ),
         Route::Report => {
             let since = req
                 .query

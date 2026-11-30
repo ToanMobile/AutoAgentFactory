@@ -58,12 +58,14 @@ fn sample_plan() -> PlanContract {
             path: "src/parser.rs".into(),
             responsibility: "Reject empty input".into(),
             risk: "low".into(),
+            ..Default::default()
         }],
         red_green_tests: vec![RedGreenTestPlan {
             ac_ref: "AC-1".into(),
             test_path: "tests/parser.rs".into(),
             red_condition: "empty input panics".into(),
             green_condition: "returns Err".into(),
+            ..Default::default()
         }],
         invariants_and_edge_cases: vec!["whitespace-only input".into()],
         dispositions: vec![],

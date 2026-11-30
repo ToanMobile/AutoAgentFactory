@@ -113,6 +113,15 @@ impl UiSupervisor {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).enabled
     }
 
+    pub(super) fn active_worker_count(&self) -> usize {
+        self.reap_workers();
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .workers
+            .len()
+    }
+
     pub(super) fn status_json(&self) -> Value {
         let known_repos = self.collect_known_repos();
         self.reap_workers();
