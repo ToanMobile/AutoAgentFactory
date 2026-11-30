@@ -235,12 +235,21 @@ fn prior_post_gate_fail_event_id(
     }
     for event in deps.store.events_for_task_by_kinds(
         task_id,
-        &[EventKind::CrossAudit],
+        &[EventKind::CrossAudit, EventKind::TaskStateChanged],
         PRIOR_AUDIT_SCAN_LIMIT,
     )? {
         let Ok(p) = serde_json::from_str::<serde_json::Value>(&event.payload_json) else {
             continue;
         };
+        if event.kind == EventKind::TaskStateChanged {
+            // Stop at a real intervening coding run (`to == "running"`) so a
+            // rework attempt that reproduces the same tree still counts as a
+            // new strike, while crash re-entry on the same receipt sets `reused_from`.
+            if p["to"].as_str() == Some("running") {
+                break;
+            }
+            continue;
+        }
         if p["phase"].as_str() != Some("post_gate")
             || p.get("reused_from").is_some_and(|v| !v.is_null())
             || p.get("short_circuited")

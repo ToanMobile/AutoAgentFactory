@@ -6,7 +6,7 @@ use std::path::Path;
 use aaf_domain::budget::BudgetCheck;
 use aaf_domain::event::EventKind;
 use aaf_domain::pipeline::{PlanContract, PlanCritique};
-use aaf_domain::ports::{AgentOutcome, InfraFailure, PortResult};
+use aaf_domain::ports::{AgentOutcome, PortResult};
 use aaf_domain::run::RunStatus;
 use aaf_domain::task::{Task, TaskState};
 use serde_json::json;
@@ -261,6 +261,23 @@ fn run_plan_turn_in(
     }
 }
 
+fn next_repair_attempt<'s>(
+    role: &str,
+    base_prompt: &str,
+    schema: &'s str,
+    initial_max_turns: u32,
+    err: &str,
+    final_text: &str,
+) -> (String, &'s str, u32) {
+    if final_text.trim().is_empty() {
+        let repair = build_plan_format_repair_prompt_with_prior(role, err, final_text, "");
+        (format!("{base_prompt}\n\n{repair}"), "", initial_max_turns)
+    } else {
+        let prompt = build_plan_format_repair_prompt_with_prior(role, err, final_text, schema);
+        (prompt, schema, PLAN_REPAIR_WITH_PRIOR_MAX_TURNS)
+    }
+}
+
 fn run_and_parse<T>(
     ctx: &TurnCtx<'_>,
     base_prompt: &str,
@@ -287,26 +304,14 @@ fn run_and_parse<T>(
                     && worker::ensure_budget(ctx.deps, &ctx.task.root_id)?.check()
                         == BudgetCheck::Ok =>
             {
-                let prior_empty = outcome.final_text.trim().is_empty();
-                if prior_empty {
-                    active_schema = "";
-                    max_turns = initial_max_turns;
-                    let repair = build_plan_format_repair_prompt_with_prior(
-                        ctx.role,
-                        &err,
-                        &outcome.final_text,
-                        "",
-                    );
-                    prompt = format!("{base_prompt}\n\n{repair}");
-                } else {
-                    max_turns = PLAN_REPAIR_WITH_PRIOR_MAX_TURNS;
-                    prompt = build_plan_format_repair_prompt_with_prior(
-                        ctx.role,
-                        &err,
-                        &outcome.final_text,
-                        schema,
-                    );
-                }
+                (prompt, active_schema, max_turns) = next_repair_attempt(
+                    ctx.role,
+                    base_prompt,
+                    schema,
+                    initial_max_turns,
+                    &err,
+                    &outcome.final_text,
+                );
             }
             Err(err) => return Ok(Parsed::Exit(record_failure(ctx, Some(&run_id), &err)?)),
         }
@@ -514,25 +519,14 @@ pub(crate) fn run_parallel_challenger_turn(
                 if attempt == 0
                     && worker::ensure_budget(deps, &task.root_id)?.check() == BudgetCheck::Ok =>
             {
-                if outcome.final_text.trim().is_empty() {
-                    active_schema = "";
-                    max_turns = initial_max_turns;
-                    let repair = build_plan_format_repair_prompt_with_prior(
-                        "challenger",
-                        &err,
-                        &outcome.final_text,
-                        "",
-                    );
-                    prompt = format!("{base_prompt}\n\n{repair}");
-                } else {
-                    max_turns = PLAN_REPAIR_WITH_PRIOR_MAX_TURNS;
-                    prompt = build_plan_format_repair_prompt_with_prior(
-                        "challenger",
-                        &err,
-                        &outcome.final_text,
-                        schema,
-                    );
-                }
+                (prompt, active_schema, max_turns) = next_repair_attempt(
+                    "challenger",
+                    &base_prompt,
+                    schema,
+                    initial_max_turns,
+                    &err,
+                    &outcome.final_text,
+                );
             }
             Err(err) => return Ok(partial_turn_failed(challenger_id, Some(run_id), err)),
         }
@@ -598,27 +592,39 @@ pub(crate) fn finalize_parallel_challengers(
                 .filter_map(|t| crate::plan_debate::schema::normalize_repo_path(&t.test_path).ok()),
         )
         .collect();
-    let needs_clean_tree = critiques.iter().any(|(_, _, c)| {
-        c.issues.iter().any(|issue| {
-            let stripped = issue
-                .location
-                .trim()
-                .split_once(':')
-                .map_or(issue.location.trim(), |(p, _)| p);
-            crate::plan_debate::schema::normalize_repo_path(stripped)
-                .ok()
-                .is_none_or(|norm| !planned_paths.contains(&norm))
+    let off_plan_paths: Vec<String> = critiques
+        .iter()
+        .flat_map(|(_, _, c)| c.issues.iter())
+        .filter_map(|issue| {
+            let stripped = crate::plan_debate::state::strip_line_suffix(&issue.location);
+            let norm = crate::plan_debate::schema::normalize_repo_path(stripped).ok()?;
+            (!planned_paths.contains(&norm)).then_some(norm)
         })
-    });
-    let clean_guard = if needs_clean_tree {
-        Some(IntegrationGuard::acquire(&*deps.git, &[])?)
-    } else {
+        .collect();
+    // Check off-plan paths via read-only `git cat-file -e` (fallback: IntegrationGuard).
+    let repo_root_path = Path::new(&deps.settings.repo_root);
+    let clean_guard = if off_plan_paths.is_empty()
+        || (repo_root_path.join(".git").exists()
+            && deps.git.base_sha().is_ok_and(|base_sha| {
+                off_plan_paths.iter().all(|p| {
+                    let spec = format!("{base_sha}:{p}");
+                    let in_base = aaf_fp::git(
+                        repo_root_path,
+                        &["cat-file", "-e", &spec],
+                        &[],
+                        crate::gate::GIT_TIMEOUT,
+                    )
+                    .is_ok();
+                    in_base == repo_root_path.join(p).exists()
+                })
+            })) {
         None
+    } else {
+        Some(IntegrationGuard::acquire(&*deps.git, &[])?)
     };
-    let root = clean_guard.as_ref().map_or_else(
-        || Path::new(&deps.settings.repo_root),
-        |g| &g.integration().tree.path,
-    );
+    let root = clean_guard
+        .as_ref()
+        .map_or(repo_root_path, |g| &g.integration().tree.path);
     let pairs: Vec<(&str, &PlanCritique)> = critiques
         .iter()
         .map(|(cid, _, c)| (cid.as_str(), c))
@@ -739,19 +745,15 @@ fn handle_limit_or_infra(ctx: &TurnCtx<'_>, outcome: &AgentOutcome) -> PortResul
         )?));
     }
     if let Some(infra) = &outcome.infra {
-        return Ok(Some(handle_plan_infra(ctx, infra)?));
+        return Ok(Some(worker::halt_on_infra_with(
+            ctx.deps,
+            &ctx.task.id,
+            ctx.grant,
+            &*ctx.target.accounts,
+            infra,
+        )?));
     }
     Ok(None)
-}
-
-fn handle_plan_infra(ctx: &TurnCtx<'_>, infra: &InfraFailure) -> PortResult<Next> {
-    worker::halt_on_infra_with(
-        ctx.deps,
-        &ctx.task.id,
-        ctx.grant,
-        &*ctx.target.accounts,
-        infra,
-    )
 }
 
 fn record_failure(ctx: &TurnCtx<'_>, run_id: Option<&str>, error: &str) -> PortResult<Next> {

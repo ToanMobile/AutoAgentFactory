@@ -119,24 +119,108 @@ pub fn evaluate_adjudication(
     }
 }
 
+fn text_has_concur_decision(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    for key in ["\"decision\"", "decision:", "\"verdict\"", "verdict:"] {
+        let mut pos = 0;
+        while let Some(idx) = lower[pos..].find(key) {
+            let after = &lower[pos + idx + key.len()..];
+            let trimmed = after.trim_start_matches(|c: char| {
+                c.is_ascii_whitespace() || matches!(c, ':' | '=' | '"' | '\'')
+            });
+            if trimmed.starts_with("concur")
+                && trimmed
+                    .as_bytes()
+                    .get(6)
+                    .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
+            {
+                return true;
+            }
+            pos += idx + key.len();
+        }
+    }
+    false
+}
+
+/// Extracts top-level leaf `{ ... }` object spans from malformed JSON/text without
+/// allowing sibling objects in compact JSON to bleed into each other.
+fn extract_object_spans(raw: &str) -> Vec<&str> {
+    let bytes = raw.as_bytes();
+    let mut spans = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut in_str = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => stack.push(i),
+            b'}' => {
+                if let Some(start) = stack.pop() {
+                    let slice = &raw[start..=i];
+                    if !slice[1..slice.len() - 1].contains('{') {
+                        spans.push(slice);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Unclosed trailing object (truncated JSON) — include from the last unmatched `{`.
+    if let Some(&start) = stack.last() {
+        let slice = &raw[start..];
+        if !slice[1..].contains('{') {
+            spans.push(slice);
+        }
+    }
+    spans
+}
+
+fn segment_mentions_issue_id(segment: &str, id: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    let id_lower = id.to_ascii_lowercase();
+    if id_lower.is_empty() {
+        return false;
+    }
+    let quoted = format!("\"{id_lower}\"");
+    if lower.contains(&quoted) {
+        return true;
+    }
+    let bytes = lower.as_bytes();
+    let mut pos = 0;
+    while let Some(idx) = lower[pos..].find(&id_lower) {
+        let abs = pos + idx;
+        let before_ok =
+            abs == 0 || (!bytes[abs - 1].is_ascii_alphanumeric() && bytes[abs - 1] != b'_');
+        let after_idx = abs + id_lower.len();
+        let after_ok = after_idx >= bytes.len()
+            || (!bytes[after_idx].is_ascii_alphanumeric() && bytes[after_idx] != b'_');
+        if before_ok && after_ok {
+            return true;
+        }
+        pos = abs + 1;
+    }
+    false
+}
+
 /// Returns `true` when malformed prior adjudication text `raw` already named an
-/// explicit `CONCUR` verdict (e.g. `"decision": "CONCUR"`) and a subsequent
-/// format-repair result `repaired` dropped a previously concurred issue (or all
-/// issues when no specific issue ID could be paired).
+/// explicit `CONCUR` decision (quoted JSON or unquoted `decision: CONCUR`) for
+/// any issue that a subsequent format-repair result `repaired` dropped via `REBUT`.
 pub fn repair_downgraded_prior_concur(
     raw: &str,
     original_issues: &[ReviewIssue],
     repaired: &AdjudicationResult,
 ) -> bool {
-    if repaired.dropped_p1_issues.is_empty() {
-        return false;
-    }
-    let lower = raw.to_ascii_lowercase();
-    let has_concur_decision = lower.contains("\"concur\"")
-        && (lower.contains("\"decision\"")
-            || lower.contains("decision:")
-            || lower.contains("verdict"));
-    if !has_concur_decision {
+    if repaired.dropped_p1_issues.is_empty() || !text_has_concur_decision(raw) {
         return false;
     }
     let dropped_ids: std::collections::HashSet<&str> = repaired
@@ -144,29 +228,33 @@ pub fn repair_downgraded_prior_concur(
         .iter()
         .map(|(iss, _)| iss.id.as_str())
         .collect();
-    // Check per-object spans around each dropped issue id for an associated "concur" decision.
-    for iss in original_issues {
-        if !dropped_ids.contains(iss.id.as_str()) {
-            continue;
+    let objects = extract_object_spans(raw);
+    if !objects.is_empty() {
+        let mut matched_any_object = false;
+        for obj in &objects {
+            for iss in original_issues {
+                if segment_mentions_issue_id(obj, &iss.id) {
+                    matched_any_object = true;
+                    if dropped_ids.contains(iss.id.as_str()) && text_has_concur_decision(obj) {
+                        return true;
+                    }
+                }
+            }
         }
-        let needle = format!("\"{}\"", iss.id.to_ascii_lowercase());
-        if let Some(pos) = lower.find(&needle) {
-            let start = pos.saturating_sub(120);
-            let end = (pos + needle.len() + 200).min(lower.len());
-            let mut win_start = start;
-            while win_start > 0 && !lower.is_char_boundary(win_start) {
-                win_start -= 1;
-            }
-            let mut win_end = end;
-            while win_end < lower.len() && !lower.is_char_boundary(win_end) {
-                win_end += 1;
-            }
-            if lower[win_start..win_end].contains("\"concur\"") {
+        if matched_any_object {
+            return false;
+        }
+    }
+    // Non-JSON / prose fallback: check per-line decisions, then fail-closed if all dropped.
+    for line in raw.lines() {
+        for iss in original_issues {
+            if dropped_ids.contains(iss.id.as_str())
+                && segment_mentions_issue_id(line, &iss.id)
+                && text_has_concur_decision(line)
+            {
                 return true;
             }
         }
     }
-    // Fail-closed fallback: if prior text had an explicit CONCUR decision and
-    // repair dropped every single original issue, reject the downgrade.
     repaired.surviving_issues.is_empty()
 }
