@@ -100,7 +100,7 @@ echo "ui_pid=${UI_PID:-none} ui_rss=$((UI_RSS_KB / 1024))MB ui_fds=${UI_FDS} act
 
 echo "=== DEEP ANALYSIS (AAF HEALTH SINGLE-SOURCE-OF-TRUTH + OS TRENDS) ==="
 python3 - "$AAF_DB" "$AAF_DATA_DIR" "$STUDIO_REPORT_TMP" "$STUDIO_SYNC_OK" "$STUDIO_SYNC_ERR" "$METRICS_FILE" "$UI_OK" "${UI_PID:-0}" "$UI_RSS_KB" "$UI_FDS" "$AAF_RUN_COUNT" "$SWAP_LINE" "$MEM_FREE_PCT" "$STATUS_TMP" "$PROC_TMP" "$WORKTREES_DIR" "$UI_LOG" "$UI_STATUS_TMP" <<'PY'
-import fcntl, json, os, pathlib, re, sqlite3, sys, tempfile, time
+import fcntl, json, os, pathlib, re, sqlite3, subprocess, sys, tempfile, time
 from datetime import datetime
 
 (
@@ -250,6 +250,31 @@ if studio_ok == 1 and os.path.exists(studio_file):
         for bn in (sc.get("bottlenecks") or [])[:2]:
             print(f"  bottleneck[{bn.get('severity','info')}]: {bn.get('title')} — {bn.get('detail')}")
 
+        taxonomy = rep.get("gate_failure_taxonomy") or []
+        print("-- Quality Taxonomy & Recurring Lessons (24h) --")
+        if taxonomy:
+            rec_count = 0
+            for item in taxonomy[:6]:
+                cat = str(item.get("category") or "?")
+                key = str(item.get("key") or "?")
+                occ = int(item.get("occurrences") or 0)
+                rule = str(item.get("suggested_rule") or "").strip()
+                print(f"  {cat}:{key} ({occ}x) — {rule}")
+                if cat in ("gate", "cross_audit") and occ >= 3 and rec_count < 3:
+                    warnings.append(f"quality_recurring_pattern: {cat}:{key} ({occ}x/24h) — {rule}")
+                    rec_count += 1
+        else:
+            print("  (none)")
+
+        by_repo = rep.get("by_repo") or []
+        if by_repo:
+            print("-- Repo Activity Rollup (24h) --")
+            for rr in by_repo[:6]:
+                print(
+                    f"  {rr.get('repo_name','?')}: done={rr.get('done',0)} ready={rr.get('ready',0)} "
+                    f"blocked={rr.get('blocked',0)} runs_failed={rr.get('runs_failed',0)} wasted={rr.get('wasted_pct',0)}%"
+                )
+
         # 2) Speed, Slots, Accounts & Live Bottlenecks
         print("-- Speed, Slots, Accounts & Throughput (Health 24h) --")
         if osp:
@@ -377,6 +402,39 @@ if os.path.exists(db_path):
         if running_runs_cnt > 0 and aaf_run_cnt == 0:
             anomalies.append(f"orphan_running_runs_no_aaf_run: {running_runs_cnt} run(s) marked 'running' in DB with 0 active 'aaf run' process")
 
+        q_rows = list(c.execute("""
+            SELECT repo_root, state, blocked_reason
+            FROM tasks
+            WHERE archived_at IS NULL AND state IN ('ready','backlog','blocked','running','gating','review')
+        """))
+        repo_q = {}
+        tot_ready = tot_backlog = tot_blocked = tot_needs_human = 0
+        for qr in q_rows:
+            rname = os.path.basename(qr["repo_root"] or "") or "unknown"
+            st = qr["state"]
+            b = repo_q.setdefault(rname, {"ready": 0, "backlog": 0, "blocked": 0, "needs_human": 0})
+            if st == "ready":
+                tot_ready += 1
+                b["ready"] += 1
+            elif st == "backlog":
+                tot_backlog += 1
+                b["backlog"] += 1
+            elif st == "blocked":
+                tot_blocked += 1
+                b["blocked"] += 1
+                br_raw = qr["blocked_reason"] or ""
+                if '"kind":"needs_human"' in br_raw or '"kind": "needs_human"' in br_raw or br_raw == "needs_human":
+                    tot_needs_human += 1
+                    b["needs_human"] += 1
+        top_q = sorted(repo_q.items(), key=lambda kv: kv[1]["ready"] + kv[1]["backlog"] + kv[1]["blocked"], reverse=True)[:5]
+        top_q_s = ", ".join(f"{rn}(r={d['ready']},b={d['backlog']},blk={d['blocked']})" for rn, d in top_q) or "none"
+        print(f"-- Live Queue Snapshot (All Open) --")
+        print(f"  ready={tot_ready} backlog={tot_backlog} blocked={tot_blocked} (needs_human={tot_needs_human}) | top: {top_q_s}")
+        if tot_ready + tot_backlog >= 50:
+            warnings.append(f"queue_backlog_bloat: {tot_ready + tot_backlog} queued/backlog tasks (ready={tot_ready}, backlog={tot_backlog}; top: {top_q_s}) — prune stale tasks or increase concurrency")
+        if tot_needs_human >= 5:
+            warnings.append(f"needs_human_backlog: {tot_needs_human} task(s) blocked on needs_human (total blocked={tot_blocked})")
+
         print("-- Active / Attention tasks (blocked, review, gating, running) --")
         rows = list(c.execute("""
             SELECT id, repo_root, state, title, updated_at, blocked_reason, unblock_cycles
@@ -447,6 +505,25 @@ if os.path.exists(db_path):
                 waits = [max(0, now - int(os.path.getmtime(os.path.join(q_dir, f)))) for f in os.listdir(q_dir) if f.endswith(".wait")]
                 if waits and max(waits) >= 300:
                     anomalies.append(f"fallback:heavy_slot_queue_stalled: {len(waits)} waiter(s), oldest={fmt_dur(max(waits))}")
+            try:
+                cli_rep = subprocess.run(["aaf", "report", "--all", "--since", "24", "--lessons", "--json"], capture_output=True, text=True, timeout=5)
+                if cli_rep.returncode == 0 and cli_rep.stdout.strip():
+                    cdat = json.loads(cli_rep.stdout)
+                    lessons = cdat.get("lessons") or []
+                    print("-- Quality Taxonomy & Recurring Lessons (24h, CLI fallback) --")
+                    if lessons:
+                        rec_count = 0
+                        for item in lessons[:6]:
+                            cat, key, occ = str(item.get("category") or "?"), str(item.get("key") or "?"), int(item.get("occurrences") or 0)
+                            rule = str(item.get("suggested_rule") or "").strip()
+                            print(f"  {cat}:{key} ({occ}x) — {rule}")
+                            if cat in ("gate", "cross_audit") and occ >= 3 and rec_count < 3:
+                                warnings.append(f"quality_recurring_pattern: {cat}:{key} ({occ}x/24h) — {rule}")
+                                rec_count += 1
+                    else:
+                        print("  (none)")
+            except Exception:
+                pass
 
         print("-- Recently completed tasks (done in last 24h) --")
         done_rows = list(c.execute("""

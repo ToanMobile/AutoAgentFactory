@@ -46,7 +46,8 @@ Script **đồng bộ trực tiếp với `/api/report?since=24` của `http://1
 
 ### A. Trụ cột Chất lượng (Quality — từ Studio `score` + `ops_diagnostics.quality`)
 - **Factory Score & Grade** (`score/100`, 5 pillars: `first_pass_gate`, `autonomy_discipline`, `audit_integrity`, `block_health`, `flow_efficiency`, và top bottlenecks).
-- **First-Pass Gate & Cross-Audit:** `studio_ops:quality:low_first_pass_gate` (`< 70%` WARN, `< 40%` ANOMALY khi `>= 3` task), `studio_ops:quality:high_cross_audit_fail_rate` (`> 45%` WARN khi `>= 3` audit).
+- **First-Pass Gate, Cross-Audit & Quality Taxonomy:** `studio_ops:quality:low_first_pass_gate` (`< 70%` WARN, `< 40%` ANOMALY khi `>= 3` task), `studio_ops:quality:high_cross_audit_fail_rate` (`> 45%` WARN khi `>= 3` audit), và `quality_recurring_pattern` (trích từ `gate_failure_taxonomy` khi lỗi `gate:*` hoặc `cross_audit:*` lặp `>= 3x/24h`).
+- **Tồn đọng hàng đợi (`Flow Efficiency`):** `queue_backlog_bloat` (`ready + backlog >= 50`), `needs_human_backlog` (`needs_human >= 5`), kèm phân bổ theo repo (`by_repo` 24h + Live Queue Snapshot).
 - **Điểm cơ học & Oracle:** `mech_avg`, `audit_effective_avg`, `llm_avg`, phát hiện ngay **`studio_ops:quality:clear_gate_with_mechanical_score_zero`** (gate `CLEAR` nhưng `mechanical_score == 0`), `studio_ops:quality:vacuous_test_warnings` (`>= 3` trong 24h), và **`studio_ops:quality:high_rework_churn`** (task `running`/`gating` có `unblock_cycles >= 4`).
 
 ### B. Trụ cột Tốc độ & Thông lượng (Speed, Slots & Stalls — từ Health `ops_diagnostics.speed`)
@@ -104,9 +105,15 @@ Nếu chưa có, gọi tool `schedule`:
    - Chạy lại `aaf_health_check.sh` để kiểm chứng. Nếu `update_aaf.sh` báo `UI binary stale until restart`, ghi rõ bản fix phía UI đang chờ restart sau khi worker xong (không báo giả là đã verify).
    - KHÔNG tự chạy Tier-A (`aaf board unblock` / `unfreeze`); thay vào đó in rõ câu lệnh `aaf board unblock <id>` để người dùng xác nhận nếu có task cần mở khóa.
    - Báo cáo ngắn gọn đường dẫn worktree `$WT`, nhánh `fix/...`, lỗi gốc + bản fix + kết quả test, và **giữ nguyên lịch cron 1 giờ/lần để tiếp tục theo dõi** (không tự `git commit`/`git push`).
-3. Nếu không có factory bug (hoặc chỉ dừng hợp lệ vì `needs_human`, `aaf approve`, máy thật ADB, PR đã mở, tài khoản cooldown): báo cáo gọn đủ 4 nhóm chỉ số (Board/Chất lượng, Tốc độ/Slot, Token/Hiệu quả, RAM/FD/WAL) + nêu rõ nếu có task mới sang `review`/`done`, nút thắt tốc độ, hoặc cảnh báo `WARN:` cần tối ưu, rồi tiếp tục theo dõi ở tick sau.
-4. **Quy tắc trình bày cảnh báo bắt buộc:** Mọi vấn đề, rủi ro hoặc bất thường phát hiện được (bug/race scheduler, acc mất login/quarantine, dung lượng đĩa tụt/thấp, root budget sát trần, task kẹt `gating`/`running`, v.v.) **BẮT BUỘC** phải luôn chủ động báo rõ nguyên nhân + hướng xử lý trong khối riêng với icon đỏ nguy hiểm **`🚨 VẤN ĐỀ PHÁT HIỆN`** đặt ở **DÒNG CUỐI CÙNG** của báo cáo.
-5. Không tự tắt lịch monitor sau khi fix lỗi; luôn tiếp tục theo dõi định kỳ mỗi 1 giờ cho đến khi người dùng yêu cầu dừng (`/aaf_heath stop`).
+3. **Vòng tối ưu Chất lượng & Flow (`Bước 2B`)** — khi xuất hiện `studio_ops:quality:low_first_pass_gate`, `studio_ops:quality:high_cross_audit_fail_rate`, `quality_recurring_pattern`, `queue_backlog_bloat` hoặc `needs_human_backlog`:
+   - Đọc khối `Quality Taxonomy & Recurring Lessons (24h)` (hoặc chạy `aaf report --all --since 168 --lessons` nếu 24h có `< 5` mẫu), `Repo Activity Rollup`, `Live Queue Snapshot`, và `aaf board trace <id>` của tối đa 2 task lỗi đại diện để phân loại đúng **3 làn xử lý**:
+     - **Làn 1 — Lỗi giả / lệch hệ thống phía AAF** (ví dụ `missing_proof` do lỗi harness capture AAF, parser/prompt cross-audit gây rework oan, `clear_gate_with_mechanical_score_zero`): mở worktree `$WT` sửa theo bước 2 ở trên.
+     - **Làn 2 — Lỗi lặp thực tế của repo đích (`>= 3x`, không phải lỗi AAF):** kiểm tra `aaf memory list` trong repo đích; nếu chưa có rule tương ứng và `AAF_RUN_ID` chưa đặt, tự ghi nhận pitfall phòng ngừa có phạm vi rõ ràng (tuyệt đối **không** dùng scope `**`, không sửa code repo đích, không nới gate/audit) bằng lệnh:
+       `cd "<repo_root>" && aaf memory add --category pitfall --scope "<explicit-glob>" --key "<pattern-key>" --content "<rule ngắn gọn có thể kiểm tra trước khi kết thúc>"`.
+     - **Làn 3 — Tồn kho & `needs_human` (`queue_backlog_bloat` / `needs_human_backlog`):** liệt kê rõ từng repo đang tồn nhiều task `ready`/`backlog`/`needs_human` kèm gợi ý lệnh dọn/xử lý (`aaf board list`, `aaf board cancel`, `aaf board unblock`) trong khối cảnh báo cuối báo cáo.
+4. Nếu không có factory bug (hoặc chỉ dừng hợp lệ vì `needs_human`, `aaf approve`, máy thật ADB, PR đã mở, tài khoản cooldown): báo cáo gọn đủ 4 nhóm chỉ số (Board/Chất lượng, Tốc độ/Slot, Token/Hiệu quả, RAM/FD/WAL) + nêu rõ nếu có task mới sang `review`/`done`, kết quả vòng tối ưu chất lượng (nếu có chạy Bước 2B), nút thắt tốc độ, hoặc cảnh báo `WARN:` cần tối ưu, rồi tiếp tục theo dõi ở tick sau.
+5. **Quy tắc trình bày cảnh báo bắt buộc:** Mọi vấn đề, rủi ro hoặc bất thường phát hiện được (bug/race scheduler, acc mất login/quarantine, dung lượng đĩa tụt/thấp, root budget sát trần, task kẹt `gating`/`running`, tồn đọng `queue_backlog_bloat`/`needs_human_backlog`, v.v.) **BẮT BUỘC** phải luôn chủ động báo rõ nguyên nhân + hướng xử lý trong khối riêng với icon đỏ nguy hiểm **`🚨 VẤN ĐỀ PHÁT HIỆN`** đặt ở **DÒNG CUỐI CÙNG** của báo cáo.
+6. Không tự tắt lịch monitor sau khi fix lỗi; luôn tiếp tục theo dõi định kỳ mỗi 1 giờ cho đến khi người dùng yêu cầu dừng (`/aaf_heath stop`).
 ```
 
 ---
@@ -122,7 +129,8 @@ Nếu chưa có, gọi tool `schedule`:
 | `health_sync_failed` / `ui_log_panic_or_fatal` | `crates/aaf-cli/src/cmd/ui/studio.rs`, `report_cache.rs` (singleflight), `~/Library/Logs/aaf-ui.log` |
 | `low_disk_space` / `orphan_gradle_daemons` | `aaf gc --all`, `./gradlew --stop`, `df -h`, `~/.cache/autofactory/worktrees` |
 | `quality:clear_gate_with_mechanical_score_zero` | `crates/aaf-engine/src/factory/post_audit/helpers.rs`, `crates/aaf-engine/src/proof/capture.rs`, `crates/aaf-engine/src/cross_audit/scoring.rs` |
-| `quality:low_first_pass_gate` / `high_cross_audit_fail_rate` / `high_rework_churn` | `crates/aaf-engine/src/factory/post_audit.rs`, `crates/aaf-engine/src/factory/prompt.rs`, `crates/aaf-engine/src/cross_audit/prompt.rs` |
+| `quality:low_first_pass_gate` / `high_cross_audit_fail_rate` / `quality_recurring_pattern` / `high_rework_churn` | `aaf report --all --lessons`, `gate_failure_taxonomy`, `aaf board trace <id>`, `aaf memory list/add`, `crates/aaf-engine/src/factory/prompt.rs`, `cross_audit/prompt.rs` |
+| `queue_backlog_bloat` / `needs_human_backlog` | `Live Queue Snapshot`, `by_repo`, `aaf board list --all`, `aaf board cancel`, `crates/aaf-engine/src/telemetry/score.rs` |
 | `ui_memory_leak_trend` / `runtime:ui_memory_high` / `ui_fd_leak_trend` | `crates/aaf-engine/src/web_ui/` (`sse.rs`, `server.rs`), `crates/aaf-cli/src/cmd/ui/report_cache.rs` |
 | `studio:unmeasured_token_leak` / `studio:zero_token_failures` | `crates/aaf-engine/src/executors/claude.rs`, `codex.rs`, `stream_json` parser khi bị `killed`/`timed_out` |
 | `studio:duplicate_post_gate_audit` / `studio:high_audit_overhead` | `crates/aaf-engine/src/factory/post_audit.rs`, `post_audit/helpers.rs`, `executors/claude_flags.rs` |
