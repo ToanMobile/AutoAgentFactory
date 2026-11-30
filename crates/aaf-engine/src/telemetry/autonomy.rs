@@ -258,6 +258,13 @@ fn is_human_state_change(payload_json: &str) -> bool {
     let from = p["from"].as_str();
     let to = p["to"].as_str();
     let why = p["why"].as_str().unwrap_or("");
+    if p["by"].as_str().is_some_and(|b| {
+        b.eq_ignore_ascii_case("factory")
+            || b.eq_ignore_ascii_case("system")
+            || b.eq_ignore_ascii_case("auto")
+    }) {
+        return false;
+    }
     // Standard lifecycle boundaries (`aaf board ready`, `aaf merge`) are not recovery interventions.
     if from == Some("backlog") && to == Some("ready") {
         return false;

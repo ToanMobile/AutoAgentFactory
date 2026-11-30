@@ -118,3 +118,55 @@ pub fn evaluate_adjudication(
         upheld_reasons: upheld,
     }
 }
+
+/// Returns `true` when malformed prior adjudication text `raw` already named an
+/// explicit `CONCUR` verdict (e.g. `"decision": "CONCUR"`) and a subsequent
+/// format-repair result `repaired` dropped a previously concurred issue (or all
+/// issues when no specific issue ID could be paired).
+pub fn repair_downgraded_prior_concur(
+    raw: &str,
+    original_issues: &[ReviewIssue],
+    repaired: &AdjudicationResult,
+) -> bool {
+    if repaired.dropped_p1_issues.is_empty() {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    let has_concur_decision = lower.contains("\"concur\"")
+        && (lower.contains("\"decision\"")
+            || lower.contains("decision:")
+            || lower.contains("verdict"));
+    if !has_concur_decision {
+        return false;
+    }
+    let dropped_ids: std::collections::HashSet<&str> = repaired
+        .dropped_p1_issues
+        .iter()
+        .map(|(iss, _)| iss.id.as_str())
+        .collect();
+    // Check per-object spans around each dropped issue id for an associated "concur" decision.
+    for iss in original_issues {
+        if !dropped_ids.contains(iss.id.as_str()) {
+            continue;
+        }
+        let needle = format!("\"{}\"", iss.id.to_ascii_lowercase());
+        if let Some(pos) = lower.find(&needle) {
+            let start = pos.saturating_sub(120);
+            let end = (pos + needle.len() + 200).min(lower.len());
+            let mut win_start = start;
+            while win_start > 0 && !lower.is_char_boundary(win_start) {
+                win_start -= 1;
+            }
+            let mut win_end = end;
+            while win_end < lower.len() && !lower.is_char_boundary(win_end) {
+                win_end += 1;
+            }
+            if lower[win_start..win_end].contains("\"concur\"") {
+                return true;
+            }
+        }
+    }
+    // Fail-closed fallback: if prior text had an explicit CONCUR decision and
+    // repair dropped every single original issue, reject the downgrade.
+    repaired.surviving_issues.is_empty()
+}

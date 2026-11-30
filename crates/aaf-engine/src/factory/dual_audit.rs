@@ -414,7 +414,7 @@ pub(crate) fn pre_dual_hard_scope_rework(
         mech,
         None,
         false,
-        false,
+        true,
         &hard_violations,
         &summary,
     )?;

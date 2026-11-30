@@ -479,7 +479,13 @@ pub fn is_ladder_reset_payload(payload_json: &str) -> bool {
         return false;
     };
     let from = p["from"].as_str();
-    if from.is_some_and(|f| f != "blocked") {
+    if from.is_some_and(|f| f != "blocked")
+        || p["by"].as_str().is_some_and(|b| {
+            b.eq_ignore_ascii_case("factory")
+                || b.eq_ignore_ascii_case("system")
+                || b.eq_ignore_ascii_case("auto")
+        })
+    {
         return false;
     }
     let why_is_unblock = p["why"].as_str().is_some_and(|w| {

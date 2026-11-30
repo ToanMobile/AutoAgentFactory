@@ -23,7 +23,7 @@ pub mod conformance;
 mod conformance_rules;
 mod prompt;
 mod repair_check;
-pub use adjudicate::evaluate_adjudication;
+pub use adjudicate::{evaluate_adjudication, repair_downgraded_prior_concur};
 use conformance::should_downgrade_doc_omission;
 pub use conformance::{
     CONFORMANCE_BEGIN, CONFORMANCE_END, PlanConformance, UnplannedFile, analyze_plan_conformance,

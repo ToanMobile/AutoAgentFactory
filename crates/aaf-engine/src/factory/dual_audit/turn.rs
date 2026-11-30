@@ -22,7 +22,7 @@ use crate::cross_audit::dual_verdict::{
     build_adjudicate_prompt_with_limit, build_dual_checklist_with_oracle_red,
     build_dual_review_prompt_with_conformance, can_use_compact_format_repair,
     dual_review_json_schema, evaluate_adjudication, names_dual_blocker,
-    parse_and_validate_dual_review_with_spec,
+    parse_and_validate_dual_review_with_spec, repair_downgraded_prior_concur,
 };
 use crate::cross_audit::prompt::{
     PRIOR_BEGIN, PRIOR_END, clip_repair_prior, neutralise, summarize_diff_for_audit,
@@ -478,7 +478,9 @@ pub(crate) fn run_adjudicate_turn(
                             let still_invalid = res2.upheld_reasons.first().is_some_and(|r| {
                                 r.starts_with("adjudication invalid (fail-closed CONCUR):")
                             });
-                            if !still_invalid {
+                            if !still_invalid
+                                && !repair_downgraded_prior_concur(raw, findings, &res2)
+                            {
                                 res = res2;
                                 return Ok(Ok((rid2, res)));
                             }

@@ -99,11 +99,6 @@ pub fn analyze_plan_conformance(
         .iter()
         .filter_map(|p| normalize_repo_path(p).ok())
         .collect();
-    let in_explicit_scope = |p: &str| {
-        explicit_scopes
-            .iter()
-            .any(|s| p == s || p.starts_with(&format!("{s}/")))
-    };
     let required_planned: BTreeSet<String> = plan
         .files_to_change
         .iter()
@@ -117,15 +112,23 @@ pub fn analyze_plan_conformance(
         )
         .filter_map(|p| normalize_repo_path(p).ok())
         .filter(|p| {
-            in_explicit_scope(p)
-                || !crate::gate::head_lock::is_locked_control_plane_path(p, head_lock_globs)
+            crate::gate::head_lock::is_locked_path_authorized_by_scope(
+                p,
+                &explicit_scopes,
+                head_lock_globs,
+            ) || !crate::gate::head_lock::is_locked_control_plane_path(p, head_lock_globs)
         })
         .collect();
     let planned: BTreeSet<String> = plan
         .files_to_change
         .iter()
         .map(|f| f.path.as_str())
-        .chain(plan.red_green_tests.iter().map(|t| t.test_path.as_str()))
+        .chain(
+            plan.red_green_tests
+                .iter()
+                .filter(|t| !t.existing_unchanged)
+                .map(|t| t.test_path.as_str()),
+        )
         .filter_map(|p| normalize_repo_path(p).ok())
         .collect();
     let planned_lower: BTreeSet<String> = planned.iter().map(|p| p.to_ascii_lowercase()).collect();

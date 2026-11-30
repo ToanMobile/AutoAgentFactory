@@ -526,10 +526,18 @@ impl Db {
             let mut count: u32 = 0;
             while let Some(row) = rows.next().map_err(sql_err)? {
                 let kind: String = row.get(0).map_err(sql_err)?;
-                if kind == EventKind::ReworkRequested.as_str() {
-                    break;
-                }
                 let payload: String = row.get(1).map_err(sql_err)?;
+                if kind == EventKind::ReworkRequested.as_str() {
+                    let auto_replan = serde_json::from_str::<serde_json::Value>(&payload)
+                        .ok()
+                        .and_then(|p| p["why"].as_str().map(str::to_string))
+                        .as_deref()
+                        == Some("repeated_plan_or_scope_audit_defect");
+                    if !auto_replan {
+                        break;
+                    }
+                    continue;
+                }
                 if kind == EventKind::TaskStateChanged.as_str() {
                     if crate::db::is_ladder_reset_payload(&payload) {
                         break;
@@ -549,9 +557,10 @@ fn is_cross_audit_fail_payload(payload_json: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(payload_json)
         .ok()
         .is_some_and(|p| {
-            p["verdict"]
-                .as_str()
-                .is_some_and(|v| v == "fail" || v.starts_with("fail:"))
+            p.get("reused_from").is_none_or(serde_json::Value::is_null)
+                && p["verdict"]
+                    .as_str()
+                    .is_some_and(|v| v == "fail" || v.starts_with("fail:"))
         })
 }
 

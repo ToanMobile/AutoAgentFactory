@@ -64,6 +64,22 @@ enum Parsed<T> {
     Exit(Next),
 }
 
+fn steering_notes(task: &Task) -> Vec<String> {
+    task.context_notes
+        .iter()
+        .filter_map(|n| n.strip_prefix(STEER_PREFIX).map(str::trim))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn partial_turn_failed(challenger_id: &str, run_id: Option<String>, error: String) -> Next {
+    Next::PlanChallengerPartial {
+        challenger_id: challenger_id.to_string(),
+        outcome: PlanChallengerPartialOutcome::TurnFailed { run_id, error },
+    }
+}
+
 pub(crate) fn load_snapshot(deps: &Deps, task_id: &str) -> PortResult<DebateSnapshot> {
     let events = deps
         .store
@@ -150,13 +166,7 @@ fn run_plan_turn_in(
         proof_required: deps.settings.repo.proof.required,
         repo_memory: repo_memory.as_ref().map(|(body, _)| body.as_str()),
     };
-    let steering: Vec<String> = task
-        .context_notes
-        .iter()
-        .filter_map(|n| n.strip_prefix(STEER_PREFIX).map(str::trim))
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
+    let steering = steering_notes(&task);
     let prev_pair = snap.latest_plan.as_ref().map(|p| {
         let h = snap
             .latest_plan_hash
@@ -431,13 +441,11 @@ pub(crate) fn run_parallel_challenger_turn(
         return Ok(Next::Blocked);
     }
     let Some(plan) = snap.latest_plan.as_ref() else {
-        return Ok(Next::PlanChallengerPartial {
-            challenger_id: challenger_id.to_string(),
-            outcome: PlanChallengerPartialOutcome::TurnFailed {
-                run_id: None,
-                error: "challenger requires a prior author plan".to_string(),
-            },
-        });
+        return Ok(partial_turn_failed(
+            challenger_id,
+            None,
+            "challenger requires a prior author plan".to_string(),
+        ));
     };
     let profile = crate::config::effective_profile(&deps.settings.repo, root);
     let repo_memory = super::prompt::load_repo_memory(root);
@@ -447,13 +455,7 @@ pub(crate) fn run_parallel_challenger_turn(
         proof_required: deps.settings.repo.proof.required,
         repo_memory: repo_memory.as_ref().map(|(body, _)| body.as_str()),
     };
-    let steering: Vec<String> = task
-        .context_notes
-        .iter()
-        .filter_map(|n| n.strip_prefix(STEER_PREFIX).map(str::trim))
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
+    let steering = steering_notes(&task);
     let base_prompt = build_challenger_prompt_with_failed_checks(
         &task,
         round,
@@ -492,13 +494,11 @@ pub(crate) fn run_parallel_challenger_turn(
             return infra_next_with(deps, task_id, grant, &*target.accounts, infra);
         }
         if !outcome.succeeded() {
-            return Ok(Next::PlanChallengerPartial {
-                challenger_id: challenger_id.to_string(),
-                outcome: PlanChallengerPartialOutcome::TurnFailed {
-                    run_id: Some(run_id),
-                    error: outcome_failure_text(&outcome),
-                },
-            });
+            return Ok(partial_turn_failed(
+                challenger_id,
+                Some(run_id),
+                outcome_failure_text(&outcome),
+            ));
         }
         match validate_plan_critique(&outcome.final_text) {
             Ok(critique) => {
@@ -534,24 +534,14 @@ pub(crate) fn run_parallel_challenger_turn(
                     );
                 }
             }
-            Err(err) => {
-                return Ok(Next::PlanChallengerPartial {
-                    challenger_id: challenger_id.to_string(),
-                    outcome: PlanChallengerPartialOutcome::TurnFailed {
-                        run_id: Some(run_id),
-                        error: err,
-                    },
-                });
-            }
+            Err(err) => return Ok(partial_turn_failed(challenger_id, Some(run_id), err)),
         }
     }
-    Ok(Next::PlanChallengerPartial {
-        challenger_id: challenger_id.to_string(),
-        outcome: PlanChallengerPartialOutcome::TurnFailed {
-            run_id: None,
-            error: "repair exhausted".to_string(),
-        },
-    })
+    Ok(partial_turn_failed(
+        challenger_id,
+        None,
+        "repair exhausted".to_string(),
+    ))
 }
 
 /// Aggregates all parallel Challenger outcomes for `round` on the scheduler
@@ -598,7 +588,37 @@ pub(crate) fn finalize_parallel_challengers(
         deps.move_to(task_id, TaskState::Ready, None, &why)?;
         return Ok(Next::Ready);
     }
-    let root = Path::new(&deps.settings.repo_root);
+    let planned_paths: std::collections::HashSet<String> = plan
+        .files_to_change
+        .iter()
+        .filter_map(|f| crate::plan_debate::schema::normalize_repo_path(&f.path).ok())
+        .chain(
+            plan.red_green_tests
+                .iter()
+                .filter_map(|t| crate::plan_debate::schema::normalize_repo_path(&t.test_path).ok()),
+        )
+        .collect();
+    let needs_clean_tree = critiques.iter().any(|(_, _, c)| {
+        c.issues.iter().any(|issue| {
+            let stripped = issue
+                .location
+                .trim()
+                .split_once(':')
+                .map_or(issue.location.trim(), |(p, _)| p);
+            crate::plan_debate::schema::normalize_repo_path(stripped)
+                .ok()
+                .is_none_or(|norm| !planned_paths.contains(&norm))
+        })
+    });
+    let clean_guard = if needs_clean_tree {
+        Some(IntegrationGuard::acquire(&*deps.git, &[])?)
+    } else {
+        None
+    };
+    let root = clean_guard.as_ref().map_or_else(
+        || Path::new(&deps.settings.repo_root),
+        |g| &g.integration().tree.path,
+    );
     let pairs: Vec<(&str, &PlanCritique)> = critiques
         .iter()
         .map(|(cid, _, c)| (cid.as_str(), c))
