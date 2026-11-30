@@ -271,6 +271,21 @@ fn init_refused_inside_agent_run_skills_validates_profile_with_only_and_doctor_p
     let (code, doc_ok) = sb.json(&["doctor"]);
     assert_eq!(code, 0, "{doc_ok}");
     assert_eq!(doctor_check(&doc_ok, "proof_readiness")["ok"], json!(true));
+
+    // Configured `[[proof.flows]]` with an existing script passes proof_readiness
+    // even when `.mcp.json` is completely absent.
+    std::fs::remove_file(sb.repo.join(".mcp.json")).unwrap();
+    write(&sb.repo.join("scripts/proof.sh"), "#!/bin/sh\nexit 0\n");
+    write(
+        &sb.repo.join(".autofactory/config.toml"),
+        "[proof]\nrequired = true\n[[proof.flows]]\nname = \"emu\"\nscript = \"scripts/proof.sh\"\n",
+    );
+    let (code, doc_flows) = sb.json(&["doctor"]);
+    assert_eq!(code, 0, "{doc_flows}");
+    assert_eq!(
+        doctor_check(&doc_flows, "proof_readiness")["ok"],
+        json!(true)
+    );
 }
 
 #[test]

@@ -19,7 +19,7 @@ Inspect real rendered views across states (`logged-out`, `populated`, `empty`, `
 
 ## 2. Capture Workflow
 
-- **Mobile**: capture the target state (plus broken `before` screenshot for visual bug fixes) strictly via `mobile-mcp` `mobile_save_screenshot` (honoring `.adb-denylist`); in operator sessions bind and verify via `mobile-proof-qa` (`aaf proof record|verify`).
+- **Mobile**: verify rendered Android UI via host `[[proof.flows]]` (`adb` + `agy`) or capture the target state via `mobile-mcp` `mobile_save_screenshot` (honoring `.adb-denylist`); in operator sessions bind and verify via `mobile-proof-qa` (`aaf proof record|verify`).
 - **Web**: capture desktop (`1440x900`) and mobile (`390x844`) viewports, check browser console/network errors to zero, and inspect computed geometry directly in the DOM.
 
 ## 3. Evidence Integrity
@@ -29,4 +29,4 @@ Inspect real rendered views across states (`logged-out`, `populated`, `empty`, `
 
 ## 4. Headless / `AAF_RUN_ID` Mode
 
-When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`, `aaf merge`, `aaf board add|ready|rework|adopt|unblock|unfreeze|approve-plan|undo|steer|split|dep|import-issues|sync-github|cancel`, `aaf skills sync`, `aaf memory add|prune`, `aaf gc`, `aaf handover --out/--open`, `aaf run`, `aaf init`, `aaf plan`, `aaf sop run|init|approve|send-back`, `aaf cockpit|telegram|ui|update|upgrade`). Capture screenshots via `mobile-mcp` if available in the session (otherwise run automated UI/layout tests and note host capture needs in your summary) and commit cleanly on the task branch.
+When `AAF_RUN_ID` is set, never stop to ask questions or wait for confirmation, and never invoke blocked host commands (`aaf gate`, `aaf approve`, `aaf proof record`, `aaf merge`, `aaf board add|ready|rework|adopt|unblock|unfreeze|approve-plan|undo|steer|split|dep|import-issues|sync-github|cancel`, `aaf skills sync`, `aaf memory add|prune`, `aaf gc`, `aaf handover --out/--open`, `aaf run`, `aaf init`, `aaf plan`, `aaf sop run|init|approve|send-back`, `aaf cockpit|telegram|ui|update|upgrade`). Run automated UI/layout tests and leave the build ready for host `[[proof.flows]]` verification (or capture via configured proof MCP if available in session), then commit cleanly on the task branch.

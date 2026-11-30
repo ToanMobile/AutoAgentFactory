@@ -300,7 +300,10 @@ impl Default for ProofConfig {
             min_width: 100,
             min_height: 100,
             denylist_file: ".adb-denylist".to_string(),
-            allowed_tools: vec!["mobile-mcp:mobile_save_screenshot".to_string()],
+            allowed_tools: vec![
+                "host:proof_flows".to_string(),
+                "mobile-mcp:mobile_save_screenshot".to_string(),
+            ],
             capture_cmd: String::new(),
             trigger_globs: Vec::new(),
             capture_lock_globs: Vec::new(),

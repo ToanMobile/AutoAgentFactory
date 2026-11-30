@@ -55,7 +55,14 @@ fn extra_paths_are_merged_and_duplicates_dropped() {
         ..SandboxPaths::default()
     };
     let profile = seatbelt_profile(&policy(&[path], &[]), &extra).unwrap();
-    assert_eq!(profile.matches(path).count(), 1, "{profile}");
+    assert_eq!(
+        profile
+            .matches(&format!("(allow file-write* (subpath \"{path}\"))"))
+            .count(),
+        1,
+        "{profile}"
+    );
+    assert_eq!(profile.matches(path).count(), 3, "{profile}");
 }
 
 #[test]

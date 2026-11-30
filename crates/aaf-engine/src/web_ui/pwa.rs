@@ -7,6 +7,12 @@ use std::net::TcpStream;
 /// Crisp 180x180 PNG icon required by iOS Safari for `Add to Home Screen`.
 pub const APPLE_TOUCH_ICON_PNG: &[u8] = include_bytes!("apple-touch-icon.png");
 
+/// Embedded zero-CDN shared CSS tokens and base UI styles.
+pub const CORE_UI_CSS: &str = include_str!("core_ui.css");
+
+/// Embedded zero-CDN shared JS helpers (escaping, formatting, auth channel, API client).
+pub const CORE_UI_JS: &str = include_str!("core_ui.js");
+
 /// Embedded zero-CDN interactive structured diff & inline review JS module.
 pub const DIFF_UI_JS: &str = include_str!("diff_ui.js");
 
@@ -109,6 +115,8 @@ pub(super) enum StaticAsset {
     Manifest,
     AppleTouchIcon,
     IconSvg,
+    CoreCss,
+    CoreJs,
     DiffJs,
     PipelineJs,
     I18nJs,
@@ -127,6 +135,14 @@ pub(super) fn serve_static(stream: &mut TcpStream, asset: StaticAsset) {
         StaticAsset::IconSvg => {
             write_pwa_asset(stream, "image/svg+xml; charset=utf-8", ICON_SVG.as_bytes())
         }
+        StaticAsset::CoreCss => {
+            write_pwa_asset(stream, "text/css; charset=utf-8", CORE_UI_CSS.as_bytes())
+        }
+        StaticAsset::CoreJs => write_pwa_asset(
+            stream,
+            "application/javascript; charset=utf-8",
+            CORE_UI_JS.as_bytes(),
+        ),
         StaticAsset::DiffJs => write_pwa_asset(
             stream,
             "application/javascript; charset=utf-8",

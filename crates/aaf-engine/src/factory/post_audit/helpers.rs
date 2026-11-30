@@ -3,22 +3,27 @@
 
 use std::path::Path;
 
-use aaf_domain::config::{AuditScope, CrossAuditConfig};
+use aaf_domain::config::CrossAuditConfig;
 use aaf_domain::event::EventKind;
 use aaf_domain::gate::{GateMode, GoldenScore, PostGateAuditRecord, Receipt, Severity};
 use aaf_domain::ports::{InfraFailure, InfraKind, PortResult};
+use aaf_domain::task::ImmutableSpec;
 use serde_json::json;
 
-use crate::cross_audit::{AuditVerdict, Finding, MechanicalScoreReport, evaluate_score_gate};
-use crate::factory::audit_backend;
+use crate::cross_audit::{AuditVerdict, Finding, MechanicalScoreReport};
 use crate::factory::ports::Grant;
-use crate::factory::worker::{self, GateJob, Next};
+use crate::factory::worker::{self, Next};
 use crate::factory::{Deps, unblock};
+use crate::factory::{audit_backend, audit_turn};
 use crate::git::TaskWorktree;
 use crate::store_compliance::PRE_EXISTING_PREFIX;
 
 const LARGE_DIFF_MIN_FILES: usize = 3;
 const LARGE_DIFF_MAX_PROD_LOC: usize = 200;
+
+const BEHAVIORAL_RED_UNPROVEN_CHECKLIST_NOTE: &str = "Oracle behavioral_red_unproven: verify that \
+     the new module's tests contain non-vacuous behavioral assertions exercising real production \
+     logic and edge cases";
 
 fn diff_header_path(line: &str) -> &str {
     if let Some((_, rhs)) = line
@@ -86,11 +91,22 @@ pub(crate) fn is_large_worktree_diff(deps: &Deps, worktree: &TaskWorktree) -> bo
 }
 
 /// True when the receipt reports an oracle `behavioral_red_unproven` warning.
-pub(crate) fn has_behavioral_red_unproven(receipt: &Receipt) -> bool {
+pub(super) fn has_behavioral_red_unproven(receipt: &Receipt) -> bool {
     receipt
         .reasons
         .iter()
         .any(|r| r.contains("behavioral_red_unproven") || r.contains("behavioral red unproven"))
+}
+
+/// Clones `spec` and appends the `behavioral_red_unproven` checklist note when
+/// `receipt` carries that warning.
+pub(crate) fn spec_with_behavioral_red(spec: &ImmutableSpec, receipt: &Receipt) -> ImmutableSpec {
+    let mut out = spec.clone();
+    if has_behavioral_red_unproven(receipt) {
+        out.acceptance
+            .push(BEHAVIORAL_RED_UNPROVEN_CHECKLIST_NOTE.to_string());
+    }
+    out
 }
 
 /// True when proof is not required for this diff or the signed proof for
@@ -132,50 +148,6 @@ pub(crate) fn load_verified_audit_verdict(
     .ok()
     .flatten()?;
     same_repo_root(Path::new(&record.repo_root), repo_root).then_some(record)
-}
-
-fn audit_satisfies_policy(record: &PostGateAuditRecord, cfg: &CrossAuditConfig) -> bool {
-    if record.verdict != "PASS" {
-        return false;
-    }
-    if !cfg.score_gate {
-        return true;
-    }
-    let mech = MechanicalScoreReport {
-        score: record.mechanical_score,
-        reasons: Vec::new(),
-        same_account_warning: false,
-    };
-    let eval = evaluate_score_gate(
-        &mech,
-        &record.scores,
-        cfg.min_average_score,
-        cfg.min_criterion_score,
-    );
-    eval.passed
-        && record.effective_score >= cfg.min_average_score
-        && record.llm_average == eval.llm_average
-}
-
-/// True when a `Verdict::Clear` task still requires a post-gate cross-audit
-/// under `[cross_audit]` policy (or forced by oracle `behavioral_red_unproven`)
-/// and does not yet have a signed `"PASS"` verdict covering
-/// `(repo_root, tree_fp, config_hash)`.
-pub(crate) fn needs_post_gate_audit(deps: &Deps, job: &GateJob, receipt: &Receipt) -> bool {
-    let forced_behavioral = has_behavioral_red_unproven(receipt);
-    let cfg = &deps.settings.repo.cross_audit;
-    if !forced_behavioral && cfg.audit_scope == AuditScope::HeadLock && !cfg.score_gate {
-        return false;
-    }
-    if let Some(record) = load_verified_audit_verdict(deps, &job.worktree.path, receipt)
-        && audit_satisfies_policy(&record, cfg)
-    {
-        return false;
-    }
-    forced_behavioral
-        || cfg.audit_scope == AuditScope::Always
-        || cfg.score_gate
-        || is_large_worktree_diff(deps, &job.worktree)
 }
 
 pub(crate) fn collect_rework_findings(
@@ -441,26 +413,6 @@ fn secondary_provider_configured(deps: &Deps) -> bool {
     !audit_backend::same_audit_provider(run_exec, audit_exec)
 }
 
-pub(super) fn primary_infra_next(
-    deps: &Deps,
-    task_id: &str,
-    grant: &Grant,
-    infra: &InfraFailure,
-) -> Next {
-    let (what, fix) = worker::infra_words(grant, infra);
-    let detail = worker::halt_message(task_id, what, infra, &fix);
-    if matches!(infra.kind, InfraKind::Network | InfraKind::OAuthRefreshed) {
-        Next::RetryAfter {
-            until: deps.now(),
-            attempt: 1,
-            detail,
-            oauth_refreshed: infra.kind == InfraKind::OAuthRefreshed,
-        }
-    } else {
-        Next::Halt(detail)
-    }
-}
-
 const MAX_AUTH_WAITS: usize = 3;
 const AUTH_WAIT_HISTORY: u32 = 200;
 
@@ -538,5 +490,5 @@ pub(crate) fn audit_infra_next(
             until: Some(deps.now() + 15),
         });
     }
-    Ok(primary_infra_next(deps, task_id, grant, infra))
+    Ok(audit_turn::non_auth_infra_next(deps, task_id, grant, infra))
 }

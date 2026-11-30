@@ -83,6 +83,8 @@ fn studio_page_is_served_with_the_strict_csp_and_no_data() {
         let resp = get(handle.addr(), path, false);
         assert_eq!(resp.status, 200, "route {path}");
         assert!(resp.body.contains("<title>AAF Health</title>"));
+        assert!(resp.body.contains("/assets/core.css"));
+        assert!(resp.body.contains("/assets/core.js"));
         assert!(resp.body.contains("/api/report"));
         assert!(resp.body.contains("id=\"tokenDiagCard\""));
         assert!(resp.body.contains("id=\"opsHealthCard\""));
@@ -177,5 +179,56 @@ fn decision_ui_provides_hints_and_default_recommended_selection() {
     ] {
         assert!(super::pwa::I18N_UI_JS.contains(key), "missing i18n {key}");
     }
+    handle.join();
+}
+
+#[test]
+fn core_assets_serve_without_auth_and_keep_host_origin_and_approve_guards() {
+    let (handle, _) = start();
+    let addr = handle.addr();
+
+    for (path, want_ct, want_tok) in [
+        ("/assets/core.css", "text/css; charset=utf-8", ":root{"),
+        (
+            "/assets/core.js",
+            "application/javascript; charset=utf-8",
+            "window.AafCoreUI",
+        ),
+    ] {
+        let resp = get(addr, path, false);
+        assert_eq!(resp.status, 200, "{path} must serve 200 without auth");
+        assert_eq!(
+            resp.headers.get("content-type").map(String::as_str),
+            Some(want_ct)
+        );
+        assert_eq!(
+            resp.headers
+                .get("x-content-type-options")
+                .map(String::as_str),
+            Some("nosniff")
+        );
+        assert!(resp.body.contains(want_tok), "{path} missing {want_tok}");
+
+        let bad_host = send_raw(
+            addr,
+            &format!(
+                "GET {path} HTTP/1.1\r\nHost: evil.example:{}\r\n\r\n",
+                addr.port()
+            ),
+        );
+        assert_eq!(bad_host.status, 403, "{path} must block foreign Host");
+    }
+
+    let approve = send_raw(
+        addr,
+        &format!(
+            "POST /api/approve HTTP/1.1\r\nHost: {addr}\r\n\
+             Authorization: Bearer {TEST_TOKEN}\r\nContent-Length: 2\r\n\r\n{{}}"
+        ),
+    );
+    assert_eq!(
+        approve.status, 403,
+        "allow_approve must stay false by default"
+    );
     handle.join();
 }

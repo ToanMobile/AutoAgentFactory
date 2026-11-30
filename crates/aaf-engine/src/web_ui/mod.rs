@@ -245,10 +245,6 @@ pub trait UiBackend: Send + Sync {
     fn task_pipeline_json(&self, _task_id: &str) -> Result<Value, String> {
         Err("not found: pipeline is not available in this backend".into())
     }
-    /// Read-only list of SOP run checkpoints under `<data_dir>/sops/*.json`.
-    fn sop_runs_json(&self) -> Result<Value, String> {
-        Ok(serde_json::json!({ "runs": [] }))
-    }
     /// Mutates a task with optional structured inline diff review comments.
     fn mutate_task_with_comments(
         &self,

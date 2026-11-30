@@ -234,13 +234,9 @@ pub fn frame_untrusted(text: &str) -> String {
 
 /// One line, control characters removed, at most `max_chars` characters.
 fn one_line(text: &str, max_chars: usize) -> String {
-    let flat: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
-    let flat = DELIMITER.replace_all(&flat, "[delimiter removed]");
-    flat.chars().take(max_chars).collect()
+    let flat = aaf_domain::text::one_line(text, usize::MAX);
+    let safe = DELIMITER.replace_all(&flat, "[delimiter removed]");
+    aaf_domain::text::one_line(&safe, max_chars)
 }
 
 /// List items under an "Acceptance criteria" heading of the issue body.

@@ -29,10 +29,7 @@ pub use autonomy::{
 };
 pub use cost::{CostBasis, CostPolicy, CostRates, cost_policy_for};
 pub use lessons::{LessonSuggestion, MIN_LESSON_OCCURRENCES, collect_lessons, compute_lessons};
-pub use pipeline::{
-    PipelineEdge, PipelineNode, SopRunSummary, SopStageView, TaskPipeline, build_task_pipeline,
-    list_sop_runs,
-};
+pub use pipeline::{PipelineEdge, PipelineNode, TaskPipeline, build_task_pipeline};
 pub use report::{
     DurationStats, ExecutorStat, FactoryReport, ReportWindow, StageStat, collect_report,
     compute_report,

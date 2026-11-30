@@ -78,3 +78,60 @@ fn secondary_volume_temp_dir_selects_per_uid_folder_on_macos_volumes() {
     let none = secondary_volume_temp_dir_in(worktree, Some(501), |_| false);
     assert_eq!(none, None);
 }
+
+#[test]
+fn pins_gradle_and_stable_android_home_when_unset() {
+    use super::ExecEnv;
+    use super::env::{agent_env, inject_toolchain_cache_env};
+
+    let env = ExecEnv {
+        home: Some("/Users/tester".to_string()),
+        ..ExecEnv::default()
+    };
+    let mut spec_env = Vec::new();
+    inject_toolchain_cache_env(&env, &mut spec_env);
+    let out = agent_env(&env, &spec_env);
+    assert!(out.contains(&(
+        "GRADLE_USER_HOME".to_string(),
+        "/Users/tester/.gradle".to_string()
+    )));
+    assert!(out.contains(&(
+        "ANDROID_USER_HOME".to_string(),
+        "/Users/tester/.cache/aaf-android-home".to_string()
+    )));
+    assert!(out.contains(&(
+        "ANDROID_PREFS_ROOT".to_string(),
+        "/Users/tester/.cache/aaf-android-home".to_string()
+    )));
+}
+
+#[test]
+fn respects_explicit_parent_gradle_and_android_homes() {
+    use super::ExecEnv;
+    use super::env::{agent_env, inject_toolchain_cache_env};
+
+    let mut env = ExecEnv {
+        home: Some("/Users/tester".to_string()),
+        ..ExecEnv::default()
+    };
+    env.parent_env.push((
+        "GRADLE_USER_HOME".to_string(),
+        "/opt/custom-gradle".to_string(),
+    ));
+    env.parent_env.push((
+        "ANDROID_USER_HOME".to_string(),
+        "/opt/custom-android".to_string(),
+    ));
+    let mut spec_env = Vec::new();
+    inject_toolchain_cache_env(&env, &mut spec_env);
+    let out = agent_env(&env, &spec_env);
+    assert!(out.contains(&(
+        "GRADLE_USER_HOME".to_string(),
+        "/opt/custom-gradle".to_string()
+    )));
+    assert!(out.contains(&(
+        "ANDROID_USER_HOME".to_string(),
+        "/opt/custom-android".to_string()
+    )));
+    assert!(!out.iter().any(|(k, _)| k == "ANDROID_PREFS_ROOT"));
+}

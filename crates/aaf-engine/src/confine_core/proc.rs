@@ -394,7 +394,7 @@ fn wait_supervised(
 /// streams it was given (the caller's own, unless it set others): nothing
 /// is captured. For a command whose output belongs to the user. Besides how
 /// it ended: the group, when the timeout or normal-exit kill gave up with
-/// members left (there is no log to put the line `capture_supervised`
+/// members left (there is no log to put the line `capture_supervised_with_idle`
 /// writes; the caller reports it).
 pub(crate) fn run_supervised(
     mut cmd: Command,
@@ -408,22 +408,11 @@ pub(crate) fn run_supervised(
     Ok((waited, unkilled))
 }
 
-/// [`capture`] with a supervisor. Time during which the supervisor reports
-/// the group stopped is not charged to `timeout`: a command paused to
-/// protect the machine must not be killed for the pause. On a normal exit,
-/// kills the members the leader left in its group.
-#[allow(dead_code)]
-pub(crate) fn capture_supervised(
-    cmd: Command,
-    timeout: Duration,
-    cap: Option<usize>,
-    with_stderr: bool,
-    supervisor: &mut dyn Supervise,
-) -> io::Result<Captured> {
-    capture_supervised_with_idle(cmd, timeout, None, cap, with_stderr, supervisor)
-}
-
-/// [`capture_supervised`] with an optional unpaused output-silence timeout.
+/// [`capture`] with a supervisor and an optional unpaused output-silence timeout.
+///
+/// Time during which the supervisor reports the group stopped is not charged to
+/// `timeout`: a command paused to protect the machine must not be killed for the
+/// pause. On a normal exit, kills the members the leader left in its group.
 pub(crate) fn capture_supervised_with_idle(
     mut cmd: Command,
     timeout: Duration,

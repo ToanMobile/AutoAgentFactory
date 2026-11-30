@@ -12,31 +12,15 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="AAF Dashboard">
 <meta name="theme-color" content="#0F172A">
+<link rel="stylesheet" href="/assets/core.css">
 <style>
-:root{
-  --bg:#F4F6F9;--surface:#FFFFFF;--surface2:#EBF0F6;--ink:#0F172A;--ink2:#334155;--muted:#5B6B82;
-  --border:#DCE3EE;--accent:#2563EB;--accent-ink:#FFFFFF;
-  --ok:#059669;--ok-bg:#ECFDF5;--warn:#B45309;--warn-bg:#FFFBEB;--err:#DC2626;--err-bg:#FEF2F2;--info:#2563EB;--info-bg:#EFF6FF;
-  --bar:#2563EB;--bar2:#BFDBFE;
-  --shadow:0 1px 2px rgba(15,23,42,.05),0 6px 20px rgba(15,23,42,.05);
-  --mono:"SF Mono",ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
-  --sans:"SF Pro Text",-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-}
-[data-theme="dark"]{
-  --bg:#0B0E14;--surface:#121721;--surface2:#0E131C;--ink:#F1F5F9;--ink2:#CBD5E1;--muted:#8B9BB4;
-  --border:#222B3A;--accent:#3B82F6;--accent-ink:#FFFFFF;
-  --ok:#34D399;--ok-bg:rgba(16,185,129,.14);--warn:#FBBF24;--warn-bg:rgba(245,158,11,.14);--err:#F87171;--err-bg:rgba(239,68,68,.15);--info:#60A5FA;--info-bg:rgba(59,130,246,.15);
-  --bar:#3B82F6;--bar2:#1E3A5F;
-  --shadow:0 2px 8px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.45);
-}
-*{box-sizing:border-box}
-html,body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14.5px;line-height:1.5;-webkit-font-smoothing:antialiased}
-button,input,select{font:inherit;color:inherit}
-button{cursor:pointer;border:1px solid var(--border);background:var(--surface);border-radius:9px;padding:7px 12px;font-weight:500}
-button:hover:not(:disabled){background:var(--surface2)}
-button:disabled{opacity:.45;cursor:not-allowed}
-input,select{border:1px solid var(--border);background:var(--surface);border-radius:9px;padding:6px 10px;font-size:13.5px}
-button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,[tabindex="0"]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+:root{--warn:#B45309;--bar:#2563EB;--bar2:#BFDBFE}
+[data-theme="dark"]{--bar:#3B82F6;--bar2:#1E3A5F}
+html,body{font-size:14.5px;line-height:1.5}
+button{border-radius:9px;padding:7px 12px}
+button:hover:not(:disabled){border-color:var(--border)}
+button:disabled{opacity:.45}
+input,select{border-radius:9px;font-size:13.5px}
 a{color:var(--accent);font-weight:500}
 h1,h2,h3{margin:0}
 header{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;justify-content:space-between;padding:12px 24px;background:var(--surface);border-bottom:1px solid var(--border)}
@@ -55,12 +39,12 @@ a.btnlink:hover,a.needbtn:hover{background:var(--surface2)}
 .badge{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 7px;border-radius:999px;font-size:12.5px;font-weight:700;background:var(--surface2);color:var(--ink)}
 .hot .badge{background:var(--err);color:var(--surface)}
 main{max-width:1360px;margin:0 auto;padding:20px 24px 64px;display:grid;gap:18px}
-.banner{display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-radius:12px;background:var(--err-bg);color:var(--err);font-weight:600}
+.banner{display:none;border:0;padding:12px 16px;border-radius:12px;font-weight:600}
 .grid{display:grid;gap:12px;grid-template-columns:repeat(6,minmax(0,1fr))}
 @media (max-width:1100px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:560px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .two{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));align-items:start}
-.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px 18px;box-shadow:var(--shadow);min-width:0}
+.card{border-radius:14px;padding:16px 18px}
 .card>h2,.head h2{font-size:16px;font-weight:650;color:var(--ink)}
 .card>h2{margin-bottom:12px}
 .card>.sub,.head .sub{color:var(--muted);font-size:13px;margin:-8px 0 12px;line-height:1.45}
@@ -76,20 +60,17 @@ button.kpi{border-radius:14px;padding:16px 18px;box-shadow:var(--shadow);backgro
 button.kpi .s::after{content:" →"}
 .row-link{background:none;border:0;padding:0;margin:0;text-align:left;font-weight:600;color:var(--ink);cursor:pointer}
 .row-link:hover{color:var(--accent);text-decoration:underline;background:none}
-.table-wrap{overflow-x:auto;max-width:100%}
-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
-th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--border);vertical-align:top}
+th,td{padding:9px 8px;vertical-align:top}
 tr:last-child td{border-bottom:0}
-th{font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:var(--muted);font-weight:650;white-space:nowrap}
+th{font-size:12px;letter-spacing:.03em;font-weight:650;white-space:nowrap}
 td.n,th.n{text-align:right;white-space:nowrap}
 td.wrap{overflow-wrap:anywhere}
 tr[data-task]{cursor:pointer}
 tr[data-task]:hover{background:var(--surface2)}
-.pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;background:var(--surface2);color:var(--ink2);white-space:nowrap}
+.pill{display:inline-block;padding:2px 9px;font-size:12px}
 .ok{background:var(--ok-bg);color:var(--ok)}.warn{background:var(--warn-bg);color:var(--warn)}
 .err{background:var(--err-bg);color:var(--err)}.info{background:var(--info-bg);color:var(--info)}
-.muted{color:var(--muted)}
-.mono{font-family:var(--mono);font-size:12.5px;overflow-wrap:anywhere}
+.mono{font-size:12.5px;overflow-wrap:anywhere}
 .bar{position:relative;height:14px;background:var(--surface2);border-radius:7px;overflow:hidden;min-width:70px}
 .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--bar2);border-radius:7px}
 .bar b{position:absolute;left:0;top:0;bottom:0;background:var(--bar);border-radius:7px}
@@ -169,7 +150,6 @@ ul.ac li{margin:3px 0;overflow-wrap:anywhere}
 #authErr{color:var(--err);font-size:13px;margin-bottom:8px;min-height:18px}
 #err{display:none}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:9px;font-size:13.5px;display:none;z-index:50}
-.hidden{display:none!important}
 @media (max-width:640px){
   header{position:static}
   header,main{padding-left:16px;padding-right:16px}
@@ -338,15 +318,30 @@ ul.ac li{margin:3px 0;overflow-wrap:anywhere}
   <button id="tokOk">Unlock</button>
 </div></div>
 <div id="toast" role="status" aria-live="polite"></div>
+<script src="/assets/core.js"></script>
 <script src="/assets/pipeline.js"></script>
 <script src="/assets/i18n.js"></script>
 <script src="/assets/knowledge.js"></script>
 <script>
 (() => {
-  const TOKEN_KEY = "aaf_ui_token", REMEMBER_KEY = "aaf_ui_remember", THEME_KEY = "aaf_ui_theme", PERIOD_KEY = "aaf_studio_period", LANG_KEY = "aaf_ui_lang";
+  const core = window.AafCoreUI;
+  const {
+    $,
+    esc,
+    isValidToken,
+    sGet: load,
+    sSet: store,
+    sDel: del,
+    isLoopbackHost,
+    defaultRemember,
+    getRememberPref,
+    setRememberPref,
+    saveToken: saveTok,
+    clearToken: clearTok,
+    extractHashToken: hashToken,
+  } = core;
+  const PERIOD_KEY = "aaf_studio_period", LANG_KEY = "aaf_ui_lang";
   const STATE_CLASS = { done:"ok", running:"info", gating:"info", review:"warn", blocked:"err", ready:"", backlog:"", cancelled:"" };
-  const STATE_LABEL_EN = { queued:"Queued", done:"Done", running:"Running", gating:"Gating", review:"In Review", blocked:"Blocked", ready:"Ready", backlog:"Backlog", cancelled:"Cancelled" };
-  const STATE_LABEL_VI = { queued:"Chờ hàng đợi", done:"Hoàn thành", running:"Đang chạy", gating:"Đang kiểm định", review:"Chờ duyệt", blocked:"Bị chặn", ready:"Sẵn sàng", backlog:"Tồn đọng", cancelled:"Đã huỷ" };
   const REASON_LABEL_EN = {
     gate_failed:"Gate verification failed", needs_human:"Needs human intervention", dependency:"Waiting on upstream task", merge_conflict:"Git merge conflict",
     flaky_test:"Flaky test failure", stuck:"Agent stuck / looping", budget_exceeded:"Root budget exceeded", infra:"Infrastructure / environment error", quota:"Account quota limit (429)",
@@ -356,17 +351,10 @@ ul.ac li{margin:3px 0;overflow-wrap:anywhere}
     flaky_test:"Test chập chờn (Flaky)", stuck:"Agent bị kẹt/lặp", budget_exceeded:"Hết ngân sách lượt chạy", infra:"Lỗi hạ tầng / môi trường", quota:"Hết quota tài khoản (429)",
   };
   const ALLOWED_PERIODS = new Set(["24", "168", "720", ""]);
-  const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
-  const isValidToken = (t) => typeof t === "string" && t.length > 0 && /^[\x21-\x7E]+$/.test(t);
   let lang = "en";
   const isVi = () => lang === "vi";
   const L = (en, vi) => (lang === "vi" ? vi : en);
   let token = "", hours = "24", repoFilter = "", timer = null, tasks = [], breakdown = [], byRepo = [], gateTaxonomy = [], blockedUpstream = [], tokenDiag = null, opsDiag = null, runtimeHealth = null, lastStatus = null, lastReport = null, lastScoreVal = null, isReadOnly = false, metaLoaded = false, knownRepos = [], lastTbReposKey = "", drawerSeq = 0, streamSeq = 0, refreshSeq = 0, refreshAbort = null, lastFocus = null, authChan = null, bootedViaChannel = false;
-
-  function store(kind, key, val) { try { kind.setItem(key, val); } catch (_) {} }
-  function load(kind, key) { try { return kind.getItem(key); } catch (_) { return null; } }
-  function del(kind, key) { try { kind.removeItem(key); } catch (_) {} }
 
   function applyStaticLang() {
     document.documentElement.lang = lang;
@@ -478,18 +466,12 @@ ul.ac li{margin:3px 0;overflow-wrap:anywhere}
     return s.replace(/\n{3,}/g, "\n\n").trim();
   }
 
-  function dur(s) {
-    s = Math.max(0, Math.round(Number(s) || 0));
-    if (s < 60) return s + "s";
-    if (s < 3600) return Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
-    if (s < 86400) return Math.floor(s / 3600) + "h " + String(Math.floor((s % 3600) / 60)).padStart(2, "0") + "m";
-    return Math.floor(s / 86400) + "d " + Math.floor((s % 86400) / 3600) + "h";
-  }
-  function ago(ts) {
-    if (!ts) return "";
-    const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
-    return s < 45 ? L("just now", "vừa xong") : dur(s) + L(" ago", " trước");
-  }
+  const dur = (s) => core.dur(s, { round: true, showSecs: true });
+  const ago = (ts) => core.ago(ts, {
+    durFn: dur,
+    justNow: () => L("just now", "vừa xong"),
+    formatAgo: (d) => d + L(" ago", " trước"),
+  });
   const pct = (v) => v == null ? "—" : Number(v).toFixed(0) + "%";
   const usd = (v) => "$" + (Number(v) || 0).toFixed(2);
   const num = (v) => (Number(v) || 0).toLocaleString();
@@ -503,10 +485,7 @@ ul.ac li{margin:3px 0;overflow-wrap:anywhere}
     const map = isVi() ? REASON_LABEL_VI : REASON_LABEL_EN;
     return Object.hasOwn(map, k) ? map[k] : String(k || "").replace(/_/g, " ");
   };
-  const stateLabel = (s) => {
-    const map = isVi() ? STATE_LABEL_VI : STATE_LABEL_EN;
-    return Object.hasOwn(map, s) ? map[s] : s;
-  };
+  const stateLabel = (s) => core.stateLabel(s, { lang, useStaticMap: true });
   const pill = (s) => `<span class="pill ${Object.hasOwn(STATE_CLASS, s) ? STATE_CLASS[s] : ""}">${esc(stateLabel(s))}</span>`;
   function fmtBytes(b) {
     b = Number(b) || 0;
@@ -545,126 +524,48 @@ ul.ac li{margin:3px 0;overflow-wrap:anywhere}
   }
 
   function initAuthChannel() {
-    if (typeof BroadcastChannel === "undefined") return;
-    try {
-      authChan = new BroadcastChannel("aaf_ui_auth");
-      authChan.onmessage = (ev) => {
-        const msg = ev.data || {};
-        if (msg.type === "req" && token) {
-          authChan.postMessage({ type: "tok", token });
-        } else if (msg.type === "tok" && isValidToken(String(msg.token || "").trim()) && !token) {
-          token = String(msg.token).trim();
-          bootedViaChannel = true;
-          saveTok(token);
-          syncAuthButtons();
-          hideAuth();
-          refresh().catch(() => {});
-        } else if (msg.type === "clear") {
-          lockSession("Phiên đã bị khoá ở tab khác.", false);
-        }
-      };
-    } catch (_) { authChan = null; }
+    authChan = core.initAuthChannel({
+      getToken: () => token,
+      onToken: (tok) => {
+        token = tok;
+        bootedViaChannel = true;
+        saveTok(token);
+        syncAuthButtons();
+        hideAuth();
+        refresh().catch(() => {});
+      },
+      onClear: () => {
+        lockSession("Phiên đã bị khoá ở tab khác.", false);
+      },
+    });
   }
 
-  function isLoopbackHost() {
-    return ["127.0.0.1", "localhost", "::1", "[::1]"].includes(location.hostname);
-  }
-  function defaultRemember() {
-    const standalone = Boolean(
-      (window.matchMedia && matchMedia("(display-mode: standalone)").matches) ||
-      window.navigator.standalone === true
-    );
-    return location.protocol === "https:" || standalone || isLoopbackHost();
-  }
-  function getRememberPref() {
-    const saved = load(localStorage, REMEMBER_KEY);
-    if (saved === "1") return true;
-    if (saved === "0") return false;
-    return defaultRemember();
-  }
-  function setRememberPref(val) {
-    store(localStorage, REMEMBER_KEY, val ? "1" : "0");
-  }
-  function saveTok(t) {
-    store(sessionStorage, TOKEN_KEY, t);
-    if (getRememberPref()) store(localStorage, TOKEN_KEY, t);
-    else del(localStorage, TOKEN_KEY);
-  }
-  function clearTok() {
-    del(sessionStorage, TOKEN_KEY);
-    del(localStorage, TOKEN_KEY);
-  }
   function syncAuthButtons() {
     const hasTok = Boolean(token);
     if ($("copyTokBtn")) $("copyTokBtn").classList.toggle("hidden", !hasTok);
     if ($("lockBtn")) $("lockBtn").classList.toggle("hidden", !hasTok);
   }
-  function hashToken() {
-    const m = (location.hash || "").match(/(?:^#|&)token=([^&]+)/);
-    if (m && m[1]) {
-      let t = "";
-      try { t = decodeURIComponent(m[1]).trim(); } catch (_) { t = ""; }
-      history.replaceState(null, "", location.pathname + location.search);
-      if (isValidToken(t)) { saveTok(t); return t; }
-    }
-    const stored = load(sessionStorage, TOKEN_KEY) || load(localStorage, TOKEN_KEY) || "";
-    return isValidToken(stored) ? stored : "";
-  }
-  async function pasteTok() {
-    const inp = $("tok");
-    if (!navigator.clipboard || typeof navigator.clipboard.readText !== "function") {
-      inp.focus();
-      $("authErr").textContent = "Không đọc được clipboard ở trình duyệt này — hãy chạm ô nhập và dán thủ công.";
-      toast("Hãy chạm ô nhập và dán thủ công");
-      return;
-    }
-    try {
-      const text = (await navigator.clipboard.readText() || "").trim();
-      if (!text) { toast("Clipboard trống"); inp.focus(); return; }
-      inp.value = text;
-      $("authErr").textContent = "";
-      inp.focus();
-      toast("Đã dán từ clipboard");
-    } catch (_) {
-      inp.focus();
-      $("authErr").textContent = "Trình duyệt chặn đọc clipboard — hãy chạm ô nhập và dán thủ công.";
-      toast("Hãy chạm ô nhập và dán thủ công");
-    }
+  function pasteTok() {
+    return core.pasteToken($("tok"), $("authErr"), {
+      unavailable: "Không đọc được clipboard ở trình duyệt này — hãy chạm ô nhập và dán thủ công.",
+      manual: "Hãy chạm ô nhập và dán thủ công",
+      empty: "Clipboard trống",
+      pasted: "Đã dán từ clipboard",
+      denied: "Trình duyệt chặn đọc clipboard — hãy chạm ô nhập và dán thủ công.",
+    }, toast);
   }
 
-  async function api(path, opts) {
-    const tok = (opts && opts.token) || token;
-    if (!isValidToken(tok)) throw new Error("token rejected");
-    const fetchOpts = { headers: { "Authorization": "Bearer " + tok } };
-    if (opts && opts.signal) fetchOpts.signal = opts.signal;
-    const res = await fetch(path, fetchOpts);
-    let data = {};
-    try { data = await res.json(); } catch (_) {}
-    if (res.status === 401) {
-      if (!(opts && opts.noLockOn401)) {
-        lockSession("Token bị từ chối (401). Vui lòng nhập lại token.", true);
-      }
-      throw new Error("token rejected");
-    }
-    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
-    return data;
-  }
+  const api = core.createApiClient({
+    getToken: () => token,
+    onUnauthorized: () => lockSession("Token bị từ chối (401). Vui lòng nhập lại token.", true),
+    requireValidToken: true,
+    checkDataOk: false,
+    unauthError: "token rejected",
+    useFixedUnauthError: true,
+  });
 
-  function toast(msg) {
-    const t = $("toast"); t.textContent = msg; t.style.display = "block";
-    clearTimeout(toast.h); toast.h = setTimeout(() => { t.style.display = "none"; }, 1800);
-  }
-  async function copy(text) {
-    try { await navigator.clipboard.writeText(text); toast("Đã copy"); }
-    catch (_) {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.cssText = "position:fixed;top:-9999px;left:-9999px;opacity:0";
-      document.body.appendChild(ta); ta.select();
-      try { toast(document.execCommand("copy") ? "Đã copy" : "Copy thất bại"); } catch (_) { toast("Copy thất bại"); }
-      ta.remove();
-    }
-  }
+  const toast = (msg) => core.toast(msg, { durationMs: 1800, useDisplay: true });
+  const copy = (text) => core.copyText(text, (ok) => toast(ok ? "Đã copy" : "Copy thất bại"));
   const cmd = (c) => `<div class="cmd"><code>${esc(c)}</code><button data-copy="${esc(c)}">Copy</button></div>`;
 
   const needs = () => tasks.filter((t) => t.state === "blocked" || t.state === "review").sort((a, b) =>
@@ -1707,13 +1608,7 @@ ul.ac li{margin:3px 0;overflow-wrap:anywhere}
         rerenderAll();
       };
     }
-    const theme = load(localStorage, THEME_KEY);
-    if (theme === "dark" || theme === "light") document.documentElement.dataset.theme = theme;
-    else if (window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.theme = "dark";
-    $("theme").onclick = () => {
-      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-      document.documentElement.dataset.theme = next; store(localStorage, THEME_KEY, next);
-    };
+    core.initTheme($("theme"));
     const saved = load(localStorage, PERIOD_KEY);
     if (saved !== null && ALLOWED_PERIODS.has(saved)) hours = saved;
     document.querySelectorAll("#period button").forEach((b) => {

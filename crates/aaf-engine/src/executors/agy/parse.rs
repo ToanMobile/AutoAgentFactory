@@ -20,7 +20,7 @@ pub struct AgyParsed {
 
 /// Parses `agy --output-format json` stdout (tolerating ANSI escapes and log lines).
 pub fn parse_agy_output(stdout: &str, expect_structured: bool) -> AgyParsed {
-    let cleaned = strip_ansi(stdout);
+    let cleaned = strip_ansi_and_cr(stdout);
     let Some(obj) = extract_json_object(&cleaned) else {
         let trimmed = cleaned.trim().to_string();
         let (limit_hit, infra) = classify_text_failure(None, &trimmed);
@@ -163,25 +163,13 @@ fn extract_error_details(obj: &Map<String, Value>, fallback: &str) -> (Option<i6
     (status, detail)
 }
 
-pub(super) fn strip_ansi(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if chars.next_if_eq(&'[').is_some() {
-                let _ = chars.by_ref().find(|n| ('@'..='~').contains(n));
-            } else if chars.next_if_eq(&']').is_some() {
-                while let Some(n) = chars.next() {
-                    if n == '\x07' || (n == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
-                        break;
-                    }
-                }
-            }
-        } else if c != '\r' {
-            out.push(c);
-        }
+fn strip_ansi_and_cr(input: &str) -> String {
+    let clean = aaf_domain::text::strip_ansi_escapes(input);
+    if clean.contains('\r') {
+        clean.replace('\r', "")
+    } else {
+        clean.into_owned()
     }
-    out
 }
 
 fn is_payload_json_object(map: &Map<String, Value>) -> bool {
@@ -220,7 +208,7 @@ fn is_agy_envelope_object(map: &Map<String, Value>) -> bool {
 /// stderr / CLI wrapper lines and standalone HTTP error JSON fragments intact
 /// so agent `"response"` prose never leaks into auth or failure classifiers.
 pub(crate) fn strip_ansi_and_json_object(raw: &str) -> String {
-    let cleaned = strip_ansi(raw);
+    let cleaned = strip_ansi_and_cr(raw);
     let spans: Vec<_> = extract_json_object_spans(&cleaned)
         .into_iter()
         .filter(|(map, _, _)| {

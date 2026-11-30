@@ -1,67 +1,31 @@
-//! 100% read-only live terminal dashboard snapshot and renderer (`aaf watch`).
+//! Read-only overlay collectors for `aaf ui` and display sanitization (`sanitize_display`).
 //!
 //! Opens zero network ports, acquires zero exclusive locks, never mutates the
 //! database, and never creates `receipt.key` or any file in `AAF_DATA_DIR`.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use aaf_domain::account::{AccountProfile, AccountState, ProviderKind};
-use aaf_domain::blocked::BlockedReason;
+use aaf_domain::account::{AccountProfile, ProviderKind};
 use aaf_domain::config::AccountSelection;
 use aaf_domain::gate::{GateMode, GateStatus, Severity};
-use aaf_domain::ports::{
-    AccountStore, KvStore, META_CONSECUTIVE_ROOT_FAILS, META_FACTORY_FROZEN, PortResult, TaskStore,
-};
-use aaf_domain::task::{Task, TaskState};
+use aaf_domain::ports::{AccountStore, PortResult};
 use serde::Serialize;
 
 use crate::accounts::selection;
 use crate::db::Db;
 use crate::factory::adapters::provider_for;
-use crate::telemetry::{
-    AccountSummary, HeavySlotEntry, TaskCounts, bump_task, scan_throttle, summarize_accounts,
-};
+use crate::telemetry::{AccountSummary, HeavySlotEntry};
+use crate::throttle::Pressure;
 use crate::throttle::paths::guest_record_path;
 use crate::throttle::probe::{self, GroupState};
 use crate::throttle::stats::stats_path;
-use crate::throttle::{LoadProbe, Pressure, SystemProbe};
 
 const FIVE_HOURS_SECS: i64 = 5 * 3600;
 const SEVEN_DAYS_SECS: i64 = 7 * 24 * 3600;
 const MAX_READ_BYTES: u64 = 1 << 20;
 const BYTES_PER_MB: u64 = 1024 * 1024;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct WatchSnapshot {
-    pub scope: String,
-    pub repo_root: Option<String>,
-    pub now: i64,
-    pub frozen: bool,
-    pub consecutive_root_fails: u32,
-    pub tasks: WatchTasks,
-    pub heavy_slots: WatchHeavySlots,
-    pub accounts: WatchAccounts,
-    pub receipt: Option<WatchReceipt>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct WatchTasks {
-    pub counts: TaskCounts,
-    pub active: Vec<WatchTask>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct WatchTask {
-    pub id: String,
-    pub state: TaskState,
-    pub priority: String,
-    pub unblock_cycles: u32,
-    pub blocked_reason: Option<String>,
-    pub title: String,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct WatchHeavySlots {
@@ -144,128 +108,29 @@ pub fn collect_watch_overlay_with_scan(
             drain_active,
             slot_entries,
         ),
-        accounts: build_accounts_inner(query, db, accounts, None)?,
+        accounts: build_accounts_inner(query, db, accounts)?,
         receipt: query
             .repo_root
             .and_then(|r| read_receipt(query.data_dir, r)),
     })
-}
-
-/// Collects a 100% read-only snapshot across tasks, heavy slots, accounts, and receipt.
-pub fn collect_watch_snapshot(
-    query: &WatchQuery<'_>,
-    db: Option<&Db>,
-) -> PortResult<WatchSnapshot> {
-    let repo_str = query.repo_root.map(|p| p.to_string_lossy().into_owned());
-    let all_tasks = match db {
-        Some(db) => db.list_tasks(repo_str.as_deref(), None)?,
-        None => Vec::new(),
-    };
-    collect_watch_snapshot_with_tasks(query, db, &all_tasks)
-}
-
-/// Collects a read-only watch snapshot reusing pre-loaded `all_tasks` to avoid
-/// redundant `list_tasks` queries.
-pub fn collect_watch_snapshot_with_tasks(
-    query: &WatchQuery<'_>,
-    db: Option<&Db>,
-    all_tasks: &[Task],
-) -> PortResult<WatchSnapshot> {
-    let repo_str = query.repo_root.map(|p| p.to_string_lossy().into_owned());
-    let (frozen, fails, states) = match db {
-        Some(db) => {
-            let frz = db.get_meta(META_FACTORY_FROZEN)?.as_deref() == Some("1");
-            let fl = db
-                .get_meta(META_CONSECUTIVE_ROOT_FAILS)?
-                .and_then(|s| s.trim().parse().ok())
-                .unwrap_or(0);
-            (frz, fl, db.list_accounts()?)
-        }
-        None => (false, 0, Vec::new()),
-    };
-    let pressure = SystemProbe::detect().pressure();
-    Ok(WatchSnapshot {
-        scope: query.scope.to_string(),
-        repo_root: repo_str,
-        now: query.now,
-        frozen,
-        consecutive_root_fails: fails,
-        tasks: build_tasks(all_tasks),
-        heavy_slots: inspect_heavy_slots(query.data_dir, pressure),
-        accounts: build_accounts(query, db, &states)?,
-        receipt: query
-            .repo_root
-            .and_then(|r| read_receipt(query.data_dir, r)),
-    })
-}
-
-fn build_tasks(all_tasks: &[Task]) -> WatchTasks {
-    let (mut counts, mut active) = (TaskCounts::default(), Vec::new());
-    for t in all_tasks {
-        bump_task(&mut counts, t.state, 1);
-        if !t.state.is_terminal() {
-            active.push(WatchTask {
-                id: t.id.clone(),
-                state: t.state,
-                priority: t.priority.as_str().to_string(),
-                unblock_cycles: t.unblock_cycles,
-                blocked_reason: t.blocked_reason.as_ref().map(format_blocked),
-                title: t.title.clone(),
-            });
-        }
-    }
-    WatchTasks { counts, active }
-}
-
-pub fn format_blocked(reason: &BlockedReason) -> String {
-    let detail = match reason {
-        BlockedReason::Quota { reset_at: Some(ts) } => return format!("quota (reset_at={ts})"),
-        BlockedReason::Quota { reset_at: None } => return "quota".to_string(),
-        BlockedReason::Dependency { task_id } => task_id,
-        BlockedReason::GateFailed { summary } => summary,
-        BlockedReason::NeedsHuman { why } => why,
-        BlockedReason::MergeConflict { detail }
-        | BlockedReason::FlakyTest { detail }
-        | BlockedReason::Stuck { detail }
-        | BlockedReason::BudgetExceeded { detail }
-        | BlockedReason::Infra { detail }
-        | BlockedReason::AuditRejected { detail } => detail,
-    };
-    format!("{}: {detail}", reason.kind())
-}
-
-fn build_accounts(
-    q: &WatchQuery<'_>,
-    db: Option<&Db>,
-    states: &[AccountState],
-) -> PortResult<WatchAccounts> {
-    let leases = q.data_dir.join("leases");
-    let summaries = summarize_accounts(states, Some(&leases), q.now);
-    build_accounts_inner(q, db, &summaries, Some(states))
 }
 
 fn build_accounts_inner(
     q: &WatchQuery<'_>,
     db: Option<&Db>,
     summaries: &[AccountSummary],
-    states: Option<&[AccountState]>,
 ) -> PortResult<WatchAccounts> {
     let pinned_account = if q.selection != AccountSelection::LeastUsed
         && let (Some(db), Some(root), Some(prov)) = (db, q.repo_root, provider_for(q.executor))
     {
-        let profs: Vec<AccountProfile> = match states {
-            Some(st) => st
-                .iter()
-                .filter(|s| s.profile.provider == prov)
-                .map(|s| s.profile.clone())
-                .collect(),
-            None if selection::settings_account(root).is_some() => db
-                .list_accounts()?
+        let profs: Vec<AccountProfile> = if selection::settings_account(root).is_some() {
+            db.list_accounts()?
                 .into_iter()
                 .filter(|s| s.profile.provider == prov)
                 .map(|s| s.profile)
-                .collect(),
-            None => summaries
+                .collect()
+        } else {
+            summaries
                 .iter()
                 .filter(|a| ProviderKind::parse(&a.provider) == Some(prov))
                 .map(|a| AccountProfile {
@@ -274,7 +139,7 @@ fn build_accounts_inner(
                     config_dir: String::new(),
                     name: a.name.clone(),
                 })
-                .collect(),
+                .collect()
         };
         selection::resolve(root, prov, &profs, db)?.map(|b| b.account.id)
     } else {
@@ -306,11 +171,6 @@ fn build_accounts_inner(
         pinned_account,
         entries,
     })
-}
-
-fn inspect_heavy_slots(data_dir: &Path, pressure: Option<Pressure>) -> WatchHeavySlots {
-    let (throttle, entries) = scan_throttle(data_dir);
-    inspect_heavy_slots_from_scan(data_dir, pressure, throttle.drain_lock_present, &entries)
 }
 
 fn inspect_heavy_slots_from_scan(
@@ -496,91 +356,18 @@ fn skip_st(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
 }
 
-/// Renders a compact, 4-panel plain-text terminal dashboard.
-pub fn render_watch_text(snap: &WatchSnapshot) -> String {
-    let san = sanitize_display;
-    let mut out = String::new();
-    let (c, hs, ac) = (&snap.tasks.counts, &snap.heavy_slots, &snap.accounts);
-    let frz = if snap.frozen { "yes" } else { "no" };
-    let (sc, fails) = (san(&snap.scope), snap.consecutive_root_fails);
-    let _ = writeln!(
-        out,
-        "== aaf watch | scope: {sc} | frozen: {frz} (fails: {fails}) =="
-    );
-    let _ = writeln!(
-        out,
-        "\n[Tasks] total={} ready={} running={} gating={} review={} blocked={} backlog={} done={} cancelled={}",
-        c.total, c.ready, c.running, c.gating, c.review, c.blocked, c.backlog, c.done, c.cancelled
-    );
-    if c.adopting > 0 {
-        // Shown only when present so the totals still add up (adopting is its own state).
-        let _ = writeln!(out, "         adopting={}", c.adopting);
-    }
-    if snap.tasks.active.is_empty() {
-        let _ = writeln!(out, "  (no active tasks)");
-    }
-    for t in &snap.tasks.active {
-        let blk = t
-            .blocked_reason
-            .as_deref()
-            .map_or(String::new(), |r| format!(" [{}]", san(r)));
-        let (id, pr, st, tt) = (
-            san(&t.id),
-            san(&t.priority),
-            t.state.as_str(),
-            san(&t.title),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_display_strips_ansi_osc_c1_and_control_chars() {
+        assert_eq!(sanitize_display("\x1b[31mred\x1b[0m"), "red");
+        assert_eq!(sanitize_display("\x1b]0;evil-title\x07safe"), "safe");
+        assert_eq!(
+            sanitize_display("\x1b\u{009B}2J\x1b]8;;https://x\x1b\\link\x1b]8;;\x1b\\"),
+            "link"
         );
-        let _ = writeln!(
-            out,
-            "  {id}  {pr}  {st:<8}  cycles={}  {tt}{blk}",
-            t.unblock_cycles
-        );
+        assert_eq!(sanitize_display("a\nb\rc\td\x00e"), "a b c de");
     }
-    let drain = if hs.drain_active { "on" } else { "off" };
-    let (mp, mc) = (san(&hs.memory_pressure), hs.measured_commands);
-    let _ = writeln!(
-        out,
-        "\n[Heavy Slots] pressure={mp} drain={drain} measured={mc}"
-    );
-    if hs.slots.is_empty() {
-        let _ = writeln!(out, "  (no slot files)");
-    }
-    for s in &hs.slots {
-        let pg = s.pgid.map_or(String::new(), |p| format!("  pgid={p}"));
-        let ram = s
-            .reserved_ram_mb
-            .map_or(String::new(), |r| format!("  ram={r}MB"));
-        let lbl = s
-            .label
-            .as_deref()
-            .map_or(String::new(), |l| format!("  label={}", san(l)));
-        let _ = writeln!(out, "  slot {}  {:<6}{pg}{ram}{lbl}", s.slot, san(&s.state));
-    }
-    let pin = ac
-        .pinned_account
-        .as_deref()
-        .map_or_else(|| "none".into(), san);
-    let sel = san(&ac.selection_mode);
-    let _ = writeln!(out, "\n[Accounts] selection={sel} pinned={pin}");
-    if ac.entries.is_empty() {
-        let _ = writeln!(out, "  (no accounts)");
-    }
-    for a in &ac.entries {
-        let cd = a
-            .cooldown_until
-            .map_or(String::new(), |ts| format!(" until={ts}"));
-        let (id, prov, st) = (san(&a.id), san(&a.provider), san(&a.state));
-        let _ = writeln!(out, "  {id}  {prov}  {st}{cd}  tokens_5h={}", a.tokens_5h);
-    }
-    if let Some(r) = &snap.receipt {
-        let fp = san(&r.tree_fp_short);
-        let _ = write!(
-            out,
-            "\n[Receipt] {:?} ({:?}) tree={fp} warnings={} created_at={}",
-            r.status, r.mode, r.warnings, r.created_at
-        );
-    } else {
-        let _ = write!(out, "\n[Receipt] none");
-    }
-    out
 }

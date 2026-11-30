@@ -13,6 +13,7 @@ use aaf_domain::config::{ProofConfig, ProofFlow, validate_flows};
 use aaf_domain::ports::Clock;
 use aaf_domain::proof::{AssertionResult, FlowResult, PROOF_SCHEMA_VERSION_V2, ProofRecord};
 use aaf_domain::proof_flow_config::validate_flow_script_path;
+use aaf_domain::text::one_line;
 use serde::Deserialize;
 
 use super::base_config::{load_base_proof_capture_cmd, load_base_repo_config, validate_base_sha};
@@ -20,11 +21,6 @@ use super::capture::{choose_temp_dir, run_capture_with_retry, write_and_mirror_p
 use super::{HOST_PROOF_FLOWS_DEVICE, HOST_PROOF_FLOWS_TOOL, ProofError, RecordedProof};
 use crate::executors::env::validate_machine_env_pass;
 use crate::executors::stream_log::scrub_secrets;
-
-fn one_line(text: &str, max_chars: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    flat.chars().take(max_chars).collect()
-}
 
 const FLOW_LOG_TAIL_BYTES: usize = 2048;
 const MAX_ASSERTIONS_BYTES: u64 = 256 * 1024;

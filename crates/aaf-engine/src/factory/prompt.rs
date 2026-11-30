@@ -245,9 +245,9 @@ pub(crate) fn format_repo_env_without_skills(ctx: &PromptContext<'_>) -> String 
     }
     if ctx.proof_required {
         out.push_str(
-            "- Verification proof required: capture a device screenshot via `mobile-mcp` \
-             (`mobile_save_screenshot`); the host/operator records the signed proof outside \
-             the sandbox before the gate clears.\n",
+            "- Verification proof required: ensure the UI builds and runs cleanly; \
+             the host proof flow (`[[proof.flows]]` with `adb` + `agy`) or operator \
+             records the signed proof outside the sandbox before the gate clears.\n",
         );
     }
     out.push_str(HEAVY_SLOT_GUIDANCE);
@@ -283,9 +283,9 @@ fn append_repo_environment(prompt: &mut String, ctx: &PromptContext<'_>) {
     }
     if ctx.proof_required {
         prompt.push_str(
-            "- Verification proof required: capture a device screenshot via `mobile-mcp` \
-             (`mobile_save_screenshot`); the host/operator records the signed proof outside \
-             the sandbox before the gate clears.\n",
+            "- Verification proof required: ensure the UI builds and runs cleanly; \
+             the host proof flow (`[[proof.flows]]` with `adb` + `agy`) or operator \
+             records the signed proof outside the sandbox before the gate clears.\n",
         );
     }
     prompt.push_str(HEAVY_SLOT_GUIDANCE);

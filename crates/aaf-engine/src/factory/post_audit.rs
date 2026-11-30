@@ -9,23 +9,21 @@ use aaf_domain::gate::{PostGateAuditRecord, Receipt};
 use aaf_domain::ports::{InfraKind, PortError, PortResult};
 use serde_json::json;
 
-#[allow(dead_code)]
 mod helpers;
 
 pub use helpers::is_large_diff;
 pub(crate) use helpers::{
     audit_infra_next, collect_rework_findings, find_interrupted_post_gate_fail,
-    has_behavioral_red_unproven, is_large_worktree_diff, load_verified_audit_verdict,
-    proof_verified,
+    is_large_worktree_diff, load_verified_audit_verdict, proof_verified, spec_with_behavioral_red,
 };
 use helpers::{
-    collect_mechanical_findings, primary_infra_next, reject_post_audit,
+    collect_mechanical_findings, has_behavioral_red_unproven, reject_post_audit,
     reject_post_audit_with_findings,
 };
 
 use super::audit_backend::{self, AuditBackend};
 use super::audit_turn;
-use super::ports::{AccountPool, Grant, IntegrationGuard, Purpose};
+use super::ports::{AccountPool, Grant, Purpose};
 use super::rework_filter;
 use super::stage_router::ProviderKey;
 use super::worker::{self, GateJob, Job, Next, Outcome, PreGateAudit};
@@ -34,10 +32,6 @@ use crate::cross_audit::{
     AuditInput, AuditVerdict, GOLDEN_IDS, MechanicalScoreReport, compute_mechanical_score,
     evaluate_score_gate,
 };
-
-const BEHAVIORAL_RED_UNPROVEN_CHECKLIST_NOTE: &str = "Oracle behavioral_red_unproven: verify that the \
-     new module's tests contain non-vacuous behavioral assertions exercising real production logic \
-     and edge cases";
 
 /// Runs the post-gate cross-audit worker job and maps any infrastructure error
 /// to [`worker::block_infra`].
@@ -213,13 +207,8 @@ fn execute_post_gate_audit(
                         return Ok(Next::Blocked);
                     }
                 };
-            let mut spec = task.spec.clone();
-            if forced_behavioral {
-                spec.acceptance
-                    .push(BEHAVIORAL_RED_UNPROVEN_CHECKLIST_NOTE.to_string());
-            }
             let input = AuditInput {
-                spec,
+                spec: spec_with_behavioral_red(&task.spec, &receipt),
                 diff: deps.git.diff(&job.worktree)?,
                 mobile: deps.settings.mobile,
             };
@@ -264,79 +253,81 @@ fn execute_post_gate_audit(
                     &findings,
                 );
             }
-            let clean = IntegrationGuard::acquire(&*deps.git, &[])?;
-            let (mut report, mut infra, mut limit_hit) = audit_backend::run_auditor_turn(
-                deps,
-                audit_backend,
-                &task,
-                &input,
-                &clean.integration().tree,
-                grant,
-                cfg.score_gate,
-            )?;
             let mut active_accounts: &dyn AccountPool =
-                audit_backend.map_or(&*deps.accounts, |a| &*a.accounts);
+                audit_backend::audit_accounts(deps, audit_backend);
             let mut fallback_grant_slot: Option<Grant> = None;
             let mut tier1_blocked_fallback = false;
-            if audit_backend.is_some()
-                && !cfg.require_different_provider
-                && infra.as_ref().is_some_and(|i| i.kind == InfraKind::Auth)
-                && let Some(fb_grant) = acquire_primary_fallback_grant(deps, &task.id)?
-            {
-                let fb_ctx =
-                    audit_backend::resolve_task_audit_context(deps, None, &task.id, &fb_grant)?;
-                if let Ok((fb_provider, fb_reviewer, fb_same)) = fb_ctx {
-                    if receipt.head_lock.has_hard_lock() && fb_same {
-                        tier1_blocked_fallback = true;
-                    } else {
-                        let prev_provider = audit_provider.clone();
-                        (audit_provider, reviewer, same_account) =
-                            (fb_provider, fb_reviewer, fb_same);
-                        pre_mech = cfg
-                            .score_gate
-                            .then(|| mech_score(deps, &job.worktree.path, &receipt, same_account));
-                        deps.emit(
-                            EventKind::CrossAudit,
-                            &task.id,
-                            json!({
-                                "phase": "post_gate", "verdict": "auth_fallback",
-                                "fallback_from": prev_provider, "provider": audit_provider,
-                                "reviewer": reviewer, "same_account": same_account,
-                            }),
-                        )?;
-                        (report, infra, limit_hit) = audit_backend::run_auditor_turn(
-                            deps,
-                            None,
-                            &task,
-                            &input,
-                            &clean.integration().tree,
-                            &fb_grant,
-                            cfg.score_gate,
-                        )?;
-                        active_accounts = &*deps.accounts;
-                        fallback_grant_slot = Some(fb_grant);
+            let (report, infra, limit_hit) = audit_turn::with_clean_tree(deps, |clean_tree| {
+                let (mut report, mut infra, mut limit_hit) = audit_backend::run_auditor_turn(
+                    deps,
+                    audit_backend,
+                    &task,
+                    &input,
+                    clean_tree,
+                    grant,
+                    cfg.score_gate,
+                )?;
+                if audit_backend.is_some()
+                    && !cfg.require_different_provider
+                    && infra.as_ref().is_some_and(|i| i.kind == InfraKind::Auth)
+                    && let Some(fb_grant) = acquire_primary_fallback_grant(deps, &task.id)?
+                {
+                    let fb_ctx =
+                        audit_backend::resolve_task_audit_context(deps, None, &task.id, &fb_grant)?;
+                    if let Ok((fb_provider, fb_reviewer, fb_same)) = fb_ctx {
+                        if receipt.head_lock.has_hard_lock() && fb_same {
+                            tier1_blocked_fallback = true;
+                        } else {
+                            let prev_provider = audit_provider.clone();
+                            (audit_provider, reviewer, same_account) =
+                                (fb_provider, fb_reviewer, fb_same);
+                            pre_mech = cfg.score_gate.then(|| {
+                                mech_score(deps, &job.worktree.path, &receipt, same_account)
+                            });
+                            deps.emit(
+                                EventKind::CrossAudit,
+                                &task.id,
+                                json!({
+                                    "phase": "post_gate", "verdict": "auth_fallback",
+                                    "fallback_from": prev_provider, "provider": audit_provider,
+                                    "reviewer": reviewer, "same_account": same_account,
+                                }),
+                            )?;
+                            (report, infra, limit_hit) = audit_backend::run_auditor_turn(
+                                deps,
+                                None,
+                                &task,
+                                &input,
+                                clean_tree,
+                                &fb_grant,
+                                cfg.score_gate,
+                            )?;
+                            active_accounts = &*deps.accounts;
+                            fallback_grant_slot = Some(fb_grant);
+                        }
                     }
                 }
-            }
-            drop(clean);
+                Ok((report, infra, limit_hit))
+            })?;
             let active_grant = fallback_grant_slot.as_ref().unwrap_or(grant);
             if let Some(hit) = limit_hit {
-                audit_backend::report_audit_limit(
+                return audit_backend::handle_audit_limit_for(
                     deps,
                     active_accounts,
                     &task.id,
                     active_grant,
                     &hit,
-                )?;
-                let next = audit_backend::route_audit_limit(active_accounts, active_grant, &hit)?;
-                return Ok(match next {
-                    Next::Switch => Next::SwitchJob(Job::fresh_post_audit(job, receipt)),
-                    other => other,
-                });
+                    || Job::fresh_post_audit(job, receipt),
+                );
             }
             if let Some(infra) = infra {
                 return if fallback_grant_slot.is_some() || tier1_blocked_fallback {
-                    Ok(primary_infra_next(deps, &task.id, active_grant, &infra))
+                    Ok(audit_turn::non_auth_infra_next(
+                        deps,
+                        &task.id,
+                        active_grant,
+                        &infra,
+                    ))
                 } else {
                     audit_infra_next(deps, &task.id, grant, &infra)
                 };

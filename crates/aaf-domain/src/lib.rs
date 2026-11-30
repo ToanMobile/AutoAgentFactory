@@ -29,9 +29,9 @@ pub mod proof;
 pub mod proof_flow_config;
 pub mod run;
 pub mod skill_match;
-pub mod sop;
 pub mod task;
 pub mod telegram;
+pub mod text;
 pub mod worktree_config;
 
 /// Errors raised by pure domain rules.

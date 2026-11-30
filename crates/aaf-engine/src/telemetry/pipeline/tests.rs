@@ -143,39 +143,3 @@ fn blocked_task_waiting_human_sets_waiting_human_status() {
     assert_eq!(at(&p, "review").detail.as_deref(), Some("approve"));
     assert_eq!(at(&p, "done").status, "pending");
 }
-
-#[test]
-fn list_sop_runs_reads_checkpoints_respects_limit_and_skips_symlinks() {
-    let dir = tempfile::tempdir().unwrap();
-    assert!(list_sop_runs(dir.path(), 10).is_empty());
-    let sops = dir.path().join("sops");
-    fs::create_dir_all(&sops).unwrap();
-    let cp = |id: &str, nm: &str, st: &str, ts: i64| {
-        format!(
-            r#"{{"run_id":"{id}","sop_name":"{nm}","repo_root":"/r","status":"{st}","rework_count":0,"stage_states":{{"plan":{{"status":"passed","attempts":1,"summary":"ok","artifacts":["a.md"]}}}},"history":[],"created_at":10,"updated_at":{ts}}}"#
-        )
-    };
-    let put = |f: &str, b: String| fs::write(sops.join(f), b).unwrap();
-    put("old.json", cp("run-old", "rel", "completed", 200));
-    put("mid.json", cp("run-mid", "qa", "running", 350));
-    put("new.json", cp("run-new", "dep", "waiting_human", 500));
-    put("bad.json", "{bad".into());
-    put(".dot.json", "{}".into());
-    #[cfg(unix)]
-    {
-        let ext = dir.path().join("ext.json");
-        fs::write(&ext, cp("sym", "s", "running", 999)).unwrap();
-        std::os::unix::fs::symlink(&ext, sops.join("sym.json")).unwrap();
-    }
-    let runs = list_sop_runs(dir.path(), 10);
-    assert_eq!((runs.len(), runs[0].run_id.as_str()), (3, "run-new"));
-    assert_eq!(runs[0].status, "waiting_human");
-    assert_eq!(runs[0].stages[0].artifacts, vec!["a.md"]);
-    assert_eq!(runs[1].run_id, "run-mid");
-    assert_eq!(runs[2].run_id, "run-old");
-    let limited = list_sop_runs(dir.path(), 2);
-    assert_eq!(limited.len(), 2);
-    assert_eq!(limited[0].run_id, "run-new");
-    assert_eq!(limited[1].run_id, "run-mid");
-    assert!(list_sop_runs(dir.path(), 0).is_empty());
-}

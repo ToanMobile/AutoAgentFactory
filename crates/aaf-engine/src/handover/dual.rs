@@ -8,6 +8,7 @@ use aaf_domain::event::{EventKind, FactoryEvent};
 use aaf_domain::gate::PostGateAuditRecord;
 use aaf_domain::pipeline::{ReviewerVerdictRecord, distinct_real_canonical_providers};
 use aaf_domain::task::Task;
+use aaf_domain::text::one_line_ellipsis as one_line;
 use serde_json::Value;
 
 use super::html::escape_html;
@@ -111,15 +112,6 @@ pub fn check_dual_review_missing(
 pub(crate) fn is_internal_note(note: &str) -> bool {
     let lower = note.trim().to_ascii_lowercase();
     INTERNAL_NOTE_PREFIXES.iter().any(|p| lower.starts_with(p))
-}
-
-fn one_line(s: &str, max_chars: usize) -> String {
-    let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out: String = collapsed.chars().take(max_chars).collect();
-    if collapsed.chars().count() > max_chars {
-        out.push_str("...");
-    }
-    out
 }
 
 fn latest_event(events: &[FactoryEvent], kind: EventKind) -> Option<&FactoryEvent> {

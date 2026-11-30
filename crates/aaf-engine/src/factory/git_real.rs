@@ -23,11 +23,11 @@ use crate::pr_ops::PrMergeOutcome;
 use crate::process::SystemRunner;
 
 mod cleanup;
-#[allow(dead_code)]
-mod commit;
 mod guards;
 mod pr_note;
-pub(crate) use commit::COMMIT_DEFERRED;
+/// Starts the message of a commit failure that a later try may get past
+/// without any change to the tree.
+pub(crate) const COMMIT_DEFERRED: &str = "commit deferred";
 #[cfg(test)]
 pub(super) use pr_note::open_pr_noted;
 use pr_note::open_pr_noted_with_proof;

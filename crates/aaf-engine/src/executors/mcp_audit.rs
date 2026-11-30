@@ -1,15 +1,20 @@
 //! Read-only audit of a repository's MCP server registry (`.mcp.json`).
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{MAX_MCP_JSON_BYTES, MCP_CONFIG_REL, read_regular_bounded};
-use crate::executors::secret_mask::mask_named_and_patterns;
+use super::secret_mask::mask_named_and_patterns;
+
+/// Repo-relative path of the MCP server registry file.
+pub const MCP_CONFIG_REL: &str = ".mcp.json";
+
+/// Maximum accepted size of `.mcp.json` (1 MiB).
+pub const MAX_MCP_JSON_BYTES: usize = 1024 * 1024;
 
 /// Transport mode of a server entry in `.mcp.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,6 +261,38 @@ fn audit_one_server(name: &str, cfg: &Value) -> Result<McpServerAudit, String> {
         env_keys,
         inline_secret_warnings: warnings,
     })
+}
+
+fn read_regular_bounded(path: &Path, max_bytes: usize) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|err| format!("cannot stat {}: {err}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("refusing symlink {}", path.display()));
+    }
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(format!(
+            "{} exceeds maximum allowed size of {max_bytes} bytes",
+            path.display()
+        ));
+    }
+    let file = File::open(path).map_err(|err| format!("cannot open {}: {err}", path.display()))?;
+    let mut buf = Vec::new();
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "{} exceeds maximum allowed size of {max_bytes} bytes",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf).map_err(|err| format!("{} is not valid UTF-8: {err}", path.display()))
 }
 
 /// Performs a strictly read-only audit of `<repo_root>/.mcp.json`.

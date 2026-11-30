@@ -30,7 +30,7 @@ exceptions listed in section 5.
 |---|---|---|
 | Orchestration | `factory`, `plan_debate`, `pr_ops`, `split`, `github_board`, `github_poll`, `watch` | Pick a task, run an agent in a worktree, gate it, audit it, open and merge the PR, move the task |
 | Review and reporting | `cross_audit`, `handover`, `proof`, `telemetry`, `web_ui`, `telegram`, `webhook` | Second opinions, acceptance reports, metrics, the local web UI and notifications |
-| Execution | `executors`, `roles`, `accounts`, `throttle`, `unblocker`, `gate`, `store_compliance`, `detector` | Agent CLIs, quota, the heavy-command queue, the quality gate |
+| Execution | `executors` (including `mcp_audit`), `accounts`, `throttle`, `unblocker`, `gate`, `store_compliance`, `detector` | Agent CLIs and MCP config audit, quota, the heavy-command queue, the quality gate |
 | Infrastructure | `db`, `git`, `config`, `confine_core`, `hook_settings`, `skills`, `gc*`, `process`, `clock` | SQLite store, git and worktrees, configuration, host confinement/process plumbing, clean-up, processes, time |
 
 `aaf-cli` holds one module per subcommand under `src/cmd/`. A command parses
@@ -65,7 +65,7 @@ agent CLI in a fresh worktree from `git`, `aaf-hook` guards each tool call,
 |---|---|
 | Everything at once | `aaf ui`, then the Studio link (`http://127.0.0.1:4317/studio`) |
 | Tasks done, lead time, time per stage, cost per executor, block reasons | `aaf report [--since HOURS]`, `/api/report` |
-| What is running now, accounts, throttle | `aaf status`, `aaf watch`, `/api/status` |
+| What is running now, accounts, throttle | `aaf status`, `/api/status` |
 | The full timeline of one task | `aaf board trace <id>`, `aaf handover <id>` |
 | Is this machine and repo set up | `aaf doctor`, `/api/doctor`, Studio "Run checks" |
 

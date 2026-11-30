@@ -47,8 +47,6 @@ enum Command {
     Approve(cmd::approve::ApproveArgs),
     /// Add, list, show, unblock tasks; unfreeze the factory.
     Board(cmd::board::BoardArgs),
-    /// Synchronous interactive TTY cockpit for inspecting and steering tasks.
-    Cockpit(cmd::cockpit::CockpitArgs),
     /// Run ready tasks through agent, gate and merge point.
     Run(cmd::run::RunArgs),
     /// Run a command through the machine-wide queue of heavy commands.
@@ -63,21 +61,14 @@ enum Command {
     Skills(cmd::skills::SkillsArgs),
     /// Add, list, show, or prune structured per-repository cross-task memories.
     Memory(cmd::memory::MemoryArgs),
-    /// List, inspect, scaffold, validate, run, and approve declarative SOP workflows.
-    Sop(cmd::sop::SopArgs),
-    /// Inspect installed coding-agent CLIs, fallback routing, role profiles, and `.mcp.json` hygiene.
+    /// Inspect installed coding-agent CLIs, fallback routing, and `.mcp.json` hygiene.
     Executors(cmd::executors::ExecutorsArgs),
     /// Run the outbound Telegram remote companion (status, handover, two-step approvals).
     Telegram(cmd::telegram::TelegramArgs),
     /// Start the authenticated local/LAN Web & Mobile Cockpit (HTTP + SSE + QR).
     Ui(cmd::ui::UiArgs),
-    /// Self-update `aaf` and `aaf-hook` (auto-builds from source inside the AAF repo, or downloads SHA-256 verified release; human-only).
-    #[command(visible_alias = "update")]
-    Upgrade(cmd::upgrade::UpgradeArgs),
-    /// Generate ready-to-eval shell completion scripts (bash, zsh, fish, powershell).
+    /// Generate ready-to-eval shell completion scripts (bash, zsh, fish).
     Completions(cmd::completions::CompletionsArgs),
-    /// Live read-only terminal dashboard for tasks, heavy slots, accounts and receipt.
-    Watch(cmd::watch::WatchArgs),
     /// Push "needs you" moments (frozen, blocked, ready for review) to the webhook / Telegram.
     Notify(cmd::notify::NotifyArgs),
     /// Manual operator pre-flight: confirm a bug reproduces before creating a task.
@@ -100,7 +91,6 @@ impl Command {
             Command::Handover(_) => "handover",
             Command::Approve(_) => "approve",
             Command::Board(_) => "board",
-            Command::Cockpit(_) => "cockpit",
             Command::Run(_) => "run",
             Command::Slot(_) => "slot",
             Command::Status(_) => "status",
@@ -108,13 +98,10 @@ impl Command {
             Command::Proof(_) => "proof",
             Command::Skills(_) => "skills",
             Command::Memory(_) => "memory",
-            Command::Sop(_) => "sop",
             Command::Executors(_) => "executors",
             Command::Telegram(_) => "telegram",
             Command::Ui(_) => "ui",
-            Command::Upgrade(_) => "upgrade",
             Command::Completions(_) => "completions",
-            Command::Watch(_) => "watch",
             Command::Notify(_) => "notify",
             Command::Repro(_) => "repro",
             Command::Report(_) => "report",
@@ -160,7 +147,6 @@ fn main() -> ExitCode {
         Command::Handover(args) => cmd::handover::run(args, &ctx),
         Command::Approve(args) => cmd::approve::run(args, &ctx),
         Command::Board(args) => cmd::board::run(args, &ctx),
-        Command::Cockpit(args) => cmd::cockpit::run(args, &ctx),
         Command::Run(args) => cmd::run::run(args, &ctx),
         Command::Slot(args) => cmd::slot::run(args, &ctx),
         Command::Status(args) => cmd::status::run(args, &ctx),
@@ -168,13 +154,10 @@ fn main() -> ExitCode {
         Command::Proof(args) => cmd::proof::run(args, &ctx),
         Command::Skills(args) => cmd::skills::run(args, &ctx),
         Command::Memory(args) => cmd::memory::run(args, &ctx),
-        Command::Sop(args) => cmd::sop::run(args, &ctx),
         Command::Executors(args) => cmd::executors::run(args, &ctx),
         Command::Telegram(args) => cmd::telegram::run(args, &ctx),
         Command::Ui(args) => cmd::ui::run(args, &ctx),
-        Command::Upgrade(args) => cmd::upgrade::run(args, &ctx),
         Command::Completions(args) => cmd::completions::run(args, &ctx),
-        Command::Watch(args) => cmd::watch::run(args, &ctx, cli.json),
         Command::Notify(args) => cmd::notify::run(args, &ctx),
         Command::Repro(args) => cmd::repro::run(args, &ctx),
         Command::Report(args) => cmd::report::run(args, &ctx),

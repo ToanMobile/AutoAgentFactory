@@ -7,155 +7,23 @@
 //! 3. Dual-review basename citation rejection remaining fail-closed while emitting
 //!    full repo-relative diff path hints for 1-shot repair.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+mod common_fakes;
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use aaf_domain::account::{AccountProfile, ProviderKind};
 use aaf_domain::blocked::BlockedReason;
 use aaf_domain::config::{AuditScope, RepoConfig};
-use aaf_domain::gate::{
-    GateMode, GateStatus, HeadLockReport, LockStatus, RECEIPT_SCHEMA_VERSION, Receipt,
-    StoreComplianceReport,
-};
-use aaf_domain::ports::{
-    AgentOutcome, AgentRequest, AgentRunner, Clock, LimitHit, PortResult, TaskStore,
-};
+use aaf_domain::ports::{AgentOutcome, AgentRequest, AgentRunner, LimitHit, PortResult, TaskStore};
 use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
 use aaf_engine::cross_audit::build_checklist;
 use aaf_engine::cross_audit::dual_verdict::{DualReviewerOutcome, parse_and_validate_dual_review};
 use aaf_engine::db::Db;
-use aaf_engine::factory::{
-    AccountPool, Deps, GateRunner, GitOps, Grant, Hooks, Integration, Mode, Notifier, Purpose,
-    Settings, run,
-};
-use aaf_engine::git::{MergeOutcome, PrOutcome, TaskWorktree};
+use aaf_engine::factory::{AccountPool, Deps, Grant, Mode, Purpose, run};
 use aaf_engine::unblocker::QuotaRoute;
-use aaf_engine::webhook::WebhookEvent;
-
-struct FixedClock(AtomicI64);
-impl Clock for FixedClock {
-    fn now(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-struct NullNotifier;
-impl Notifier for NullNotifier {
-    fn notify(&self, _: &WebhookEvent) -> Result<bool, String> {
-        Ok(false)
-    }
-}
-
-struct StubGit(PathBuf);
-impl GitOps for StubGit {
-    fn task_worktree(&self, id: &str) -> PortResult<TaskWorktree> {
-        let path = self.0.join(format!("wt-{id}"));
-        std::fs::create_dir_all(&path).unwrap();
-        Ok(TaskWorktree {
-            path,
-            branch: format!("aaf/{id}"),
-        })
-    }
-    fn commit_all(&self, _: &TaskWorktree, _: &str) -> PortResult<()> {
-        Ok(())
-    }
-    fn has_changes(&self, _: &TaskWorktree) -> PortResult<bool> {
-        Ok(true)
-    }
-    fn diff(&self, _: &TaskWorktree) -> PortResult<String> {
-        Ok("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1,2 @@\n fn a() {}\n+fn b() {}\n".into())
-    }
-    fn integrate(&self, ids: &[String]) -> PortResult<Integration> {
-        let path = self.0.join("clean-0");
-        std::fs::create_dir_all(&path).unwrap();
-        Ok(Integration {
-            tree: TaskWorktree {
-                path,
-                branch: "aaf/clean-0".into(),
-            },
-            merged: ids.to_vec(),
-            conflicted: vec![],
-        })
-    }
-    fn discard(&self, _: &Integration) -> PortResult<()> {
-        Ok(())
-    }
-    fn rebase(&self, _: &TaskWorktree) -> PortResult<Vec<String>> {
-        Ok(vec![])
-    }
-    fn base_sha(&self) -> PortResult<String> {
-        Ok("base0".into())
-    }
-    fn merge(
-        &self,
-        _: &TaskWorktree,
-        _: &dyn Fn(&Path) -> Result<bool, String>,
-    ) -> PortResult<MergeOutcome> {
-        Ok(MergeOutcome::Merged {
-            new_base_sha: "base1".into(),
-        })
-    }
-    fn open_pr(
-        &self,
-        _: &TaskWorktree,
-        _: &str,
-        _: &Receipt,
-        _: Option<&str>,
-    ) -> PortResult<PrOutcome> {
-        Ok(PrOutcome::Opened {
-            url: "https://example.test/pr/1".into(),
-        })
-    }
-    fn fetch_base(&self) -> PortResult<()> {
-        Ok(())
-    }
-    fn is_merged(&self, _: &str) -> PortResult<bool> {
-        Ok(false)
-    }
-    fn cleanup(&self, _: &str) -> PortResult<()> {
-        Ok(())
-    }
-}
-
-struct ClearGate {
-    cfg_hash: String,
-    delay_ms: u64,
-}
-impl GateRunner for ClearGate {
-    fn run(&self, tree: &Path) -> PortResult<Receipt> {
-        if self.delay_ms > 0 {
-            std::thread::sleep(Duration::from_millis(self.delay_ms));
-        }
-        let name = tree.file_name().unwrap().to_string_lossy();
-        Ok(Receipt {
-            schema_version: RECEIPT_SCHEMA_VERSION,
-            repo_root: tree.to_string_lossy().into_owned(),
-            tree_fp: format!("git-tree:{name}"),
-            head_sha: Some("head1".into()),
-            base_sha: Some("base0".into()),
-            mode: GateMode::Scoped,
-            status: GateStatus::Clear,
-            reasons: vec![],
-            config_hash: self.cfg_hash.clone(),
-            commands: vec![],
-            static_findings: vec![],
-            suppressions: 0,
-            head_lock: self.head_lock(tree)?,
-            store_compliance: StoreComplianceReport::not_applicable(),
-            created_at: 2_000,
-        })
-    }
-    fn head_lock(&self, _: &Path) -> PortResult<HeadLockReport> {
-        Ok(HeadLockReport {
-            status: LockStatus::Clear,
-            lock_fp: String::new(),
-            locked_changes: vec![],
-            approval: None,
-        })
-    }
-}
+use common_fakes::{AtomicClock, ClearGate, MemGit, NoopNotifier, default_settings, hooks_once};
 
 struct SingleAccountPool {
     profile: AccountProfile,
@@ -232,37 +100,29 @@ fn spec() -> ImmutableSpec {
 fn make_deps(
     root: &Path,
     db: Db,
-    clock: Arc<FixedClock>,
+    clock: Arc<AtomicClock>,
     runner: Arc<dyn AgentRunner>,
     accounts: Arc<dyn AccountPool>,
     repo: RepoConfig,
     gate_delay_ms: u64,
 ) -> Deps {
     let cfg_hash = aaf_engine::gate::config_hash(&repo);
+    let mut gate = ClearGate::with_cfg_hash(cfg_hash);
+    gate.delay_ms = gate_delay_ms;
+    let mut settings = default_settings("/fake/repo", repo, root.to_path_buf(), root.to_path_buf());
+    settings.max_parallel = 2;
+    settings.auto_merge = true;
     Deps {
         store: Arc::new(db),
         clock,
         runner,
         accounts,
-        git: Arc::new(StubGit(root.to_path_buf())),
-        gate: Arc::new(ClearGate {
-            cfg_hash,
-            delay_ms: gate_delay_ms,
-        }),
-        notifier: Arc::new(NullNotifier),
-        settings: Settings {
-            repo_root: "/fake/repo".into(),
-            repo,
-            max_parallel: 2,
-            auto_merge: true,
-            sandboxed: false,
-            hook_required: false,
-            agent_path: Default::default(),
-            mobile: false,
-            data_dir: root.to_path_buf(),
-            home: root.to_path_buf(),
-            owner_github_allowlist: Vec::new(),
-        },
+        git: MemGit::new(root.to_path_buf())
+            .with_diff("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1,2 @@\n fn a() {}\n+fn b() {}\n")
+            .arc(),
+        gate: Arc::new(gate),
+        notifier: Arc::new(NoopNotifier),
+        settings,
     }
 }
 
@@ -295,14 +155,10 @@ fn mode_once_wakes_due_infra_blocked_task_and_executes_it() {
         reply: "done".into(),
         pool: Arc::clone(&pool),
     });
-    let clock = Arc::new(FixedClock(AtomicI64::new(2_000)));
+    let clock = AtomicClock::arc(2_000);
     let deps = make_deps(tmp.path(), db.clone(), clock, runner, pool, repo, 0);
-    let hooks = Hooks {
-        idle: &|| false,
-        reap: &|_| Ok(()),
-    };
 
-    let summary = run(&deps, Mode::Once, &hooks).unwrap();
+    let summary = run(&deps, Mode::Once, &hooks_once()).unwrap();
     assert_eq!(summary.done, vec!["t-wake"]);
     assert_eq!(db.get_task("t-wake").unwrap().state, TaskState::Done);
 }
@@ -344,15 +200,15 @@ fn active_loop_wakes_due_blocked_task_after_sibling_finishes_without_going_idle(
     db.set_retry_schedule("t-delayed", Some(1_500), 0, 1_000)
         .unwrap();
 
-    let clock = Arc::new(FixedClock(AtomicI64::new(1_000)));
+    let clock = AtomicClock::arc(1_000);
     let pool = SingleAccountPool::new();
     struct AdvancingRunner {
-        clock: Arc<FixedClock>,
+        clock: Arc<AtomicClock>,
         pool: Arc<SingleAccountPool>,
     }
     impl AgentRunner for AdvancingRunner {
         fn run(&self, _req: &AgentRequest) -> PortResult<AgentOutcome> {
-            self.clock.0.store(2_000, Ordering::SeqCst);
+            self.clock.set(2_000);
             self.pool.busy.store(false, Ordering::SeqCst);
             Ok(AgentOutcome {
                 exit_code: Some(0),
@@ -371,12 +227,8 @@ fn active_loop_wakes_due_blocked_task_after_sibling_finishes_without_going_idle(
         pool: Arc::clone(&pool),
     });
     let deps = make_deps(tmp.path(), db.clone(), clock, runner, pool, repo, 0);
-    let hooks = Hooks {
-        idle: &|| false,
-        reap: &|_| Ok(()),
-    };
 
-    let summary = run(&deps, Mode::Once, &hooks).unwrap();
+    let summary = run(&deps, Mode::Once, &hooks_once()).unwrap();
     assert!(summary.done.contains(&"t-first".to_string()), "{summary:?}");
     assert!(
         summary.done.contains(&"t-delayed".to_string()),

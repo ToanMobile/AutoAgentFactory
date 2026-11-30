@@ -18,9 +18,9 @@ fn path_for(dirs: &[&Path]) -> OsString {
 }
 
 #[test]
-fn all_ten_builtin_executors_exist_with_unique_ids_and_hook_support() {
+fn all_six_builtin_executors_exist_with_unique_ids_and_hook_support() {
     let all = builtin_executors();
-    assert_eq!(all.len(), 11);
+    assert_eq!(all.len(), 6);
 
     let ids: Vec<&str> = all.iter().map(|d| d.id).collect();
     assert_eq!(
@@ -30,13 +30,8 @@ fn all_ten_builtin_executors_exist_with_unique_ids_and_hook_support() {
             "codex",
             "gemini",
             "opencode",
-            "cursor",
             "antigravity",
             "grok",
-            "codebuddy",
-            "kimi",
-            "pi",
-            "deepseek",
         ]
     );
 
@@ -75,11 +70,15 @@ fn all_ten_builtin_executors_exist_with_unique_ids_and_hook_support() {
         find_descriptor("gemini").unwrap().headless_env,
         &[("GEMINI_CLI_TRUST_WORKSPACE", "true")]
     );
-    for id in ["grok", "cursor", "codebuddy", "kimi", "pi", "deepseek"] {
-        assert_eq!(
-            find_descriptor(id).unwrap().hook_support,
-            HookSupport::SandboxOnly,
-            "{id}"
+    assert_eq!(
+        find_descriptor("grok").unwrap().hook_support,
+        HookSupport::SandboxOnly
+    );
+
+    for removed in ["cursor", "codebuddy", "kimi", "pi", "deepseek"] {
+        assert!(
+            find_descriptor(removed).is_none(),
+            "removed executor {removed:?} should no longer be registered"
         );
     }
 }
@@ -94,33 +93,44 @@ fn find_descriptor_resolves_canonical_ids_and_case_insensitive_aliases() {
         ("OpenAI-Codex", "codex"),
         ("gemini-cli", "gemini"),
         ("open-code", "opencode"),
-        ("cursor-cli", "cursor"),
-        ("cursor-agent", "cursor"),
-        ("agent", "cursor"),
         ("agy", "antigravity"),
         ("AGY", "antigravity"),
         ("antigravity-cli", "antigravity"),
         ("grok", "grok"),
         ("grok-cli", "grok"),
         ("xai-grok", "grok"),
-        ("code-buddy", "codebuddy"),
-        ("kimi-code", "kimi"),
-        ("pi-agent", "pi"),
-        ("dsh", "deepseek"),
-        ("DEEPSEEK-HARNESS", "deepseek"),
     ];
     for (input, expected) in cases {
         let desc = find_descriptor(input).unwrap_or_else(|| panic!("missing alias {input:?}"));
         assert_eq!(desc.id, expected, "alias {input:?}");
     }
 
-    for invalid in ["", "   ", "unknown", "custom", "../claude"] {
+    for invalid in [
+        "",
+        "   ",
+        "unknown",
+        "custom",
+        "../claude",
+        "cursor",
+        "cursor-cli",
+        "cursor-agent",
+        "agent",
+        "codebuddy",
+        "code-buddy",
+        "kimi",
+        "kimi-code",
+        "pi",
+        "pi-agent",
+        "deepseek",
+        "dsh",
+        "DEEPSEEK-HARNESS",
+    ] {
         assert!(find_descriptor(invalid).is_none(), "{invalid:?}");
     }
 }
 
 #[test]
-fn build_headless_argv_builds_valid_args_for_all_ten_clis() {
+fn build_headless_argv_builds_valid_args_for_all_six_clis() {
     for desc in builtin_executors() {
         let bin = format!("/usr/local/bin/{}", desc.binaries[0]);
         let argv = build_headless_argv(
@@ -206,22 +216,6 @@ fn build_headless_argv_builds_valid_args_for_all_ten_clis() {
         vec!["/bin/gemini", "--approval-mode", "plan", "-p", "review"]
     );
 
-    let pi = find_descriptor("pi").unwrap();
-    let pi_args =
-        build_headless_argv(pi, "/bin/pi", "fix", Some("sonnet"), Some("high"), false).unwrap();
-    assert_eq!(
-        pi_args,
-        vec![
-            "/bin/pi",
-            "--model",
-            "sonnet",
-            "--thinking",
-            "high",
-            "-p",
-            "fix"
-        ]
-    );
-
     let grok = find_descriptor("grok").unwrap();
     let grok_ro = build_headless_argv(
         grok,
@@ -286,13 +280,12 @@ fn build_headless_argv_rejects_flag_injection_and_whitespace() {
 fn discover_inventory_finds_fake_binaries_on_synthetic_path() {
     let tmp = tempfile::tempdir().unwrap();
     create_fake_bin(tmp.path(), "claude");
-    create_fake_bin(tmp.path(), "agent");
     create_fake_bin(tmp.path(), "agy");
-    create_fake_bin(tmp.path(), "dsh");
+    create_fake_bin(tmp.path(), "grok");
 
     let synthetic_path = path_for(&[tmp.path()]);
     let inventory = discover_inventory(&synthetic_path);
-    assert_eq!(inventory.len(), 11);
+    assert_eq!(inventory.len(), 6);
 
     let by_id = |id: &str| inventory.iter().find(|item| item.id == id).unwrap();
 
@@ -301,20 +294,15 @@ fn discover_inventory_finds_fake_binaries_on_synthetic_path() {
         by_id("claude").resolved_binary.as_deref(),
         Some(tmp.path().join("claude").as_path())
     );
-    assert!(by_id("cursor").installed);
-    assert_eq!(
-        by_id("cursor").resolved_binary.as_deref(),
-        Some(tmp.path().join("agent").as_path())
-    );
     assert!(by_id("antigravity").installed);
     assert_eq!(
         by_id("antigravity").resolved_binary.as_deref(),
         Some(tmp.path().join("agy").as_path())
     );
-    assert!(by_id("deepseek").installed);
+    assert!(by_id("grok").installed);
     assert_eq!(
-        by_id("deepseek").resolved_binary.as_deref(),
-        Some(tmp.path().join("dsh").as_path())
+        by_id("grok").resolved_binary.as_deref(),
+        Some(tmp.path().join("grok").as_path())
     );
 
     assert!(!by_id("codex").installed);
@@ -323,7 +311,7 @@ fn discover_inventory_finds_fake_binaries_on_synthetic_path() {
     assert_eq!(by_id("claude").headless_env_count, 0);
 
     let empty = discover_inventory(&OsString::new());
-    assert_eq!(empty.len(), 11);
+    assert_eq!(empty.len(), 6);
     assert!(empty.iter().all(|item| !item.installed));
 }
 
@@ -372,16 +360,16 @@ fn resolve_with_fallback_skips_missing_and_unavailable_with_audit_trail() {
     assert_eq!(resolved.skipped[1].0, "codex");
     assert!(resolved.skipped[1].1.contains("not found on PATH"));
 
-    // Unknown primary falls back to alias `dsh` -> `deepseek`.
-    create_fake_bin(tmp.path(), "dsh");
+    // Unknown primary falls back to alias `agy` -> `antigravity`.
+    create_fake_bin(tmp.path(), "agy");
     let alias_fallback = resolve_with_fallback(
         "bogus-cli",
-        &["dsh".to_string()],
+        &["agy".to_string()],
         &path_for(&[tmp.path()]),
         &[],
     )
     .unwrap();
-    assert_eq!(alias_fallback.descriptor.id, "deepseek");
+    assert_eq!(alias_fallback.descriptor.id, "antigravity");
     assert!(alias_fallback.used_fallback);
     assert_eq!(
         alias_fallback.skipped,

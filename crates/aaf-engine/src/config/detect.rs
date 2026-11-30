@@ -356,9 +356,9 @@ pub fn effective_profile(repo: &RepoConfig, repo_root: &Path) -> String {
 /// Whether `[proof].required` defaults to `true` for `profile`.
 ///
 /// Enabled for mobile & game profiles (`android`, `ios`, `flutter`,
-/// `react-native`, `expo`, `unity`) so `mobile-mcp:mobile_save_screenshot`
-/// proof verification runs out of the box; disabled for non-mobile stacks
-/// (`backend`, `rust`, `web`, `auto`, ...).
+/// `react-native`, `expo`, `unity`) so host `[[proof.flows]]` (`adb` + `agy`)
+/// or `mobile-mcp` proof verification runs out of the box; disabled for
+/// non-mobile stacks (`backend`, `rust`, `web`, `auto`, ...).
 pub fn default_proof_required(profile: &str) -> bool {
     matches!(
         profile.trim().to_ascii_lowercase().as_str(),

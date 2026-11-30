@@ -447,11 +447,7 @@
 
       // Machine Tab
       "machine.throttleTitle": "Heavy Throttle Slots & Pressure",
-      "machine.sopTitle": "SOP Workflow Runs",
       "machine.refresh": "Refresh",
-      "machine.loadingSop": "Loading SOP runs…",
-      "machine.sopNoRenderer": "SOP renderer unavailable.",
-      "machine.sopUnavailable": "SOP runs unavailable: {msg}",
       "machine.tasks": "Tasks",
       "machine.runs": "Runs",
       "machine.runsSub": "active {active} · ok {ok} · fail {fail}",
@@ -1077,11 +1073,7 @@
 
       // Machine Tab
       "machine.throttleTitle": "Khe chạy nặng & Áp lực máy",
-      "machine.sopTitle": "Lượt chạy quy trình SOP",
       "machine.refresh": "Làm mới",
-      "machine.loadingSop": "Đang tải lượt chạy SOP…",
-      "machine.sopNoRenderer": "Trình hiển thị SOP không khả dụng.",
-      "machine.sopUnavailable": "Không tải được lượt chạy SOP: {msg}",
       "machine.tasks": "Công việc",
       "machine.runs": "Lượt chạy",
       "machine.runsSub": "đang chạy {active} · đạt {ok} · lỗi {fail}",

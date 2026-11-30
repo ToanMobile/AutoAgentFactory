@@ -3,7 +3,7 @@
 //! of the current repository when that is the SAME repository (same common
 //! repo id). A different repository's config (e.g. `proof.required = false`)
 //! must not waive the task's proof: without its own config, proof is
-//! required (fail closed). Applies to `aaf handover` and the cockpit `h`.
+//! required (fail closed). Applies to `aaf handover`.
 
 #[path = "../src/ctx.rs"]
 mod ctx;
@@ -15,15 +15,10 @@ mod cmd {
     pub mod board {
         pub mod store;
     }
-    pub mod cockpit;
-    pub mod cockpit_actions;
     pub mod handover;
-    pub mod scope;
-    pub mod task_ops;
 }
 
 use std::fs;
-use std::io::Cursor;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -32,7 +27,6 @@ use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
 use aaf_engine::db::Db;
 use tempfile::TempDir;
 
-use crate::cmd::cockpit::run_cockpit;
 use crate::cmd::handover::{HandoverArgs, HandoverFormat};
 use crate::ctx::Ctx;
 
@@ -119,14 +113,6 @@ fn handover_missing(ctx: &Ctx, id: &str) -> Vec<String> {
         .collect()
 }
 
-fn cockpit_handover(ctx: &Ctx, id: &str) -> String {
-    let script = format!("h {id}\nq\n");
-    let mut reader = Cursor::new(script.into_bytes());
-    let mut buf: Vec<u8> = Vec::new();
-    run_cockpit(ctx, None, false, &mut reader, &mut buf).unwrap();
-    String::from_utf8(buf).unwrap()
-}
-
 #[test]
 fn a_different_cwd_repo_config_cannot_waive_proof_for_a_gone_task_repo() {
     let tmp = TempDir::new().unwrap();
@@ -145,11 +131,6 @@ fn a_different_cwd_repo_config_cannot_waive_proof_for_a_gone_task_repo() {
     assert!(
         missing.iter().any(|m| m == PROOF_MISSING),
         "another repository's proof.required = false waived the task's proof: {missing:?}"
-    );
-    let out = cockpit_handover(&ctx, "t-gone");
-    assert!(
-        out.contains(PROOF_MISSING),
-        "cockpit took another repository's config for the gone task repo:\n{out}"
     );
 }
 

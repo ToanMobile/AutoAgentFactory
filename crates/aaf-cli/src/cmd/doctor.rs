@@ -340,13 +340,22 @@ fn proof_readiness_check(
     if cfg.repo.proof.allowed_tools.is_empty() {
         issues.push("proof.allowed_tools is empty (fail-closed)".to_string());
     }
-    if let Err(err) = hosts::check_mcp_mobile(root) {
-        issues.push(err);
-    }
+    let detail = if !cfg.repo.proof.flows.is_empty() {
+        match hosts::check_proof_flows_ready(root, &cfg.repo.proof.flows) {
+            Ok(n) => format!("{denylist} and {n} host proof flow(s) ready"),
+            Err(err) => {
+                issues.push(err);
+                String::new()
+            }
+        }
+    } else {
+        if let Err(err) = hosts::check_mcp_mobile(root) {
+            issues.push(err);
+        }
+        format!("{denylist} and mobile proof MCP ready")
+    };
     let res = if issues.is_empty() {
-        Ok(format!(
-            "profile={profile}: {denylist} and mobile-mcp ready"
-        ))
+        Ok(format!("profile={profile}: {detail}"))
     } else {
         Err(format!("profile={profile}: {}", issues.join("; ")))
     };

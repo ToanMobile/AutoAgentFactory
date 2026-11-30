@@ -87,7 +87,7 @@ const SKILLS: [SkillTemplate; 15] = [
     },
     SkillTemplate {
         name: "mobile-proof-qa",
-        description: "Capture real Android/iOS UI strictly via mobile-mcp and verify with aaf proof.",
+        description: "Verify real Android/iOS UI via host proof flows (adb + agy) or mobile-mcp and record signed proof in aaf.",
         profiles: MOBILE_AND_UNITY_PROFILES,
         content: include_str!("../../../templates/skills/mobile-proof-qa/SKILL.md"),
     },

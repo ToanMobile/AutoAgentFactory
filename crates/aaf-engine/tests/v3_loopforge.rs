@@ -305,7 +305,7 @@ fn pr_body_with_proof_sanitizes_markdown_and_prompt_includes_repo_env() {
     assert!(prompt.contains("## Repo environment"), "{prompt}");
     assert!(prompt.contains("`android`"), "{prompt}");
     assert!(prompt.contains("android-debug"), "{prompt}");
-    assert!(prompt.contains("mobile_save_screenshot"), "{prompt}");
+    assert!(prompt.contains("[[proof.flows]]"), "{prompt}");
     assert!(prompt.contains("aaf slot -- <cmd>"), "{prompt}");
 
     let req = PrRequest {

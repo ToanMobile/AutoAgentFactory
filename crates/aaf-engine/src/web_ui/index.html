@@ -12,48 +12,9 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="AAF Dashboard">
 <meta name="theme-color" content="#0F172A">
+<link rel="stylesheet" href="/assets/core.css">
 <style>
-:root{
-  --bg:#F4F6F9;--surface:#FFFFFF;--surface2:#EBF0F6;--ink:#0F172A;--ink2:#334155;--muted:#5B6B82;
-  --border:#DCE3EE;--border-strong:#C5D0E0;--accent:#2563EB;--accent-soft:rgba(37,99,235,.10);--accent-b:rgba(37,99,235,.32);
-  --ok:#059669;--ok-bg:#ECFDF5;--warn:#D97706;--warn-bg:#FFFBEB;--err:#DC2626;--err-bg:#FEF2F2;--danger-btn:#DC2626;
-  --info:#2563EB;--info-bg:#EFF6FF;--rev:#7C3AED;--rev-bg:#F5F3FF;--slate:#475569;--slate-bg:#F1F5F9;
-  --shadow:0 1px 2px rgba(15,23,42,.05),0 6px 20px rgba(15,23,42,.05);
-  --shadow-card:0 1px 2px rgba(15,23,42,.04),0 2px 6px rgba(15,23,42,.03);
-  --mono:"SF Mono",ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
-  --sans:"SF Pro Text",-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-  --display:"SF Pro Display",-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif;
-}
-[data-theme="dark"]{
-  --bg:#0B0E14;--surface:#121721;--surface2:#0E131C;--ink:#F1F5F9;--ink2:#CBD5E1;--muted:#8B9BB4;
-  --border:#222B3A;--border-strong:#313E54;--accent:#3B82F6;--accent-soft:rgba(59,130,246,.16);--accent-b:rgba(96,165,250,.40);
-  --ok:#34D399;--ok-bg:rgba(16,185,129,.14);--warn:#FBBF24;--warn-bg:rgba(245,158,11,.14);--err:#F87171;--err-bg:rgba(239,68,68,.15);--danger-btn:#B91C1C;
-  --info:#60A5FA;--info-bg:rgba(59,130,246,.15);--rev:#A78BFA;--rev-bg:rgba(139,92,246,.16);--slate:#94A3B8;--slate-bg:rgba(148,163,184,.12);
-  --shadow:0 2px 8px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.45);
-  --shadow-card:0 1px 3px rgba(0,0,0,.35);
-}
-*{box-sizing:border-box}
-html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:13.5px;line-height:1.45;-webkit-font-smoothing:antialiased;font-feature-settings:"cv02","cv03","cv04","cv11"}
-button,input,select,textarea{font:inherit;color:inherit}
-button{cursor:pointer;border:1px solid var(--border);background:var(--surface);border-radius:8px;padding:6px 11px;font-weight:500;transition:background .12s,border-color .12s,box-shadow .12s,opacity .12s}
-button:hover:not(:disabled){background:var(--surface2);border-color:var(--border-strong)}
-button:disabled{opacity:.42;cursor:not-allowed}
-button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex="0"]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.btn-primary{background:var(--accent);color:#fff;border-color:var(--accent)}
-.btn-primary:hover:not(:disabled){filter:brightness(1.06);background:var(--accent);border-color:var(--accent)}
-.btn-ok{background:var(--ok);color:#fff;border-color:var(--ok)}
-.btn-ok:hover:not(:disabled){filter:brightness(1.06);background:var(--ok);border-color:var(--ok)}
-.btn-danger{background:var(--danger-btn);color:#fff;border-color:var(--danger-btn)}
-.btn-danger:hover:not(:disabled){filter:brightness(1.08);background:var(--danger-btn);border-color:var(--danger-btn)}
-.btn-ghost{background:transparent;border-color:transparent;color:var(--muted)}
-.btn-ghost:hover:not(:disabled){background:var(--surface2);color:var(--ink)}
-.btn-sm{padding:4px 9px;font-size:12px;border-radius:7px}
-.btn-link{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border);background:var(--surface);color:var(--ink);text-decoration:none;border-radius:7px;padding:4px 10px;font-size:12px;font-weight:500;transition:background .12s,border-color .12s}
-.btn-link:hover{background:var(--surface2);border-color:var(--border-strong)}
-input,select,textarea{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:6px 10px}
-input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
-.mono{font-family:var(--mono);font-size:12px}
-.muted{color:var(--muted)}
+html,body{font-size:13.5px;line-height:1.45;font-feature-settings:"cv02","cv03","cv04","cv11"}
 .app{max-width:100%;width:100%;margin:0 auto;padding:0 10px 48px}
 .topbar{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--border);padding:8px 0;margin-bottom:10px}
 .topbar-inner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -75,25 +36,13 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 
 .repo-backoff-tag{font-size:10.5px;font-weight:700;color:var(--warn);margin-left:2px;font-variant-numeric:tabular-nums}
 @keyframes pulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--ok) 45%,transparent)}50%{box-shadow:0 0 0 4px transparent}}
 @media(prefers-reduced-motion:reduce){.sup-btn.on .dot{animation:none}}
-.pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid transparent;white-space:nowrap;font-variant-numeric:tabular-nums}
-.pill-ready{color:var(--info);background:var(--info-bg)}
-.pill-running,.pill-gating,.pill-warn{color:var(--warn);background:var(--warn-bg)}
-.pill-review{color:var(--rev);background:var(--rev-bg);border-color:color-mix(in srgb,var(--rev) 28%,transparent)}
-.pill-blocked,.pill-err{color:var(--err);background:var(--err-bg)}
-.pill-done,.pill-ok{color:var(--ok);background:var(--ok-bg)}
-.pill-backlog,.pill-cancelled,.pill-slate{color:var(--slate);background:var(--slate-bg)}
-.pill-p0{color:var(--err);background:var(--err-bg);border-color:color-mix(in srgb,var(--err) 30%,transparent)}
-.pill-p1{color:var(--warn);background:var(--warn-bg)}
-.pill-p2{color:var(--info);background:var(--info-bg)}
-.pill-p3{color:var(--slate);background:var(--slate-bg)}
 .tabs{display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap}
 .tab{display:inline-flex;align-items:center;gap:6px;padding:7px 13px;border-radius:9px;border:1px solid var(--border);background:var(--surface);font-weight:600;font-size:13px;white-space:nowrap}
 .tab.active,.tab.active:hover,.tab.active:focus-visible{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .tab .count{padding:1px 6px;border-radius:999px;font-size:11px;font-variant-numeric:tabular-nums;background:color-mix(in srgb,currentColor 14%,transparent)}
 .tab.need-you-tab{border-color:color-mix(in srgb,var(--err) 38%,var(--border));color:var(--err)}
 .tab.need-you-tab.active,.tab.need-you-tab.active:hover,.tab.need-you-tab.active:focus-visible{background:var(--err);color:#fff;border-color:var(--err)}
-.banner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 14px;border-radius:10px;border:1px solid color-mix(in srgb,var(--err) 35%,var(--border));background:var(--err-bg);color:var(--err);margin-bottom:12px;flex-wrap:wrap}
-.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;box-shadow:var(--shadow);min-width:0}
+.banner{margin-bottom:12px}
 .grid-4{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-bottom:14px}
 .grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:12px;align-items:start}
 .stat-label{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600}
@@ -173,7 +122,6 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 
 .score-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:10px 0}
 .score-box{padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface2)}
 .kv-section{margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
-.kv-title{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:700;margin-bottom:6px}
 .blocked-callout{padding:9px 11px;border-radius:9px;border:1px solid color-mix(in srgb,var(--err) 35%,var(--border));background:var(--err-bg);color:var(--err);font-size:13px;overflow-wrap:anywhere;white-space:pre-wrap}
 .plan-callout{padding:10px 12px;border-radius:9px;border:1px solid color-mix(in srgb,var(--rev) 35%,var(--border));background:var(--rev-bg);color:var(--ink);font-size:13px;overflow-wrap:anywhere;white-space:pre-wrap}
 .decision-box{padding:12px 13px;border-radius:10px;border:1px solid color-mix(in srgb,var(--warn) 45%,var(--border));background:color-mix(in srgb,var(--warn-bg) 70%,var(--surface));display:flex;flex-direction:column;gap:10px}
@@ -256,11 +204,10 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 
 .acc-nolive{display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:1px 7px;border-radius:999px;background:var(--surface2);color:var(--muted);border:1px solid var(--border);margin-right:6px}
 .acc-repo-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
 #repoModePill{max-width:100%;white-space:normal;line-height:1.3}
-.table-wrap{overflow-x:auto;max-width:100%}
-table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
-th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
-th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
-.drawer-bg,.modal-bg,.auth-bg{position:fixed;inset:0;background:rgba(9,12,18,.58);backdrop-filter:blur(2px);z-index:40;display:none;align-items:center;justify-content:center;padding:14px}
+table{font-size:13px}
+th,td{padding:8px 10px;white-space:nowrap}
+th{font-size:11px;letter-spacing:.04em}
+.drawer-bg{position:fixed;inset:0;background:rgba(9,12,18,.58);backdrop-filter:blur(2px);z-index:40;display:none;align-items:center;justify-content:center;padding:14px}
 .drawer-bg.open{display:flex;justify-content:flex-end;padding:0}
 .drawer{width:min(640px,100vw);height:100vh;background:var(--surface);border-left:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--shadow)}
 .drawer-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:13px 16px;border-bottom:1px solid var(--border);background:var(--surface);flex:none}
@@ -269,16 +216,10 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
 .dtab:hover{color:var(--ink);background:var(--surface)}
 .dtab.active,.dtab.active:hover{background:var(--surface);color:var(--ink);border-color:var(--border);box-shadow:var(--shadow-card)}
 .drawer-body{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
-.modal-bg.open,.auth-bg.open{display:flex}
-.modal{width:min(540px,100%);max-height:90vh;overflow-y:auto;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:18px;box-shadow:var(--shadow)}
-.modal h3{margin:0 0 8px;font-family:var(--display);font-size:16.5px;letter-spacing:-.01em}
 .form-row{display:grid;gap:5px;margin-bottom:10px}
 .form-row label{font-size:11.5px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
 .form-2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.toast{position:fixed;right:16px;bottom:16px;z-index:60;background:var(--ink);color:var(--bg);padding:10px 14px;border-radius:10px;box-shadow:var(--shadow);font-size:13px;font-weight:500;display:none;max-width:min(420px,calc(100vw - 32px))}
-.toast.show{display:block}
 .empty{padding:28px 14px;text-align:center;color:var(--muted);border:1px dashed var(--border);border-radius:10px}
-.hidden{display:none!important}
 .mobile-nav{display:none;position:fixed;left:0;right:0;bottom:0;z-index:30;background:color-mix(in srgb,var(--surface) 94%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-top:1px solid var(--border);padding:4px 6px calc(4px + env(safe-area-inset-bottom));gap:4px;box-shadow:0 -2px 12px rgba(15,23,42,.08)}
 .mnav-btn{flex:1;min-height:48px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border:0;border-radius:10px;background:transparent;color:var(--muted);font-size:11px;font-weight:600;padding:4px 6px;text-decoration:none;position:relative;transition:background .12s,color .12s}
 .mnav-btn:hover{background:var(--surface2);color:var(--ink)}
@@ -418,13 +359,6 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
       <div class="kv-title" data-i18n="machine.throttleTitle">Heavy Throttle Slots &amp; Pressure</div>
       <div id="throttleBox"></div>
     </div>
-    <div class="card" style="margin-top:12px">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-        <div class="kv-title" style="margin-bottom:0" data-i18n="machine.sopTitle">SOP Workflow Runs</div>
-        <button id="sopRefreshBtn" class="btn-sm" type="button" data-i18n="machine.refresh">Refresh</button>
-      </div>
-      <div id="sopRunsBox"><div class="muted" data-i18n="machine.loadingSop">Loading SOP runs…</div></div>
-    </div>
   </section>
 </div>
 
@@ -497,15 +431,32 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+<script src="/assets/core.js"></script>
 <script src="/assets/diff.js"></script>
 <script src="/assets/pipeline.js"></script>
 <script src="/assets/i18n.js"></script>
 <script src="/assets/knowledge.js"></script>
 <script>
 (() => {
-  const TOKEN_KEY = "aaf_ui_token";
-  const REMEMBER_KEY = "aaf_ui_remember";
-  const THEME_KEY = "aaf_ui_theme";
+  const core = window.AafCoreUI;
+  const {
+    $,
+    esc,
+    sGet,
+    sSet,
+    sDel,
+    stateLabel,
+    dur,
+    durLive,
+    isLoopbackHost,
+    defaultRemember,
+    getRememberPref,
+    setRememberPref,
+    saveToken,
+    clearToken,
+    extractHashToken,
+    postAuthMessage,
+  } = core;
   const VIEW_KEY = "aaf_ui_board_view";
   const SORT_KEY = "aaf_ui_sort";
   const REPOS_KEY = "aaf_ui_repos";
@@ -581,28 +532,9 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
   let authChan = null;
   let bootedViaChannel = false;
 
-  const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
   const tr = (key, params) => (window.AafI18n && typeof window.AafI18n.t === "function" ? window.AafI18n.t(key, params) : key);
   const roHint = () => tr("common.roHint");
-  const stateLabel = (st) => {
-    const k = "state." + st;
-    const v = tr(k);
-    return v === k ? String(st || "") : v;
-  };
   let lastSseState = { cls: "", key: "topbar.idle" };
-  function getStore(kind) {
-    try {
-      if (kind === "local") return window.localStorage;
-      if (kind === "session") return window.sessionStorage;
-      return kind;
-    } catch (_) {
-      return null;
-    }
-  }
-  function sGet(kind, k) { try { const s = getStore(kind); return s ? s.getItem(k) : null; } catch (_) { return null; } }
-  function sSet(kind, k, v) { try { const s = getStore(kind); if (s) s.setItem(k, v); } catch (_) {} }
-  function sDel(kind, k) { try { const s = getStore(kind); if (s) s.removeItem(k); } catch (_) {} }
 
   let boardView = sGet("local", VIEW_KEY) === "list" ? "list" : "kanban";
   {
@@ -645,20 +577,6 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
     }
   }
 
-  function dur(s) {
-    s = Math.max(0, Math.floor(Number(s) || 0));
-    if (s < 60) return s + "s";
-    if (s < 3600) return Math.floor(s / 60) + "m";
-    if (s < 86400) return Math.floor(s / 3600) + "h " + String(Math.floor((s % 3600) / 60)).padStart(2, "0") + "m";
-    return Math.floor(s / 86400) + "d " + Math.floor((s % 86400) / 3600) + "h";
-  }
-  function durLive(s) {
-    s = Math.max(0, Math.floor(Number(s) || 0));
-    if (s < 60) return s + "s";
-    if (s < 3600) return String(Math.floor(s / 60)).padStart(2, "0") + "m " + String(s % 60).padStart(2, "0") + "s";
-    if (s < 86400) return Math.floor(s / 3600) + "h " + String(Math.floor((s % 3600) / 60)).padStart(2, "0") + "m";
-    return Math.floor(s / 86400) + "d " + Math.floor((s % 86400) / 3600) + "h";
-  }
   function fmtClock(ts) {
     const n = Number(ts);
     if (!Number.isFinite(n) || n <= 0) return "";
@@ -767,13 +685,11 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
       ${acts}
     </div>`;
   }
-  function ago(ts) {
-    if (!ts) return "";
-    const n = Number(ts);
-    if (!Number.isFinite(n) || n <= 0) return String(ts);
-    const s = Math.max(0, Math.round(Date.now() / 1000 - n));
-    return s < 45 ? tr("time.justNow") : tr("time.ago", { dur: dur(s) });
-  }
+  const ago = (ts) => core.ago(ts, {
+    durFn: dur,
+    justNow: () => tr("time.justNow"),
+    formatAgo: (d) => tr("time.ago", { dur: d }),
+  });
   function untilStr(ts) {
     if (!ts) return "—";
     const left = Math.round(Number(ts) - Date.now() / 1000);
@@ -782,13 +698,7 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
   }
   function prioClass(p) { return String(p || "p2").toLowerCase(); }
 
-  function toast(msg) {
-    const el = $("toast");
-    el.textContent = msg;
-    el.classList.add("show");
-    clearTimeout(toast._t);
-    toast._t = setTimeout(() => el.classList.remove("show"), 3200);
-  }
+  const toast = (msg) => core.toast(msg);
   function runStatusLabel(st) {
     const s = String(st || "").toLowerCase();
     if (s === "running") return tr("run.statusRunning");
@@ -825,32 +735,13 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
     if (a === "unfreeze") return tr("modal.actUnfreeze");
     return act;
   }
-  async function copyText(text, label) {
-    try { await navigator.clipboard.writeText(text); toast(tr("toast.copied", { label: label || text })); }
-    catch (_) {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.cssText = "position:fixed;top:-9999px;left:-9999px;opacity:0";
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        const ok = document.execCommand("copy");
-        toast(ok ? tr("toast.copied", { label: label || text }) : tr("toast.copyFailed"));
-      } catch (_) { toast(tr("toast.copyFailed")); }
-      ta.remove();
-    }
+  function copyText(text, label) {
+    return core.copyText(text, (ok) => {
+      toast(ok ? tr("toast.copied", { label: label || text }) : tr("toast.copyFailed"));
+    });
   }
 
-  function initTheme() {
-    const saved = sGet("local", THEME_KEY);
-    if (saved === "dark" || saved === "light") document.documentElement.dataset.theme = saved;
-    else if (window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.theme = "dark";
-    $("themeBtn").onclick = () => {
-      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-      document.documentElement.dataset.theme = next;
-      sSet("local", THEME_KEY, next);
-    };
-  }
+  function initTheme() { core.initTheme($("themeBtn")); }
 
   function syncLangBtn() {
     const btn = $("langBtn");
@@ -923,73 +814,29 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
   }
 
   function initAuthChannel() {
-    if (typeof BroadcastChannel === "undefined") return;
-    try {
-      authChan = new BroadcastChannel("aaf_ui_auth");
-      authChan.onmessage = (ev) => {
-        const msg = ev.data || {};
-        if (msg.type === "req" && token) {
-          authChan.postMessage({ type: "tok", token });
-        } else if (msg.type === "tok" && msg.token && !token) {
-          token = String(msg.token).trim();
-          bootedViaChannel = true;
-          saveToken(token);
-          syncAuthButtons();
-          closeAuth();
-          refreshAll().then(() => { consumePendingTaskParam(); startSse(); loadAccountsPanel(false); }).catch(() => {});
-        } else if (msg.type === "clear") {
-          clearToken();
-          token = "";
-          syncAuthButtons();
-          openAuth(tr("auth.errLockedOtherTab"));
-        }
-      };
-    } catch (_) { authChan = null; }
+    authChan = core.initAuthChannel({
+      getToken: () => token,
+      onToken: (tok) => {
+        token = tok;
+        bootedViaChannel = true;
+        saveToken(token);
+        syncAuthButtons();
+        closeAuth();
+        refreshAll().then(() => { consumePendingTaskParam(); startSse(); loadAccountsPanel(false); }).catch(() => {});
+      },
+      onClear: () => {
+        clearToken();
+        token = "";
+        syncAuthButtons();
+        openAuth(tr("auth.errLockedOtherTab"));
+      },
+    });
   }
 
-  function isLoopbackHost() {
-    return ["127.0.0.1", "localhost", "::1", "[::1]"].includes(location.hostname);
-  }
-  function defaultRemember() {
-    const standalone = Boolean(
-      (window.matchMedia && matchMedia("(display-mode: standalone)").matches) ||
-      window.navigator.standalone === true
-    );
-    return location.protocol === "https:" || standalone || isLoopbackHost();
-  }
-  function getRememberPref() {
-    const saved = sGet("local", REMEMBER_KEY);
-    if (saved === "1") return true;
-    if (saved === "0") return false;
-    return defaultRemember();
-  }
-  function setRememberPref(val) {
-    sSet("local", REMEMBER_KEY, val ? "1" : "0");
-  }
-  function saveToken(t) {
-    sSet("session", TOKEN_KEY, t);
-    if (getRememberPref()) sSet("local", TOKEN_KEY, t);
-    else sDel("local", TOKEN_KEY);
-  }
-  function clearToken() {
-    sDel("session", TOKEN_KEY);
-    sDel("local", TOKEN_KEY);
-  }
   function syncAuthButtons() {
     const hasTok = Boolean(token);
     if ($("copyTokBtn")) $("copyTokBtn").classList.toggle("hidden", !hasTok);
     if ($("lockBtn")) $("lockBtn").classList.toggle("hidden", !hasTok);
-  }
-  function extractHashToken() {
-    const h = location.hash || "";
-    const m = h.match(/(?:^#|&)token=([^&]+)/);
-    if (m && m[1]) {
-      let t = "";
-      try { t = decodeURIComponent(m[1]).trim(); } catch (_) { t = ""; }
-      if (t) saveToken(t);
-      history.replaceState(null, "", location.pathname + location.search);
-    }
-    return sGet("session", TOKEN_KEY) || sGet("local", TOKEN_KEY) || "";
   }
   function consumePendingTaskParam() {
     if (!pendingTaskParam) return;
@@ -1001,45 +848,28 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
     history.replaceState(null, "", location.pathname + (qs ? "?" + qs : ""));
     openTaskDrawer(id);
   }
-  async function pasteIntoTokenInput() {
-    const inp = $("tokenInput");
-    if (!navigator.clipboard || typeof navigator.clipboard.readText !== "function") {
-      inp.focus();
-      $("authErr").textContent = tr("auth.errClipboardUnavailable");
-      toast(tr("auth.toastPasteManual"));
-      return;
-    }
-    try {
-      const text = (await navigator.clipboard.readText() || "").trim();
-      if (!text) { toast(tr("auth.toastClipboardEmpty")); inp.focus(); return; }
-      inp.value = text;
-      $("authErr").textContent = "";
-      inp.focus();
-      toast(tr("auth.toastPasted"));
-    } catch (_) {
-      inp.focus();
-      $("authErr").textContent = tr("auth.errClipboardDenied");
-      toast(tr("auth.toastPasteManual"));
-    }
+  function pasteIntoTokenInput() {
+    return core.pasteToken($("tokenInput"), $("authErr"), {
+      unavailable: tr("auth.errClipboardUnavailable"),
+      manual: tr("auth.toastPasteManual"),
+      empty: tr("auth.toastClipboardEmpty"),
+      pasted: tr("auth.toastPasted"),
+      denied: tr("auth.errClipboardDenied"),
+    }, toast);
   }
 
-  async function api(path, opts = {}) {
-    const headers = Object.assign({ "Authorization": "Bearer " + token }, opts.headers || {});
-    if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-    const res = await fetch(path, Object.assign({}, opts, { headers }));
-    let data = {};
-    try { data = await res.json(); } catch (_) {}
-    if (res.status === 401) {
+  const api = core.createApiClient({
+    getToken: () => token,
+    onUnauthorized: () => {
       clearToken();
       token = "";
       syncAuthButtons();
-      if (authChan) { try { authChan.postMessage({ type: "clear" }); } catch (_) {} }
+      postAuthMessage(authChan, { type: "clear" });
       openAuth(tr("auth.errRejected401"));
-      throw new Error(data.error || "unauthorized");
-    }
-    if (!res.ok || data.ok === false) throw new Error(data.error || data.message || ("HTTP " + res.status));
-    return data;
-  }
+    },
+    checkDataOk: true,
+    unauthError: "unauthorized",
+  });
 
   async function fetchImageDataUrl(url) {
     const res = await fetch(url, { headers: { "Authorization": "Bearer " + token } });
@@ -4042,26 +3872,6 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
     renderAccountsPool(true);
   }
 
-  let sopLoadInFlight = false;
-  async function loadSopRuns() {
-    if (!token || sopLoadInFlight) return;
-    const sopBox = $("sopRunsBox");
-    if (!sopBox) return;
-    sopLoadInFlight = true;
-    try {
-      const sopResp = await api("/api/sop/runs");
-      if (window.AafPipelineUI && typeof window.AafPipelineUI.renderSopRuns === "function") {
-        window.AafPipelineUI.renderSopRuns(sopBox, sopResp);
-      } else {
-        sopBox.innerHTML = `<div class="muted">${esc(tr("machine.sopNoRenderer"))}</div>`;
-      }
-    } catch (e) {
-      sopBox.innerHTML = `<div class="muted">${esc(tr("machine.sopUnavailable", { msg: e.message }))}</div>`;
-    } finally {
-      sopLoadInFlight = false;
-    }
-  }
-
   function clearViewParamFromUrl() {
     const params = new URLSearchParams(location.search);
     if (!params.has("view")) return;
@@ -4094,7 +3904,7 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
     if (tab === "review") renderReviewQueue();
     if (tab === "accounts") { renderAccountsPanel(); loadAccountsPanel(false); }
     if (tab === "knowledge" && token) { const k = ensureKnowledgeCtrl(); if (k) k.load(); }
-    if (tab === "machine") { renderMachine(); loadSopRuns(); }
+    if (tab === "machine") renderMachine();
   }
 
   async function refreshAll(opts = {}) {
@@ -4114,7 +3924,6 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
     const aafCnt = ((s.watch_accounts && s.watch_accounts.entries) || s.accounts || []).length;
     if (!accountsPanelData) $("cntAccounts").textContent = String(aafCnt);
     if (activeTab === "machine" || activeTab === "accounts") renderMachine();
-    if (activeTab === "machine") loadSopRuns();
     if (activeTab === "accounts" && !opts.skipAccounts) loadAccountsPanel(false);
     if (activeTab === "knowledge") { const k = ensureKnowledgeCtrl(); if (k) k.load(); }
   }
@@ -4236,7 +4045,6 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute
       }
     });
     $("unfreezeBtn").onclick = () => promptMutate("unfreeze", "");
-    if ($("sopRefreshBtn")) $("sopRefreshBtn").onclick = loadSopRuns;
     $("drawerClose").onclick = closeDrawer;
     $("drawerBg").onclick = (e) => { if (e.target === $("drawerBg")) closeDrawer(); };
     $("drawerTabs").querySelectorAll(".dtab").forEach((b) => {

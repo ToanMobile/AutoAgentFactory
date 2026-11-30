@@ -260,6 +260,8 @@ fn pwa_manifest_and_icons_are_served_without_auth_and_valid_png_magic() {
     let idx_html = String::from_utf8_lossy(&body_idx);
     assert!(idx_html.contains("rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg?v=4\""));
     assert!(idx_html.contains("id=\"langBtn\""));
+    assert!(idx_html.contains("/assets/core.css"));
+    assert!(idx_html.contains("/assets/core.js"));
     assert!(idx_html.contains("/assets/i18n.js"));
     assert!(!idx_html.contains("id=\"supReposBtn\""));
     assert!(idx_html.contains("supervisor_repos"));
@@ -273,9 +275,31 @@ fn pwa_manifest_and_icons_are_served_without_auth_and_valid_png_magic() {
     assert!(idx_html.contains("data-done-delete-all"));
     assert!(idx_html.contains("promptBulkDeleteDone"));
     assert!(idx_html.contains("getDoneClearTargets"));
-    assert!(idx_html.contains("--danger-btn:#B91C1C"));
     assert!(idx_html.contains("modalBusy"));
     assert!(idx_html.contains("\"delete_done\""));
+
+    let (st_core_css, head_core_css, body_core_css) = send_raw_bytes(
+        addr,
+        &format!("GET /assets/core.css HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+    );
+    assert_eq!(st_core_css, 200);
+    assert!(head_core_css.contains("Content-Type: text/css; charset=utf-8"));
+    assert!(head_core_css.contains("X-Content-Type-Options: nosniff"));
+    let core_css = String::from_utf8_lossy(&body_core_css);
+    assert!(core_css.contains("--danger-btn:#B91C1C"));
+    assert!(core_css.contains("[data-theme=\"dark\"]"));
+
+    let (st_core_js, head_core_js, body_core_js) = send_raw_bytes(
+        addr,
+        &format!("GET /assets/core.js HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+    );
+    assert_eq!(st_core_js, 200);
+    assert!(head_core_js.contains("Content-Type: application/javascript; charset=utf-8"));
+    assert!(head_core_js.contains("X-Content-Type-Options: nosniff"));
+    let core_js = String::from_utf8_lossy(&body_core_js);
+    assert!(core_js.contains("window.AafCoreUI"));
+    assert!(core_js.contains("initAuthChannel"));
+    assert!(!core_js.contains(TEST_TOKEN));
 
     let (st_pipe_js, _, body_pipe_js) = send_raw_bytes(
         addr,
@@ -353,6 +377,8 @@ fn pwa_manifest_and_icons_are_served_without_auth_and_valid_png_magic() {
     let studio_html = String::from_utf8_lossy(&body_studio);
     assert!(studio_html.contains("rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg?v=4\""));
     assert!(studio_html.contains("id=\"bannerBtn\" class=\"btnlink\" href=\"/\""));
+    assert!(studio_html.contains("/assets/core.css"));
+    assert!(studio_html.contains("/assets/core.js"));
 
     handle.join();
 }
@@ -470,18 +496,22 @@ fn trusted_origin_host_rejects_http_origin_fallback_and_hardens_csp() {
 
 #[test]
 fn knowledge_js_asset_is_served_and_forbids_unsafe_html_sinks() {
-    // Hard XSS invariant: `knowledge_ui.js` MUST NEVER use HTML injection sinks.
-    let js = super::pwa::KNOWLEDGE_UI_JS;
-    for forbidden in [
-        "innerHTML",
-        "insertAdjacentHTML",
-        "outerHTML",
-        "document.write",
+    // Hard XSS invariant: `knowledge_ui.js` and `core_ui.js` MUST NEVER use HTML injection sinks.
+    for (name, js) in [
+        ("knowledge_ui.js", super::pwa::KNOWLEDGE_UI_JS),
+        ("core_ui.js", super::pwa::CORE_UI_JS),
     ] {
-        assert!(
-            !js.contains(forbidden),
-            "knowledge_ui.js must not contain unsafe DOM sink {forbidden:?}"
-        );
+        for forbidden in [
+            "innerHTML",
+            "insertAdjacentHTML",
+            "outerHTML",
+            "document.write",
+        ] {
+            assert!(
+                !js.contains(forbidden),
+                "{name} must not contain unsafe DOM sink {forbidden:?}"
+            );
+        }
     }
     let cfg = UiConfig {
         host: "127.0.0.1".to_string(),

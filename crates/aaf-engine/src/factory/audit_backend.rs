@@ -143,12 +143,13 @@ pub fn build_audit_command(cfg: &CrossAuditConfig) -> Result<Vec<String>, String
 }
 
 pub(crate) use super::audit_turn::run_auditor_turn;
-use super::audit_turn::short_circuit_audit_reason_with_limit;
-use super::ports::{AccountPool, Grant, IntegrationGuard};
+use super::audit_turn::{short_circuit_audit_reason_with_limit, with_clean_tree};
+use super::ports::{AccountPool, Grant};
 use super::rework_filter;
 use super::worker::{GateJob, Job, Next, PLAN_EXECUTOR, PreGateAudit};
 use super::{Deps, unblock};
 use crate::cross_audit::{self, AUDIT_EXECUTOR, AuditInput, AuditVerdict};
+use crate::git::TaskWorktree;
 use crate::unblocker::{FailureSignal, PROPOSER_EXECUTOR, QuotaRoute};
 
 /// Dedicated auditor backend built from `[cross_audit]`.
@@ -161,6 +162,14 @@ pub struct AuditBackend {
     pub runner: Arc<dyn AgentRunner>,
     pub accounts: Arc<dyn AccountPool>,
     pub hook_required: bool,
+}
+
+/// Account pool serving an audit turn (`audit_backend`'s pool or primary).
+pub(crate) fn audit_accounts<'a>(
+    deps: &'a Deps,
+    audit_backend: Option<&'a AuditBackend>,
+) -> &'a dyn AccountPool {
+    audit_backend.map_or(&*deps.accounts, |a| &*a.accounts)
 }
 
 /// Effective audit provider for a running factory loop.
@@ -209,6 +218,34 @@ pub(crate) fn route_audit_limit(
         Some(QuotaRoute::Switch) => Ok(Next::Switch),
         None if accounts.provider_account_count()? > 1 => Ok(Next::Switch),
         Some(QuotaRoute::Wait) | None => wait,
+    }
+}
+
+/// Reports an auditor account rate-limit cooldown and routes the next action.
+pub(crate) fn handle_audit_limit(
+    deps: &Deps,
+    accounts: &dyn AccountPool,
+    task_id: &str,
+    grant: &Grant,
+    hit: &LimitHit,
+) -> PortResult<Next> {
+    report_audit_limit(deps, accounts, task_id, grant, hit)?;
+    route_audit_limit(accounts, grant, hit)
+}
+
+/// Reports and routes an auditor limit hit, wrapping [`Next::Switch`] into
+/// [`Next::SwitchJob`] via `on_switch`.
+pub(crate) fn handle_audit_limit_for(
+    deps: &Deps,
+    accounts: &dyn AccountPool,
+    task_id: &str,
+    grant: &Grant,
+    hit: &LimitHit,
+    on_switch: impl FnOnce() -> Box<Job>,
+) -> PortResult<Next> {
+    match handle_audit_limit(deps, accounts, task_id, grant, hit)? {
+        Next::Switch => Ok(Next::SwitchJob(on_switch())),
+        other => Ok(other),
     }
 }
 
@@ -322,6 +359,24 @@ fn check_clean_tree_fp(worktree: &Path) -> Result<String, String> {
         .map_err(|e| format!("audit worktree tree_fp failed: {e}"))
 }
 
+fn reject_locked_audit(
+    deps: &Deps,
+    task_id: String,
+    worktree: TaskWorktree,
+    reason: &str,
+    signal_tail: &str,
+) -> PortResult<Next> {
+    let note = format!("cross-audit rejected the changes to locked files ({reason})");
+    deps.store
+        .append_context_note(&task_id, &unblock::one_line(&note, 400), deps.now())?;
+    let signal = audit_rejection_signal(signal_tail);
+    Ok(Next::Unblock {
+        task_id,
+        worktree,
+        signal: Box::new(signal),
+    })
+}
+
 /// Cross-audit of a task whose locked files changed. A pass signs the approval
 /// for the task's own worktree and sends it back to the gate.
 pub(crate) fn execute_audit(
@@ -369,44 +424,33 @@ pub(crate) fn execute_audit(
                 "same_account": same_account, "lock_fp": lock_fp, "short_circuited": true,
             }),
         )?;
-        let note = format!("cross-audit rejected the changes to locked files ({reason})");
-        deps.store
-            .append_context_note(&task.id, &unblock::one_line(&note, 400), deps.now())?;
         let signal_tail = if reason.contains("diff was truncated") {
             format!("audit_diff_truncated: {reason}")
         } else {
             "cross-audit rejected the changes to locked files".to_string()
         };
-        let signal = audit_rejection_signal(&signal_tail);
-        return Ok(Next::Unblock {
-            task_id: task.id,
-            worktree: job.worktree,
-            signal: Box::new(signal),
-        });
+        return reject_locked_audit(deps, task.id, job.worktree, &reason, &signal_tail);
     }
 
     // Auditor runs in a clean base tree so it never loads the author's CLAUDE.md/hooks.
-    let clean = IntegrationGuard::acquire(&*deps.git, &[])?;
-    let audited = run_auditor_turn(
-        deps,
-        audit_backend,
-        &task,
-        &input,
-        &clean.integration().tree,
-        grant,
-        cfg.score_gate,
-    );
-    drop(clean);
-    let (report, infra, limit_hit) = audited?;
+    let (report, infra, limit_hit) = with_clean_tree(deps, |tree| {
+        run_auditor_turn(
+            deps,
+            audit_backend,
+            &task,
+            &input,
+            tree,
+            grant,
+            cfg.score_gate,
+        )
+    })?;
     if let Some(hit) = limit_hit {
-        let accounts: &dyn AccountPool = audit_backend.map_or(&*deps.accounts, |a| &*a.accounts);
-        report_audit_limit(deps, accounts, &task.id, grant, &hit)?;
-        return Ok(match route_audit_limit(accounts, grant, &hit)? {
-            Next::Switch => Next::SwitchJob(Box::new(Job::Audit {
+        let accounts = audit_accounts(deps, audit_backend);
+        return handle_audit_limit_for(deps, accounts, &task.id, grant, &hit, || {
+            Box::new(Job::Audit {
                 job,
                 lock_fp: lock_fp.to_string(),
-            })),
-            other => other,
+            })
         });
     }
     if let Some(infra) = infra {
@@ -511,13 +555,11 @@ pub(crate) fn execute_audit(
         return Ok(Next::Blocked);
     }
     let summary = rework_filter::fallback_verdict_summary(&report.verdict, &text);
-    let note = format!("cross-audit rejected the changes to locked files ({summary})");
-    deps.store
-        .append_context_note(&task.id, &unblock::one_line(&note, 400), deps.now())?;
-    let signal = audit_rejection_signal("cross-audit rejected the changes to locked files");
-    Ok(Next::Unblock {
-        task_id: task.id,
-        worktree: job.worktree,
-        signal: Box::new(signal),
-    })
+    reject_locked_audit(
+        deps,
+        task.id,
+        job.worktree,
+        &summary,
+        "cross-audit rejected the changes to locked files",
+    )
 }

@@ -12,7 +12,6 @@ pub enum ShellKind {
     Bash,
     Zsh,
     Fish,
-    Powershell,
 }
 
 impl ShellKind {
@@ -21,7 +20,6 @@ impl ShellKind {
             ShellKind::Bash => "bash",
             ShellKind::Zsh => "zsh",
             ShellKind::Fish => "fish",
-            ShellKind::Powershell => "powershell",
         }
     }
 }
@@ -41,7 +39,6 @@ pub const SUBCOMMANDS: &[(&str, &str)] = &[
     ("merge", "Verify and merge PR under merge lock"),
     ("approve", "Sign approval for head-locked files"),
     ("board", "Manage task board, dependencies, and freeze"),
-    ("cockpit", "Interactive TTY cockpit for tasks"),
     ("run", "Run ready tasks through agent and gate"),
     ("slot", "Run command through heavy-build queue"),
     ("status", "Read-only cost, token, and task overview"),
@@ -49,12 +46,9 @@ pub const SUBCOMMANDS: &[(&str, &str)] = &[
     ("proof", "Record, verify, or show device proofs"),
     ("skills", "List, sync, or match domain skills"),
     ("memory", "Manage structured per-repo cross-task memories"),
-    ("watch", "Live read-only terminal dashboard"),
     ("telegram", "Run outbound Telegram remote companion"),
-    ("sop", "List or execute standard operating procedures"),
     ("executors", "Inspect configured agent executors"),
     ("ui", "Start local web UI dashboard and mobile QR"),
-    ("upgrade", "Self-update aaf with SHA-256 verification"),
     ("completions", "Generate shell completion scripts"),
     ("gc", "Clean orphaned worktrees, refs, and streams"),
     ("handover", "Build read-only acceptance handover report"),
@@ -74,7 +68,6 @@ pub fn render_script(shell: ShellKind) -> String {
         ShellKind::Bash => render_bash(),
         ShellKind::Zsh => render_zsh(),
         ShellKind::Fish => render_fish(),
-        ShellKind::Powershell => render_powershell(),
     }
 }
 
@@ -145,11 +138,8 @@ _aaf_completions() {{
         memory)
             COMPREPLY=( $(compgen -W "add list show prune --json --help" -- "$cur") )
             ;;
-        sop)
-            COMPREPLY=( $(compgen -W "list show run init validate runs approve send-back --json --help" -- "$cur") )
-            ;;
         executors)
-            COMPREPLY=( $(compgen -W "list resolve roles mcp --json --help" -- "$cur") )
+            COMPREPLY=( $(compgen -W "list resolve mcp --json --help" -- "$cur") )
             ;;
         ui)
             COMPREPLY=( $(compgen -W "--port --host --key --read-only --qr --open --all --repo --json --help" -- "$cur") )
@@ -157,11 +147,8 @@ _aaf_completions() {{
         telegram)
             COMPREPLY=( $(compgen -W "--once --all --repo --send-test --json --help" -- "$cur") )
             ;;
-        upgrade)
-            COMPREPLY=( $(compgen -W "--check --dry-run --version --from-source --dir --repo --json --help" -- "$cur") )
-            ;;
         completions)
-            COMPREPLY=( $(compgen -W "bash zsh fish powershell --json --help" -- "$cur") )
+            COMPREPLY=( $(compgen -W "bash zsh fish --json --help" -- "$cur") )
             ;;
         run)
             COMPREPLY=( $(compgen -W "--auto --auto-merge --auto-split --max-parallel --unsandboxed --json --help" -- "$cur") )
@@ -231,11 +218,8 @@ _aaf() {{
                 memory)
                     _values 'memory subcommand' add list show prune
                     ;;
-                sop)
-                    _values 'sop subcommand' list show run init validate runs approve send-back
-                    ;;
                 executors)
-                    _values 'executors subcommand' list resolve roles mcp
+                    _values 'executors subcommand' list resolve mcp
                     ;;
                 ui)
                     _arguments '--port[Port]:port:' '--host[Bind host]:host:' '--key[Bearer token]:token:' '--read-only[Disable mutating actions]' '--qr[Show QR code]' '--open[Open in browser]' '--all[All repos]' '--repo[Repo path]:dir:_files -/' '--json' '--help'
@@ -243,11 +227,8 @@ _aaf() {{
                 telegram)
                     _arguments '--once' '--all' '--repo[Repo path]:dir:_files -/' '--send-test' '--json'
                     ;;
-                upgrade)
-                    _arguments '--check' '--dry-run' '--version[Release tag]:tag:' '--from-source[Local checkout]:dir:_files -/' '--dir[Install dir]:dir:_files -/' '--repo[GitHub repo]:repo:' '--json' '--help'
-                    ;;
                 completions)
-                    _values 'shell' bash zsh fish powershell
+                    _values 'shell' bash zsh fish
                     ;;
                 *)
                     _arguments '--json' '--help'
@@ -299,8 +280,7 @@ complete -c aaf -n '__fish_seen_subcommand_from accounts' -a 'list next cooldown
 complete -c aaf -n '__fish_seen_subcommand_from proof' -a 'record verify show'
 complete -c aaf -n '__fish_seen_subcommand_from skills' -a 'list sync match'
 complete -c aaf -n '__fish_seen_subcommand_from memory' -a 'add list show prune'
-complete -c aaf -n '__fish_seen_subcommand_from sop' -a 'list show run init validate runs approve send-back'
-complete -c aaf -n '__fish_seen_subcommand_from executors' -a 'list resolve roles mcp'
+complete -c aaf -n '__fish_seen_subcommand_from executors' -a 'list resolve mcp'
 complete -c aaf -n '__fish_seen_subcommand_from ui' -l port -r -d 'Listening port'
 complete -c aaf -n '__fish_seen_subcommand_from ui' -l host -r -d 'Bind host address'
 complete -c aaf -n '__fish_seen_subcommand_from ui' -l key -r -d 'Bearer token'
@@ -310,76 +290,10 @@ complete -c aaf -n '__fish_seen_subcommand_from ui' -l open -d 'Open pairing URL
 complete -c aaf -n '__fish_seen_subcommand_from ui' -l all -d 'Aggregate all repositories'
 complete -c aaf -n '__fish_seen_subcommand_from ui' -l repo -r -d 'Repository path'
 complete -c aaf -n '__fish_seen_subcommand_from telegram' -l once -d 'Run one poll cycle'
-complete -c aaf -n '__fish_seen_subcommand_from upgrade' -l check -d 'Check for updates only'
-complete -c aaf -n '__fish_seen_subcommand_from upgrade' -l version -r -d 'Specific release tag'
-complete -c aaf -n '__fish_seen_subcommand_from upgrade' -l dry-run -d 'Download and verify SHA-256 only'
-complete -c aaf -n '__fish_seen_subcommand_from upgrade' -l from-source -d 'Install from local checkout'
-complete -c aaf -n '__fish_seen_subcommand_from upgrade' -l dir -r -d 'Destination directory'
-complete -c aaf -n '__fish_seen_subcommand_from upgrade' -l repo -r -d 'GitHub repository slug'
-complete -c aaf -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish powershell' -d 'Shell kind'
+complete -c aaf -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish' -d 'Shell kind'
 "#,
     );
     out
-}
-
-fn render_powershell() -> String {
-    let mut entries = String::new();
-    for (name, desc) in SUBCOMMANDS {
-        let _ = writeln!(entries, "        @{{ Name = '{name}'; Desc = '{desc}' }}");
-    }
-    format!(
-        r#"# PowerShell completion for aaf — evaluate via: aaf completions powershell | Out-String | Invoke-Expression
-Register-ArgumentCompleter -Native -CommandName aaf -ScriptBlock {{
-    param($wordToComplete, $commandAst, $cursorPosition)
-
-    $commands = @(
-{entries}    )
-    $globalFlags = @('--json', '--help', '--version')
-
-    $tokens = @($commandAst.CommandElements | ForEach-Object {{ $_.Extent.Text }})
-    $sub = $null
-    for ($i = 1; $i -lt $tokens.Count; $i++) {{
-        if ($tokens[$i] -notlike '-*') {{
-            $sub = $tokens[$i]
-            break
-        }}
-    }}
-
-    if (-not $sub -or ($tokens.Count -eq 2 -and $wordToComplete -eq $sub)) {{
-        $commands | Where-Object {{ $_.Name -like "$wordToComplete*" }} | ForEach-Object {{
-            [System.Management.Automation.CompletionResult]::new($_.Name, $_.Name, 'ParameterValue', $_.Desc)
-        }}
-        $globalFlags | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
-            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
-        }}
-        return
-    }}
-
-    $subOpts = switch ($sub) {{
-        'init'        {{ @('--force', '--with-skills', '--hook-host', '--json', '--help') }}
-        'gate'        {{ @('--scoped', '--full', '--release', '--when-idle', '--idle-wait-secs', '--json', '--help') }}
-        'slot'        {{ @('--label', '--timeout', '--exec-timeout', '--json', '--help') }}
-        'status'      {{ @('--all', '--approval', '--json', '--help') }}
-        'board'       {{ @('add', 'list', 'show', 'unblock', 'unfreeze', 'rework', 'trace', 'split', 'dep', 'graph', 'approve-plan', 'undo', 'steer', 'import-issues', 'sync-github', '--json') }}
-        'accounts'    {{ @('list', 'next', 'cooldown', '--json') }}
-        'proof'       {{ @('record', 'verify', 'show', '--json') }}
-        'skills'      {{ @('list', 'sync', 'match', '--json') }}
-        'memory'      {{ @('add', 'list', 'show', 'prune', '--json') }}
-        'sop'         {{ @('list', 'show', 'run', 'init', 'validate', 'runs', 'approve', 'send-back', '--json', '--help') }}
-        'executors'   {{ @('list', 'resolve', 'roles', 'mcp', '--json', '--help') }}
-        'ui'          {{ @('--port', '--host', '--key', '--read-only', '--qr', '--open', '--all', '--repo', '--json', '--help') }}
-        'telegram'    {{ @('--once', '--all', '--repo', '--send-test', '--json') }}
-        'upgrade'     {{ @('--check', '--dry-run', '--version', '--from-source', '--dir', '--repo', '--json', '--help') }}
-        'completions' {{ @('bash', 'zsh', 'fish', 'powershell', '--json') }}
-        default       {{ @('--json', '--help') }}
-    }}
-
-    $subOpts | Where-Object {{ $_ -like "$wordToComplete*" }} | ForEach-Object {{
-        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
-    }}
-}}
-"#
-    )
 }
 
 #[cfg(test)]
@@ -388,12 +302,7 @@ mod tests {
 
     #[test]
     fn all_shells_sync_cli_flags_and_drop_stale_entries() {
-        for shell in [
-            ShellKind::Bash,
-            ShellKind::Zsh,
-            ShellKind::Fish,
-            ShellKind::Powershell,
-        ] {
+        for shell in [ShellKind::Bash, ShellKind::Zsh, ShellKind::Fish] {
             let s = render_script(shell);
             assert!(!s.contains("--bind"), "{shell:?} still contains --bind");
             assert!(!s.contains("--token"), "{shell:?} still contains --token");
@@ -411,11 +320,8 @@ mod tests {
                 "idle-wait-secs",
                 "exec-timeout",
                 "approval",
-                "from-source",
                 "read-only",
-                "send-back",
                 "resolve",
-                "roles",
                 "mcp",
                 "memory",
                 "prune",

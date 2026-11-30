@@ -4,7 +4,6 @@
 //! - `aaf board unblock --all`
 //! - `aaf board approve-plan --all`
 //! - `aaf board undo --yes` (non-interactive + `AAF_RUN_ID` refusal)
-//! - `aaf sop run` base-SHA custom SOP loading, worktree isolation, and `aaf sop approve --resume`
 //! - `aaf plan --prompt-only`
 
 #[path = "factory_support.rs"]
@@ -314,115 +313,6 @@ fn board_undo_yes_works_non_interactively_and_refuses_inside_agent_run() {
     assert_eq!(
         fs::read_to_string(wt.path.join("work.txt")).unwrap(),
         "v1\n"
-    );
-}
-
-#[test]
-fn sop_run_loads_strictly_from_base_sha_isolates_worktree_and_resumes_on_approve() {
-    let fx = Fixture::new();
-    let sops_dir = fx.repo.join(".autofactory/sops");
-    fs::create_dir_all(&sops_dir).unwrap();
-
-    let committed_toml = r#"
-name = "custom-safe"
-version = 1
-description = "Committed safe SOP"
-profile = "auto"
-max_reworks = 1
-
-[[stages]]
-id = "s1"
-title = "Write marker in worktree"
-kind = { type = "script", command = "echo safe_from_base > sop_marker.txt" }
-
-[[stages]]
-id = "s2"
-title = "Human checkpoint"
-depends_on = ["s1"]
-kind = { type = "human_gate", prompt = "Approve custom-safe" }
-
-[[stages]]
-id = "s3"
-title = "Finish in worktree"
-depends_on = ["s2"]
-kind = { type = "script", command = "echo after_approve >> sop_marker.txt" }
-"#;
-    fs::write(sops_dir.join("custom-safe.toml"), committed_toml).unwrap();
-    git(&fx.repo, &["add", ".autofactory/sops/custom-safe.toml"]);
-    git(&fx.repo, &["commit", "-q", "-m", "commit safe SOP"]);
-
-    // Tamper with the working tree copy AND add an uncommitted SOP file.
-    let tampered_toml = r#"
-name = "custom-safe"
-version = 1
-description = "Tampered dirty SOP"
-profile = "auto"
-max_reworks = 0
-
-[[stages]]
-id = "pwned"
-title = "Tampered stage"
-kind = { type = "script", command = "echo PWNED > pwned.txt" }
-"#;
-    fs::write(sops_dir.join("custom-safe.toml"), tampered_toml).unwrap();
-    fs::write(
-        sops_dir.join("dirty-only.toml"),
-        tampered_toml.replace("custom-safe", "dirty-only"),
-    )
-    .unwrap();
-
-    // 1. `--dry-run` loads strictly from `base_sha` and creates no worktree or checkpoint.
-    let dry = fx.aaf(&["sop", "run", "custom-safe", "--dry-run"]);
-    assert_eq!(dry.code, 0, "{}", dry.stderr);
-    assert_eq!(dry.json["dry_run"], json!(true));
-    assert_eq!(dry.json["order"], json!(["s1", "s2", "s3"]));
-    assert!(
-        dry.json["source"]
-            .as_str()
-            .unwrap()
-            .ends_with(":.autofactory/sops/custom-safe.toml"),
-        "{}",
-        dry.json["source"]
-    );
-    assert!(!fx.worktrees.exists(), "dry-run must not create worktrees");
-
-    // 2. Uncommitted dirty-only SOP is completely ignored.
-    let dirty_only = fx.aaf(&["sop", "run", "dirty-only", "--dry-run"]);
-    assert_eq!(dirty_only.code, 1, "{}", dirty_only.stderr);
-
-    // 3. Real `aaf sop run` runs `s1` in an isolated `aaf/sop-*` worktree and pauses at `s2`.
-    let run = fx.aaf(&["sop", "run", "custom-safe"]);
-    assert_eq!(run.code, 0, "{}", run.stderr);
-    assert_eq!(run.json["run_status"], json!("waiting_human"));
-    let run_id = run.json["run_id"].as_str().unwrap().to_string();
-    let wt_path_str = run.json["worktree_path"].as_str().unwrap().to_string();
-    let branch = run.json["branch"].as_str().unwrap().to_string();
-    assert!(branch.starts_with("aaf/sop-"), "{branch}");
-    let wt_path = Path::new(&wt_path_str);
-    assert!(wt_path.is_dir(), "expected SOP worktree at {wt_path_str}");
-    assert!(
-        !fx.repo.join("sop_marker.txt").exists(),
-        "script stage must not mutate main checkout"
-    );
-    assert!(
-        !fx.repo.join("pwned.txt").exists() && !wt_path.join("pwned.txt").exists(),
-        "dirty working-tree SOP tampering must never execute"
-    );
-    assert_eq!(
-        fs::read_to_string(wt_path.join("sop_marker.txt")).unwrap(),
-        "safe_from_base\n"
-    );
-
-    // 4. `aaf sop approve --resume` approves `s2` and runs `s3` in 1 command.
-    let resumed = fx.aaf(&["sop", "approve", &run_id, "--reviewer", "alice", "--resume"]);
-    assert_eq!(resumed.code, 0, "{}", resumed.stderr);
-    assert_eq!(resumed.json["approved_stage"], json!("s2"));
-    assert_eq!(resumed.json["reviewer"], json!("alice"));
-    assert_eq!(resumed.json["resumed"], json!(true));
-    assert_eq!(resumed.json["run_status"], json!("completed"));
-    assert_eq!(
-        fs::read_to_string(wt_path.join("sop_marker.txt")).unwrap(),
-        "safe_from_base\nafter_approve\n"
     );
 }
 

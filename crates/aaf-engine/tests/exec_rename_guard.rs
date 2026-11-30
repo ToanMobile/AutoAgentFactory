@@ -370,7 +370,13 @@ fn a_path_directory_outside_every_writable_root_adds_no_rule() {
         )),
         "{inside}"
     );
-    assert!(!without.contains("(deny file-write* (literal"), "{without}");
+    assert!(
+        !without.contains(&format!(
+            "(deny file-write* (subpath \"{}\"))",
+            text("open/bin")
+        )),
+        "{without}"
+    );
 }
 
 /// Not a check: prints which directories of the real PATH the profile of

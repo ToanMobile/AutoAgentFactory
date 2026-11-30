@@ -10,6 +10,7 @@ mod budget;
 mod dag;
 mod plan;
 pub(crate) use budget::{reset_budget_for_unblock, reset_exhausted_budget};
+#[allow(unused_imports)]
 pub(crate) use dag::compute_critical_path;
 use plan::maybe_approve_on_unblock;
 

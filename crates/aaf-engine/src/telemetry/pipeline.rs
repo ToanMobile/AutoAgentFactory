@@ -1,21 +1,12 @@
-//! Read-only task pipeline DAG projection and SOP checkpoint reader.
-
-use std::cmp::Reverse;
-use std::fs::{self, File};
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+//! Read-only task pipeline DAG projection.
 
 use aaf_domain::blocked::BlockedReason;
 use aaf_domain::event::{EventKind, FactoryEvent};
 use aaf_domain::run::{RunRecord, RunStatus};
-use aaf_domain::sop::SopCheckpoint;
 use aaf_domain::task::{Task, TaskState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const MAX_SOP_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_SOP_SCAN_ENTRIES: usize = 2000;
 const REWORK_DEDUP_WINDOW_SECS: i64 = 5;
 const STAGES: [(&str, &str, &str); 8] = [
     ("spec", "Spec", "spec"),
@@ -55,23 +46,6 @@ pub struct TaskPipeline {
     pub state: String,
     pub nodes: Vec<PipelineNode>,
     pub edges: Vec<PipelineEdge>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SopStageView {
-    pub id: String,
-    pub status: String,
-    pub summary: Option<String>,
-    pub artifacts: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SopRunSummary {
-    pub run_id: String,
-    pub sop_name: String,
-    pub status: String,
-    pub updated_at: i64,
-    pub stages: Vec<SopStageView>,
 }
 
 #[derive(Default)]
@@ -371,77 +345,6 @@ fn finalize(
             }
         }
     }
-}
-
-/// Reads SOP checkpoint summaries under `<data_dir>/sops/*.json` read-only.
-///
-/// Symlinks, non-regular files, files over 2 MiB, and malformed JSON are skipped safely.
-pub fn list_sop_runs(data_dir: &Path, limit: usize) -> Vec<SopRunSummary> {
-    let dir = data_dir.join("sops");
-    let Ok(dm) = fs::symlink_metadata(&dir) else {
-        return Vec::new();
-    };
-    if limit == 0 || dm.file_type().is_symlink() || !dm.is_dir() {
-        return Vec::new();
-    }
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut candidates: Vec<(SystemTime, PathBuf)> = Vec::new();
-    for entry in entries.take(MAX_SOP_SCAN_ENTRIES).flatten() {
-        let name = entry.file_name();
-        let Some(s) = name.to_str() else { continue };
-        if s.starts_with('.') || !s.ends_with(".json") {
-            continue;
-        }
-        let path = entry.path();
-        let Ok(m) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if m.file_type().is_symlink() || !m.is_file() || m.len() > MAX_SOP_BYTES {
-            continue;
-        }
-        candidates.push((m.modified().unwrap_or(UNIX_EPOCH), path));
-    }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let parse_cap = limit.saturating_mul(2).max(16);
-    let mut out: Vec<_> = candidates
-        .into_iter()
-        .take(parse_cap)
-        .filter_map(|(_, path)| read_sop(&path))
-        .collect();
-    out.sort_by_key(|r| (Reverse(r.updated_at), r.run_id.clone()));
-    out.truncate(limit);
-    out
-}
-
-fn read_sop(path: &Path) -> Option<SopRunSummary> {
-    let m = fs::symlink_metadata(path).ok()?;
-    if m.file_type().is_symlink() || !m.is_file() || m.len() > MAX_SOP_BYTES {
-        return None;
-    }
-    let mut buf = Vec::new();
-    File::open(path)
-        .ok()?
-        .take(MAX_SOP_BYTES + 1)
-        .read_to_end(&mut buf)
-        .ok()?;
-    let len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
-    let cp: SopCheckpoint = (len <= MAX_SOP_BYTES).then(|| serde_json::from_slice(&buf).ok())??;
-    let tag = |v: Value| v.as_str().unwrap_or_default().to_string();
-    let stages = cp.stage_states.into_iter().map(|(id, r)| SopStageView {
-        id,
-        status: serde_json::to_value(r.status).map(tag).unwrap_or_default(),
-        summary: r.summary,
-        artifacts: r.artifacts,
-    });
-    Some(SopRunSummary {
-        run_id: cp.run_id,
-        sop_name: cp.sop_name,
-        status: serde_json::to_value(cp.status).map(tag).unwrap_or_default(),
-        updated_at: cp.updated_at,
-        stages: stages.collect(),
-    })
 }
 
 #[cfg(test)]

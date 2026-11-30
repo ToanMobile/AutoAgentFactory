@@ -311,10 +311,6 @@ impl UiBackend for CliUiBackend {
         actions::read_task_pipeline(&self.require_db_ro()?, task_id)
     }
 
-    fn sop_runs_json(&self) -> Result<Value, String> {
-        actions::read_sop_runs(&self.ctx)
-    }
-
     fn mutate_task_with_comments(
         &self,
         action: &str,

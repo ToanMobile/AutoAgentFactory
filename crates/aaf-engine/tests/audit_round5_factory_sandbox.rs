@@ -1,14 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Regression tests for Round 5A Lane 3 (`linux_sandbox`, pre/post audit reuse, `scheduler`).
 
-use std::collections::VecDeque;
-use std::fs;
+mod common_fakes;
+
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use aaf_domain::account::AccountProfile;
 use aaf_domain::config::{AuditScope, RepoConfig};
 use aaf_domain::event::EventKind;
 use aaf_domain::gate::{
@@ -16,78 +15,20 @@ use aaf_domain::gate::{
     RECEIPT_SCHEMA_VERSION, Receipt, Severity, StaticFinding, StoreComplianceReport, StoreStatus,
 };
 use aaf_domain::ports::{
-    AgentOutcome, AgentRequest, AgentRunner, Clock, EventSink, LimitHit, PortResult, TaskStore,
+    AgentOutcome, AgentRequest, AgentRunner, EventSink, PortResult, TaskStore,
 };
 use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
 use aaf_engine::cross_audit::build_checklist;
 use aaf_engine::db::Db;
-use aaf_engine::factory::{
-    AccountPool, AuditBackend, Deps, GateRunner, GitOps, Grant, Hooks, Integration, Mode, Notifier,
-    RunSummary, Settings, run, run_with_audit,
-};
+use aaf_engine::factory::{AuditBackend, Deps, GateRunner, Mode, RunSummary, run, run_with_audit};
 use aaf_engine::gate;
-use aaf_engine::git::{MergeOutcome, PrOutcome, TaskWorktree};
-use aaf_engine::webhook::WebhookEvent;
+use common_fakes::{
+    AtomicClock, MemGit, NoopNotifier, QueueRunner, StaticAccounts, default_settings, hooks_once,
+    ok_outcome,
+};
 use tempfile::TempDir;
 
 // ---- Shared factory test fakes --------------------------------------------
-
-struct TestClock(AtomicI64);
-impl Clock for TestClock {
-    fn now(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-struct NullDeps;
-impl Notifier for NullDeps {
-    fn notify(&self, _: &WebhookEvent) -> Result<bool, String> {
-        Ok(false)
-    }
-}
-impl AccountPool for NullDeps {
-    fn acquire(&self) -> PortResult<Option<Grant>> {
-        Ok(Some(Grant::new(None, None)))
-    }
-    fn report_limit(&self, _: &str, _: &LimitHit) -> PortResult<()> {
-        Ok(())
-    }
-    fn profiles(&self) -> PortResult<Vec<AccountProfile>> {
-        Ok(Vec::new())
-    }
-}
-
-fn ok_outcome(text: &str) -> AgentOutcome {
-    AgentOutcome {
-        exit_code: Some(0),
-        timed_out: false,
-        final_text: text.into(),
-        tokens_in: 40,
-        tokens_out: 20,
-        limit_hit: None,
-        infra: None,
-        log_tail: String::new(),
-    }
-}
-
-struct QueueRunner(Mutex<VecDeque<AgentOutcome>>, AtomicUsize);
-impl QueueRunner {
-    fn from_texts(texts: &[&str]) -> Arc<Self> {
-        let q = texts.iter().map(|s| ok_outcome(s)).collect();
-        Arc::new(Self(Mutex::new(q), AtomicUsize::new(0)))
-    }
-}
-impl AgentRunner for QueueRunner {
-    fn run(&self, _: &AgentRequest) -> PortResult<AgentOutcome> {
-        self.1.fetch_add(1, Ordering::SeqCst);
-        Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| ok_outcome("ok")))
-    }
-}
 
 fn spec() -> ImmutableSpec {
     ImmutableSpec {
@@ -114,85 +55,6 @@ fn high_scores_json() -> String {
     .map(|(id, s, r)| serde_json::json!({ "id": id, "score": s, "deduction_reason": r }))
     .collect();
     serde_json::json!({ "answers": ans, "scores": sc }).to_string()
-}
-
-#[derive(Default)]
-struct FakeGit {
-    base: PathBuf,
-    diffs: AtomicUsize,
-    integrates: AtomicUsize,
-    merged_review: AtomicBool,
-}
-impl GitOps for FakeGit {
-    fn task_worktree(&self, id: &str) -> PortResult<TaskWorktree> {
-        let path = self.base.join(format!("wt-{id}"));
-        fs::create_dir_all(&path).unwrap();
-        Ok(TaskWorktree {
-            path,
-            branch: format!("aaf/{id}"),
-        })
-    }
-    fn commit_all(&self, _: &TaskWorktree, _: &str) -> PortResult<()> {
-        Ok(())
-    }
-    fn has_changes(&self, _: &TaskWorktree) -> PortResult<bool> {
-        Ok(true)
-    }
-    fn diff(&self, _: &TaskWorktree) -> PortResult<String> {
-        self.diffs.fetch_add(1, Ordering::SeqCst);
-        Ok("diff --git a/src/lib.rs b/src/lib.rs\n+pub fn ok() {}\n".into())
-    }
-    fn integrate(&self, ids: &[String]) -> PortResult<Integration> {
-        let n = self.integrates.fetch_add(1, Ordering::SeqCst);
-        let path = self.base.join(format!("clean-{n}"));
-        fs::create_dir_all(&path).unwrap();
-        Ok(Integration {
-            tree: TaskWorktree {
-                path,
-                branch: format!("aaf/clean-{n}"),
-            },
-            merged: ids.to_vec(),
-            conflicted: Vec::new(),
-        })
-    }
-    fn discard(&self, _: &Integration) -> PortResult<()> {
-        Ok(())
-    }
-    fn rebase(&self, _: &TaskWorktree) -> PortResult<Vec<String>> {
-        Ok(Vec::new())
-    }
-    fn base_sha(&self) -> PortResult<String> {
-        Ok("base0".into())
-    }
-    fn merge(
-        &self,
-        _: &TaskWorktree,
-        _: &dyn Fn(&Path) -> Result<bool, String>,
-    ) -> PortResult<MergeOutcome> {
-        Ok(MergeOutcome::Merged {
-            new_base_sha: "base1".into(),
-        })
-    }
-    fn open_pr(
-        &self,
-        _: &TaskWorktree,
-        _: &str,
-        _: &Receipt,
-        _: Option<&str>,
-    ) -> PortResult<PrOutcome> {
-        Ok(PrOutcome::Opened {
-            url: "https://example.test/pr/1".into(),
-        })
-    }
-    fn fetch_base(&self) -> PortResult<()> {
-        Ok(())
-    }
-    fn is_merged(&self, task_id: &str) -> PortResult<bool> {
-        Ok(task_id == "t_rev" && self.merged_review.load(Ordering::SeqCst))
-    }
-    fn cleanup(&self, _: &str) -> PortResult<()> {
-        Ok(())
-    }
 }
 
 #[derive(Default)]
@@ -278,21 +140,18 @@ impl GateRunner for HeadLockGate {
 struct Env {
     tmp: TempDir,
     db: Db,
-    clock: Arc<TestClock>,
-    git: Arc<FakeGit>,
+    clock: Arc<AtomicClock>,
+    git: Arc<MemGit>,
 }
 impl Env {
     fn new(now: i64) -> Self {
         let tmp = TempDir::new().unwrap();
         let db = Db::open(&tmp.path().join("aaf.db")).unwrap();
-        let git = Arc::new(FakeGit {
-            base: tmp.path().to_path_buf(),
-            ..FakeGit::default()
-        });
+        let git = MemGit::new(tmp.path().to_path_buf()).arc();
         Self {
             tmp,
             db,
-            clock: Arc::new(TestClock(AtomicI64::new(now))),
+            clock: AtomicClock::arc(now),
             git,
         }
     }
@@ -308,35 +167,23 @@ impl Env {
         repo: RepoConfig,
         max_parallel: u32,
     ) -> Deps {
+        let mut settings = default_settings(
+            "/fake/repo",
+            repo,
+            self.tmp.path().to_path_buf(),
+            self.tmp.path().to_path_buf(),
+        );
+        settings.max_parallel = max_parallel;
         Deps {
             store: Arc::new(self.db.clone()),
             clock: self.clock.clone(),
             runner,
-            accounts: Arc::new(NullDeps),
+            accounts: Arc::new(StaticAccounts::empty()),
             git: self.git.clone(),
             gate: gate_runner,
-            notifier: Arc::new(NullDeps),
-            settings: Settings {
-                repo_root: "/fake/repo".into(),
-                repo,
-                max_parallel,
-                auto_merge: false,
-                sandboxed: false,
-                hook_required: false,
-                agent_path: Default::default(),
-                mobile: false,
-                data_dir: self.tmp.path().to_path_buf(),
-                home: self.tmp.path().to_path_buf(),
-                owner_github_allowlist: Vec::new(),
-            },
+            notifier: Arc::new(NoopNotifier),
+            settings,
         }
-    }
-}
-
-fn hooks_stop() -> Hooks<'static> {
-    Hooks {
-        idle: &|| false,
-        reap: &|_| Ok(()),
     }
 }
 
@@ -371,10 +218,10 @@ fn run_head_lock_case(
     let audit = AuditBackend {
         provider: "gemini".into(),
         runner: ar.clone(),
-        accounts: Arc::new(NullDeps),
+        accounts: Arc::new(StaticAccounts::empty()),
         hook_required: false,
     };
-    let summary = run_with_audit(&deps, Some(&audit), Mode::Once, &hooks_stop()).unwrap();
+    let summary = run_with_audit(&deps, Some(&audit), Mode::Once, &hooks_once()).unwrap();
     (env, ar, cfg_hash, summary)
 }
 
@@ -386,7 +233,7 @@ fn pre_gate_audit_reuses_scores_post_gate_and_still_enforces_mechanical_score() 
     let (env, ar, cfg_hash, s) =
         run_head_lock_case("fp-match", Some("base0"), Vec::new(), Vec::new());
     assert_eq!((s.review, s.gate_runs), (vec!["t1".to_string()], 1));
-    assert_eq!(ar.1.load(Ordering::SeqCst), 1);
+    assert_eq!(ar.calls.load(Ordering::SeqCst), 1);
     assert_eq!(env.git.integrates.load(Ordering::SeqCst), 1);
     assert_eq!(env.git.diffs.load(Ordering::SeqCst), 1);
     let key = aaf_fp::load_key(env.tmp.path()).unwrap();
@@ -423,7 +270,7 @@ fn pre_gate_audit_reuses_scores_post_gate_and_still_enforces_mechanical_score() 
         vec!["camera permission".into()],
     );
     assert!(sb.review.is_empty() && sb.requeued == vec!["t1"], "{sb:?}");
-    assert_eq!(ar_b.1.load(Ordering::SeqCst), 1);
+    assert_eq!(ar_b.calls.load(Ordering::SeqCst), 1);
     assert_eq!(env_b.git.integrates.load(Ordering::SeqCst), 1);
     let p = env_b.tmp.path();
     assert!(!aaf_fp::audit_verdict_path(p, &p.join("wt-t1"), "fp-match", &cfg_b).exists());
@@ -444,7 +291,7 @@ fn pre_gate_audit_mismatch_on_tree_fp_or_base_sha_fails_closed_to_full_post_audi
         let (env, ar, cfg_hash, s) =
             run_head_lock_case(receipt_fp, receipt_base, Vec::new(), Vec::new());
         assert_eq!(s.review, vec!["t1"], "{label}: {s:?}");
-        assert_eq!(ar.1.load(Ordering::SeqCst), 2, "{label}: fail closed");
+        assert_eq!(ar.calls.load(Ordering::SeqCst), 2, "{label}: fail closed");
         assert_eq!(env.git.integrates.load(Ordering::SeqCst), 2, "{label}");
         let key = aaf_fp::load_key(env.tmp.path()).unwrap();
         let wt = env.tmp.path().join("wt-t1");
@@ -460,8 +307,8 @@ fn pre_gate_audit_mismatch_on_tree_fp_or_base_sha_fails_closed_to_full_post_audi
 // ---- 3. Scheduler Mode::Auto review-dep waiter sweep test -----------------
 
 struct SiblingWaitRunner {
-    clock: Arc<TestClock>,
-    git: Arc<FakeGit>,
+    clock: Arc<AtomicClock>,
+    git: Arc<MemGit>,
     sib_active: AtomicBool,
     down_started_while_sib_active: AtomicBool,
 }
@@ -469,8 +316,8 @@ impl AgentRunner for SiblingWaitRunner {
     fn run(&self, req: &AgentRequest) -> PortResult<AgentOutcome> {
         if req.cwd.ends_with("wt-t_sib") {
             self.sib_active.store(true, Ordering::SeqCst);
-            self.git.merged_review.store(true, Ordering::SeqCst);
-            self.clock.0.store(1035, Ordering::SeqCst);
+            self.git.mark_merged("t_rev");
+            self.clock.set(1035);
             let t0 = Instant::now();
             while !self.down_started_while_sib_active.load(Ordering::SeqCst)
                 && t0.elapsed() < Duration::from_secs(8)
@@ -512,7 +359,7 @@ fn auto_mode_sweeps_review_dep_waiter_while_sibling_active() {
     });
     let deps = env.deps(runner.clone(), gate_runner, repo, 2);
 
-    let summary = run(&deps, Mode::Auto, &hooks_stop()).unwrap();
+    let summary = run(&deps, Mode::Auto, &hooks_once()).unwrap();
     assert!(
         runner.down_started_while_sib_active.load(Ordering::SeqCst),
         "{summary:?}"

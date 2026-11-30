@@ -1,32 +1,24 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Phase 2 v3.2 tests: `is_large_diff` heuristics and end-to-end post-gate audit.
 
-use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+mod common_fakes;
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use aaf_domain::account::{AccountProfile, ProviderKind};
 use aaf_domain::config::{AuditScope, RepoConfig};
 use aaf_domain::event::EventKind;
-use aaf_domain::gate::{
-    GateMode, GateStatus, HeadLockReport, LockStatus, RECEIPT_SCHEMA_VERSION, Receipt,
-    StoreComplianceReport,
-};
-use aaf_domain::ports::{
-    AccountStore, AgentOutcome, AgentRequest, AgentRunner, BudgetStore, Clock, EventSink, LimitHit,
-    PortResult, TaskStore,
-};
+use aaf_domain::ports::{AccountStore, BudgetStore, EventSink, TaskStore};
 use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
 use aaf_engine::cross_audit::build_checklist;
 use aaf_engine::db::Db;
-use aaf_engine::factory::{
-    AccountPool, AuditBackend, Deps, GateRunner, GitOps, Grant, Hooks, Integration, Mode, Notifier,
-    Settings, is_large_diff, run_with_audit,
-};
+use aaf_engine::factory::{AuditBackend, Deps, Mode, is_large_diff, run_with_audit};
 use aaf_engine::gate;
-use aaf_engine::git::{MergeOutcome, PrOutcome, TaskWorktree};
-use aaf_engine::webhook::WebhookEvent;
+use common_fakes::{
+    AtomicClock, BusyAccounts, ClearGate, MemGit, NoopNotifier, QueueRunner, StaticAccounts,
+    default_settings, hooks_once,
+};
 use tempfile::TempDir;
 
 // ---- 1. is_large_diff heuristics ------------------------------------------
@@ -76,183 +68,6 @@ fn is_large_diff_checks_file_count_prod_loc_and_truncation() {
 
 // ---- 4. End-to-end post-gate audit & restart idempotency ------------------
 
-struct FixedClock(i64);
-impl Clock for FixedClock {
-    fn now(&self) -> i64 {
-        self.0
-    }
-}
-
-struct FixedPool(Vec<AccountProfile>);
-impl AccountPool for FixedPool {
-    fn acquire(&self) -> PortResult<Option<Grant>> {
-        Ok(Some(Grant::new(self.0.first().cloned(), None)))
-    }
-    fn report_limit(&self, _: &str, _: &LimitHit) -> PortResult<()> {
-        Ok(())
-    }
-    fn profiles(&self) -> PortResult<Vec<AccountProfile>> {
-        Ok(self.0.clone())
-    }
-}
-
-struct NullNotifier;
-impl Notifier for NullNotifier {
-    fn notify(&self, _: &WebhookEvent) -> Result<bool, String> {
-        Ok(false)
-    }
-}
-
-fn ok_outcome(text: &str) -> AgentOutcome {
-    AgentOutcome {
-        exit_code: Some(0),
-        timed_out: false,
-        final_text: text.to_string(),
-        tokens_in: 40,
-        tokens_out: 20,
-        limit_hit: None,
-        infra: None,
-        log_tail: String::new(),
-    }
-}
-
-struct QueueRunner {
-    outcomes: Mutex<VecDeque<AgentOutcome>>,
-    calls: AtomicUsize,
-}
-
-impl QueueRunner {
-    fn from_texts(texts: &[&str]) -> Arc<Self> {
-        Arc::new(Self {
-            outcomes: Mutex::new(texts.iter().map(|s| ok_outcome(s)).collect()),
-            calls: AtomicUsize::new(0),
-        })
-    }
-}
-
-impl AgentRunner for QueueRunner {
-    fn run(&self, _: &AgentRequest) -> PortResult<AgentOutcome> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let next = self.outcomes.lock().unwrap().pop_front();
-        Ok(next.unwrap_or_else(|| ok_outcome("ok")))
-    }
-}
-
-struct PostAuditGit {
-    base: PathBuf,
-    counter: AtomicUsize,
-    pr_notes: Mutex<Vec<Option<String>>>,
-}
-
-impl GitOps for PostAuditGit {
-    fn task_worktree(&self, id: &str) -> PortResult<TaskWorktree> {
-        Ok(TaskWorktree {
-            path: self.base.join(format!("wt-{id}")),
-            branch: format!("aaf/{id}"),
-        })
-    }
-    fn commit_all(&self, _: &TaskWorktree, _: &str) -> PortResult<()> {
-        Ok(())
-    }
-    fn has_changes(&self, _: &TaskWorktree) -> PortResult<bool> {
-        Ok(true)
-    }
-    fn diff(&self, _: &TaskWorktree) -> PortResult<String> {
-        Ok(fake_file_diff("src/lib.rs", 10))
-    }
-    fn integrate(&self, _: &[String]) -> PortResult<Integration> {
-        let n = self.counter.fetch_add(1, Ordering::SeqCst);
-        let tree = TaskWorktree {
-            path: self.base.join(format!("clean-{n}")),
-            branch: format!("aaf/clean-{n}"),
-        };
-        Ok(Integration {
-            tree,
-            merged: Vec::new(),
-            conflicted: Vec::new(),
-        })
-    }
-    fn discard(&self, _: &Integration) -> PortResult<()> {
-        Ok(())
-    }
-    fn rebase(&self, _: &TaskWorktree) -> PortResult<Vec<String>> {
-        Ok(Vec::new())
-    }
-    fn base_sha(&self) -> PortResult<String> {
-        Ok("base0".to_string())
-    }
-    fn merge(
-        &self,
-        _: &TaskWorktree,
-        _: &dyn Fn(&Path) -> Result<bool, String>,
-    ) -> PortResult<MergeOutcome> {
-        Ok(MergeOutcome::Merged {
-            new_base_sha: "base1".to_string(),
-        })
-    }
-    fn open_pr(
-        &self,
-        _: &TaskWorktree,
-        _: &str,
-        _: &Receipt,
-        note: Option<&str>,
-    ) -> PortResult<PrOutcome> {
-        self.pr_notes.lock().unwrap().push(note.map(str::to_string));
-        Ok(PrOutcome::Opened {
-            url: "https://example.test/pr/42".to_string(),
-        })
-    }
-    fn fetch_base(&self) -> PortResult<()> {
-        Ok(())
-    }
-    fn is_merged(&self, _: &str) -> PortResult<bool> {
-        Ok(false)
-    }
-    fn cleanup(&self, _: &str) -> PortResult<()> {
-        Ok(())
-    }
-}
-
-struct ClearGate {
-    config_hash: String,
-}
-
-impl GateRunner for ClearGate {
-    fn run(&self, tree: &Path) -> PortResult<Receipt> {
-        let name = tree.file_name().unwrap().to_string_lossy().to_string();
-        Ok(Receipt {
-            schema_version: RECEIPT_SCHEMA_VERSION,
-            repo_root: tree.to_string_lossy().into_owned(),
-            tree_fp: format!("git-tree:{name}"),
-            head_sha: Some("deadbeef".to_string()),
-            base_sha: Some("base0".to_string()),
-            mode: GateMode::Scoped,
-            status: GateStatus::Clear,
-            reasons: Vec::new(),
-            config_hash: self.config_hash.clone(),
-            commands: Vec::new(),
-            static_findings: Vec::new(),
-            suppressions: 0,
-            head_lock: HeadLockReport {
-                status: LockStatus::Clear,
-                lock_fp: String::new(),
-                locked_changes: Vec::new(),
-                approval: None,
-            },
-            store_compliance: StoreComplianceReport::not_applicable(),
-            created_at: 2000,
-        })
-    }
-    fn head_lock(&self, _: &Path) -> PortResult<HeadLockReport> {
-        Ok(HeadLockReport {
-            status: LockStatus::Clear,
-            lock_fp: String::new(),
-            locked_changes: Vec::new(),
-            approval: None,
-        })
-    }
-}
-
 fn sample_spec() -> ImmutableSpec {
     ImmutableSpec {
         description: "Add post-gate audit scoring".to_string(),
@@ -279,7 +94,7 @@ fn setup_world(
 ) -> (
     TempDir,
     Db,
-    Arc<PostAuditGit>,
+    Arc<MemGit>,
     Arc<QueueRunner>,
     Deps,
     AuditBackend,
@@ -313,38 +128,30 @@ fn setup_world(
     repo.cross_audit.min_criterion_score = 90;
     let config_hash = gate::config_hash(&repo);
 
-    let git = Arc::new(PostAuditGit {
-        base: tmp.path().to_path_buf(),
-        counter: AtomicUsize::new(0),
-        pr_notes: Mutex::new(Vec::new()),
-    });
+    let git = MemGit::new(tmp.path().to_path_buf())
+        .with_create_dirs(false)
+        .with_diff(fake_file_diff("src/lib.rs", 10))
+        .arc();
     let deps = Deps {
         store: Arc::new(db.clone()),
-        clock: Arc::new(FixedClock(2000)),
+        clock: AtomicClock::arc(2000),
         runner: QueueRunner::from_texts(&["implemented"]),
-        accounts: Arc::new(FixedPool(vec![acct])),
+        accounts: Arc::new(StaticAccounts::new(vec![acct])),
         git: git.clone(),
-        gate: Arc::new(ClearGate { config_hash }),
-        notifier: Arc::new(NullNotifier),
-        settings: Settings {
-            repo_root: "/fake/repo".to_string(),
+        gate: Arc::new(ClearGate::with_cfg_hash(config_hash)),
+        notifier: Arc::new(NoopNotifier),
+        settings: default_settings(
+            "/fake/repo",
             repo,
-            max_parallel: 1,
-            auto_merge: false,
-            sandboxed: false,
-            hook_required: false,
-            agent_path: Default::default(),
-            mobile: false,
-            data_dir: tmp.path().to_path_buf(),
-            home: tmp.path().to_path_buf(),
-            owner_github_allowlist: Vec::new(),
-        },
+            tmp.path().to_path_buf(),
+            tmp.path().to_path_buf(),
+        ),
     };
     let audit_runner = QueueRunner::from_texts(&[audit_response]);
     let audit = AuditBackend {
         provider: "gemini".to_string(),
         runner: audit_runner.clone(),
-        accounts: Arc::new(FixedPool(Vec::new())),
+        accounts: Arc::new(StaticAccounts::empty()),
         hook_required: false,
     };
     (tmp, db, git, audit_runner, deps, audit)
@@ -365,10 +172,7 @@ fn post_gate_audit_writes_signed_verdict_and_survives_restart_without_reauditing
         ],
     );
     let (tmp, db, git, audit_runner, deps, audit) = setup_world(&pass_json);
-    let hooks = Hooks {
-        idle: &|| false,
-        reap: &|_| Ok(()),
-    };
+    let hooks = hooks_once();
 
     let summary = run_with_audit(&deps, Some(&audit), Mode::Once, &hooks).unwrap();
     assert_eq!(summary.review, vec!["t1"]);
@@ -432,10 +236,7 @@ fn post_gate_low_score_routes_to_audit_rework_without_writing_pass_verdict() {
         ],
     );
     let (tmp, db, _git, audit_runner, deps, audit) = setup_world(&low_score_json);
-    let hooks = Hooks {
-        idle: &|| false,
-        reap: &|_| Ok(()),
-    };
+    let hooks = hooks_once();
 
     let summary = run_with_audit(&deps, Some(&audit), Mode::Once, &hooks).unwrap();
     assert_eq!(summary.requeued, vec!["t1"]);
@@ -461,29 +262,13 @@ fn post_gate_low_score_routes_to_audit_rework_without_writing_pass_verdict() {
     assert_eq!(db.get_budget("t1").unwrap().cycles_used, 0);
 }
 
-struct BusyPool;
-impl AccountPool for BusyPool {
-    fn acquire(&self) -> PortResult<Option<Grant>> {
-        Ok(None)
-    }
-    fn report_limit(&self, _: &str, _: &LimitHit) -> PortResult<()> {
-        Ok(())
-    }
-    fn profiles(&self) -> PortResult<Vec<AccountProfile>> {
-        Ok(Vec::new())
-    }
-}
-
 #[test]
 fn cached_clear_gate_waiting_for_post_audit_account_emits_gate_result_once() {
     let (_tmp, db, _git, _audit_runner, deps, mut audit) = setup_world("PASS: ok");
     db.set_state("t1", TaskState::Running, None, 1000).unwrap();
     db.set_state("t1", TaskState::Gating, None, 1001).unwrap();
-    audit.accounts = Arc::new(BusyPool);
-    let hooks = Hooks {
-        idle: &|| false,
-        reap: &|_| Ok(()),
-    };
+    audit.accounts = Arc::new(BusyAccounts);
+    let hooks = hooks_once();
 
     // Two consecutive ticks while PostAudit cannot acquire an account.
     let _ = run_with_audit(&deps, Some(&audit), Mode::Once, &hooks).unwrap();

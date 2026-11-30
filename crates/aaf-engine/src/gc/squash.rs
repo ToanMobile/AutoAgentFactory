@@ -83,31 +83,11 @@ fn match_row(
 }
 
 /// Verifies squash-merged PRs for `(task_id, local_head_oid)` candidates in one
-/// batched `gh pr list` call plus local `git merge-base --is-ancestor` checks.
+/// batched `gh pr list` call plus local `git merge-base --is-ancestor` checks,
+/// emitting deduplicated `gh` warnings to `on_warning`.
 ///
 /// Offline or failing `gh` calls return an empty map so `--auto` never crashes.
-#[allow(dead_code)]
-pub(crate) fn verify_squash_merges(
-    repo_root: &Path,
-    base_branch: &str,
-    base_start: &str,
-    candidates: &[(String, String)],
-    fetch_base: &dyn Fn() -> Result<(), GitError>,
-    runner: &dyn CommandRunner,
-) -> Result<HashMap<String, String>, GitError> {
-    verify_squash_merges_with_warnings(
-        repo_root,
-        base_branch,
-        base_start,
-        candidates,
-        fetch_base,
-        runner,
-        &mut |_| {},
-    )
-}
-
-/// Like [`verify_squash_merges`], emitting deduplicated `gh` warnings to
-/// `on_warning`. When the bulk `--limit 100` listing saturates (`rows.len() == 100`),
+/// When the bulk `--limit 100` listing saturates (`rows.len() == 100`),
 /// falls back to per-branch `gh pr list --head <branch> --base <base> --state merged --limit 5`
 /// for unmatched candidates, stopping immediately on auth or rate-limit errors.
 pub(crate) fn verify_squash_merges_with_warnings(

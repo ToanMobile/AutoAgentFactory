@@ -2,6 +2,7 @@
 //! error counting for [`super`].
 
 use aaf_domain::gate::{LockStatus, Severity};
+use aaf_domain::text::strip_ansi_escapes;
 
 use super::{FailureSignal, one_line, truncate_chars};
 
@@ -29,27 +30,6 @@ const HIGH_SIGNAL_NEEDLES: &[&str] = &[
     "referenceerror",
     "--> ",
 ];
-
-fn strip_ansi(text: &str) -> String {
-    let (mut out, mut chars) = (String::with_capacity(text.len()), text.chars().peekable());
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            if chars.peek() == Some(&'[') {
-                let _ = chars.next();
-                for c in chars.by_ref() {
-                    if ('@'..='~').contains(&c) {
-                        break;
-                    }
-                }
-            } else {
-                let _ = chars.next();
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
 
 fn is_high_signal_line(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
@@ -148,7 +128,7 @@ pub fn extract_gate_diagnostics(signal: &FailureSignal) -> Option<String> {
         }
     }
     for cmd in receipt.commands.iter().filter(|c| !c.passed()) {
-        let non_empty: Vec<String> = strip_ansi(&cmd.log_tail)
+        let non_empty: Vec<String> = strip_ansi_escapes(&cmd.log_tail)
             .lines()
             .map(one_line)
             .filter(|l| !l.is_empty())
@@ -214,7 +194,7 @@ pub(crate) fn failure_error_count(signal: &FailureSignal) -> Option<u32> {
             );
         }
         for cmd in receipt.commands.iter().filter(|c| !c.passed()) {
-            let cleaned = strip_ansi(&cmd.log_tail);
+            let cleaned = strip_ansi_escapes(&cmd.log_tail);
             let cmd_errs = parse_summary_failure_count(&cleaned).unwrap_or_else(|| {
                 let hits = cleaned.lines().filter(|l| is_high_signal_line(l)).count();
                 u32::try_from(hits.max(1)).unwrap_or(u32::MAX)

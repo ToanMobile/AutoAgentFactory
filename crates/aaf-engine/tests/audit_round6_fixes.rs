@@ -1,51 +1,30 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Regression tests for Round 6A fixes: `head_lock`, `scheduler`/`sweep`, and `linux_sandbox`.
 
+mod common_fakes;
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use aaf_domain::account::AccountProfile;
 use aaf_domain::blocked::BlockedReason;
-use aaf_domain::budget::RootBudget;
 use aaf_domain::config::RepoConfig;
-use aaf_domain::event::FactoryEvent;
-use aaf_domain::gate::{
-    GateMode, GateStatus, HeadLockReport, LockStatus, RECEIPT_SCHEMA_VERSION, Receipt,
-    StoreComplianceReport,
-};
-use aaf_domain::ports::{
-    AgentOutcome, AgentRequest, AgentRunner, BudgetStore, Clock, ClosedFingerprint, EventSink,
-    FingerprintStore, KvStore, LimitHit, PortError, PortResult, RunStore, TaskStore,
-};
-use aaf_domain::run::{RunFinish, RunRecord};
+use aaf_domain::gate::LockStatus;
+use aaf_domain::ports::{AgentOutcome, AgentRequest, AgentRunner, PortResult, TaskStore};
 use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
 use aaf_engine::db::Db;
 use aaf_engine::executors::linux_sandbox::build_bwrap_args;
 use aaf_engine::executors::sandbox::SandboxPaths;
-use aaf_engine::factory::{
-    AccountPool, Deps, GateRunner, GitOps, Grant, Hooks, Integration, Mode, Notifier, Settings,
-    Store, run,
-};
+use aaf_engine::factory::{Deps, Mode, Store, run};
 use aaf_engine::gate::{self, GateError, head_lock};
-use aaf_engine::git::{MergeOutcome, PrOutcome, TaskWorktree};
-use aaf_engine::webhook::WebhookEvent;
+use common_fakes::{
+    AtomicClock, ClearGate, MemGit, NoopNotifier, StaticAccounts, default_settings, fwd_field,
+    hooks_once, impl_non_task_store_forwarders, ok_outcome_with,
+};
 use tempfile::TempDir;
-
-struct TestClock(AtomicI64);
-impl TestClock {
-    fn new(now: i64) -> Arc<Self> {
-        Arc::new(Self(AtomicI64::new(now)))
-    }
-}
-impl Clock for TestClock {
-    fn now(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
-    }
-}
 
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -91,7 +70,7 @@ fn head_lock_approve_expecting_refuses_to_sign_unpreviewed_base_lock_fp() {
 
     let base_cfg: RepoConfig = toml::from_str(base_toml).unwrap();
     let pr_cfg: RepoConfig = toml::from_str(weakened_toml).unwrap();
-    let clock = TestClock::new(100);
+    let clock = AtomicClock::arc(100);
     let eval = |cfg: &RepoConfig| head_lock::evaluate(data.path(), root, cfg, "main");
     let approve = |cfg: &RepoConfig, fp: &str| {
         let timeout = Duration::from_secs(30);
@@ -152,16 +131,6 @@ struct CountingStore {
     inner: Db,
     review_queries: AtomicUsize,
 }
-macro_rules! fwd {
-    ($(fn $name:ident(&self $(, $a:ident: $t:ty)*) -> $ret:ty;)*) => {
-        $(fn $name(&self $(, $a: $t)*) -> $ret { self.inner.$name($($a),*) })*
-    };
-}
-macro_rules! git_const {
-    ($(fn $name:ident(&self $(, _: $t:ty)*) -> $ret:ty => $body:expr;)*) => {
-        $(fn $name(&self $(, _: $t)*) -> $ret { $body })*
-    };
-}
 impl TaskStore for CountingStore {
     fn list_tasks(&self, repo: Option<&str>, state: Option<TaskState>) -> PortResult<Vec<Task>> {
         if state == Some(TaskState::Review) {
@@ -169,7 +138,8 @@ impl TaskStore for CountingStore {
         }
         self.inner.list_tasks(repo, state)
     }
-    fwd! {
+    fwd_field! {
+        inner;
         fn insert_task(&self, task: &Task) -> PortResult<()>;
         fn get_task(&self, id: &str) -> PortResult<Task>;
         fn set_state(&self, id: &str, s: TaskState, b: Option<&BlockedReason>, now: i64) -> PortResult<()>;
@@ -182,153 +152,7 @@ impl TaskStore for CountingStore {
         fn children_of(&self, parent_id: &str) -> PortResult<Vec<Task>>;
     }
 }
-impl BudgetStore for CountingStore {
-    fwd! {
-        fn put_budget(&self, b: &RootBudget) -> PortResult<()>;
-        fn get_budget(&self, id: &str) -> PortResult<RootBudget>;
-        fn add_usage(&self, id: &str, tok: u64, secs: u64, cyc: u32) -> PortResult<RootBudget>;
-        fn set_frozen(&self, id: &str, frozen: bool) -> PortResult<()>;
-    }
-}
-impl RunStore for CountingStore {
-    fwd! {
-        fn insert_run(&self, run: &RunRecord) -> PortResult<()>;
-        fn finish_run(&self, id: &str, finish: &RunFinish) -> PortResult<()>;
-        fn runs_for_task(&self, task_id: &str) -> PortResult<Vec<RunRecord>>;
-        fn tokens_since(&self, account_id: &str, since: i64) -> PortResult<u64>;
-    }
-}
-impl EventSink for CountingStore {
-    fwd! {
-        fn emit(&self, ev: &FactoryEvent) -> PortResult<i64>;
-        fn events_for_task(&self, id: &str, limit: u32) -> PortResult<Vec<FactoryEvent>>;
-    }
-}
-impl KvStore for CountingStore {
-    fwd! {
-        fn get_meta(&self, key: &str) -> PortResult<Option<String>>;
-        fn set_meta(&self, key: &str, value: &str) -> PortResult<()>;
-    }
-}
-impl FingerprintStore for CountingStore {
-    fwd! {
-        fn record_closed(&self, closed: &ClosedFingerprint) -> PortResult<()>;
-        fn find_closed_since(&self, fp: &str, repo: &str, since: i64) -> PortResult<Option<ClosedFingerprint>>;
-        fn find_open_task(&self, fp: &str, repo: &str) -> PortResult<Option<String>>;
-    }
-}
-impl Store for CountingStore {}
-
-struct NullDeps;
-impl Notifier for NullDeps {
-    fn notify(&self, _: &WebhookEvent) -> Result<bool, String> {
-        Ok(false)
-    }
-}
-impl AccountPool for NullDeps {
-    fn acquire(&self) -> PortResult<Option<Grant>> {
-        Ok(Some(Grant::new(None, None)))
-    }
-    fn report_limit(&self, _: &str, _: &LimitHit) -> PortResult<()> {
-        Ok(())
-    }
-    fn profiles(&self) -> PortResult<Vec<AccountProfile>> {
-        Ok(Vec::new())
-    }
-}
-
-struct FakeGit {
-    base: PathBuf,
-    merged_review: AtomicBool,
-    fail_commit: bool,
-}
-impl GitOps for FakeGit {
-    fn task_worktree(&self, id: &str) -> PortResult<TaskWorktree> {
-        let path = self.base.join(format!("wt-{id}"));
-        fs::create_dir_all(&path).unwrap();
-        Ok(TaskWorktree {
-            path,
-            branch: format!("aaf/{id}"),
-        })
-    }
-    fn commit_all(&self, _: &TaskWorktree, _: &str) -> PortResult<()> {
-        if self.fail_commit {
-            return Err(PortError::Io("skip".into()));
-        }
-        Ok(())
-    }
-    fn integrate(&self, ids: &[String]) -> PortResult<Integration> {
-        let path = self.base.join("clean");
-        fs::create_dir_all(&path).unwrap();
-        let tree = TaskWorktree {
-            path,
-            branch: "aaf/clean".into(),
-        };
-        Ok(Integration {
-            tree,
-            merged: ids.to_vec(),
-            conflicted: Vec::new(),
-        })
-    }
-    fn is_merged(&self, id: &str) -> PortResult<bool> {
-        Ok(id == "t_rev" && self.merged_review.load(Ordering::SeqCst))
-    }
-    git_const! {
-        fn has_changes(&self, _: &TaskWorktree) -> PortResult<bool> => Ok(true);
-        fn diff(&self, _: &TaskWorktree) -> PortResult<String> => Ok("+ok\n".into());
-        fn discard(&self, _: &Integration) -> PortResult<()> => Ok(());
-        fn rebase(&self, _: &TaskWorktree) -> PortResult<Vec<String>> => Ok(Vec::new());
-        fn base_sha(&self) -> PortResult<String> => Ok("base0".into());
-        fn fetch_base(&self) -> PortResult<()> => Ok(());
-        fn cleanup(&self, _: &str) -> PortResult<()> => Ok(());
-        fn merge(&self, _: &TaskWorktree, _: &dyn Fn(&Path) -> Result<bool, String>) -> PortResult<MergeOutcome> => Ok(MergeOutcome::Merged { new_base_sha: "base1".into() });
-        fn open_pr(&self, _: &TaskWorktree, _: &str, _: &Receipt, _: Option<&str>) -> PortResult<PrOutcome> => Ok(PrOutcome::Opened { url: "https://example.test/pr/1".into() });
-    }
-}
-
-struct ClearGate(String);
-impl GateRunner for ClearGate {
-    fn run(&self, tree: &Path) -> PortResult<Receipt> {
-        Ok(Receipt {
-            schema_version: RECEIPT_SCHEMA_VERSION,
-            repo_root: tree.to_string_lossy().into_owned(),
-            tree_fp: "fp-clear".into(),
-            head_sha: Some("head1".into()),
-            base_sha: Some("base0".into()),
-            mode: GateMode::Scoped,
-            status: GateStatus::Clear,
-            reasons: Vec::new(),
-            config_hash: self.0.clone(),
-            commands: Vec::new(),
-            static_findings: Vec::new(),
-            suppressions: 0,
-            head_lock: self.head_lock(tree)?,
-            store_compliance: StoreComplianceReport::not_applicable(),
-            created_at: 2000,
-        })
-    }
-    fn head_lock(&self, _: &Path) -> PortResult<HeadLockReport> {
-        Ok(HeadLockReport {
-            status: LockStatus::Clear,
-            lock_fp: String::new(),
-            locked_changes: Vec::new(),
-            approval: None,
-        })
-    }
-}
-
-fn ok_outcome(text: &str) -> AgentOutcome {
-    AgentOutcome {
-        exit_code: Some(0),
-        timed_out: false,
-        final_text: text.into(),
-        tokens_in: 10,
-        tokens_out: 10,
-        limit_hit: None,
-        infra: None,
-        log_tail: String::new(),
-    }
-}
+impl_non_task_store_forwarders!(CountingStore, inner);
 
 fn task_with(id: &str, state: TaskState, priority: Priority, scopes: &[&str]) -> Task {
     let spec = ImmutableSpec {
@@ -341,49 +165,37 @@ fn task_with(id: &str, state: TaskState, priority: Priority, scopes: &[&str]) ->
     t
 }
 
-fn stop_hooks() -> Hooks<'static> {
-    Hooks {
-        idle: &|| false,
-        reap: &|_| Ok(()),
-    }
-}
-
 fn make_deps(
     tmp: &TempDir,
     store: Arc<dyn Store>,
-    clock: Arc<TestClock>,
+    clock: Arc<AtomicClock>,
     runner: Arc<dyn AgentRunner>,
-    git: Arc<FakeGit>,
+    git: Arc<MemGit>,
     repo: RepoConfig,
 ) -> Deps {
     let cfg_hash = gate::config_hash(&repo);
+    let mut settings = default_settings(
+        "/fake/repo",
+        repo,
+        tmp.path().to_path_buf(),
+        tmp.path().to_path_buf(),
+    );
+    settings.max_parallel = 2;
     Deps {
         store,
         clock,
         runner,
-        accounts: Arc::new(NullDeps),
+        accounts: Arc::new(StaticAccounts::empty()),
         git,
-        gate: Arc::new(ClearGate(cfg_hash)),
-        notifier: Arc::new(NullDeps),
-        settings: Settings {
-            repo_root: "/fake/repo".into(),
-            repo,
-            max_parallel: 2,
-            auto_merge: false,
-            sandboxed: false,
-            hook_required: false,
-            agent_path: Default::default(),
-            mobile: false,
-            data_dir: tmp.path().to_path_buf(),
-            home: tmp.path().to_path_buf(),
-            owner_github_allowlist: Vec::new(),
-        },
+        gate: Arc::new(ClearGate::with_cfg_hash(cfg_hash)),
+        notifier: Arc::new(NoopNotifier),
+        settings,
     }
 }
 
 struct OverlapWaitRunner {
-    clock: Arc<TestClock>,
-    git: Arc<FakeGit>,
+    clock: Arc<AtomicClock>,
+    git: Arc<MemGit>,
     sib_active: AtomicBool,
     down_started: AtomicBool,
 }
@@ -391,8 +203,8 @@ impl AgentRunner for OverlapWaitRunner {
     fn run(&self, req: &AgentRequest) -> PortResult<AgentOutcome> {
         if req.cwd.ends_with("wt-t_sib") {
             self.sib_active.store(true, Ordering::SeqCst);
-            self.git.merged_review.store(true, Ordering::SeqCst);
-            self.clock.0.store(1035, Ordering::SeqCst);
+            self.git.mark_merged("t_rev");
+            self.clock.set(1035);
             let t0 = Instant::now();
             while !self.down_started.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(8)
             {
@@ -402,7 +214,7 @@ impl AgentRunner for OverlapWaitRunner {
         } else if req.cwd.ends_with("wt-t_down") && self.sib_active.load(Ordering::SeqCst) {
             self.down_started.store(true, Ordering::SeqCst);
         }
-        Ok(ok_outcome("done"))
+        Ok(ok_outcome_with("done", 10, 10))
     }
 }
 
@@ -425,12 +237,8 @@ fn auto_mode_sweeps_review_dep_waiter_even_when_overlap_candidate_exists() {
     }
     db.add_dep("t_down", "t_rev").unwrap();
 
-    let clock = TestClock::new(1000);
-    let git = Arc::new(FakeGit {
-        base: tmp.path().to_path_buf(),
-        merged_review: AtomicBool::new(false),
-        fail_commit: false,
-    });
+    let clock = AtomicClock::arc(1000);
+    let git = MemGit::new(tmp.path().to_path_buf()).arc();
     let runner = Arc::new(OverlapWaitRunner {
         clock: clock.clone(),
         git: git.clone(),
@@ -446,7 +254,7 @@ fn auto_mode_sweeps_review_dep_waiter_even_when_overlap_candidate_exists() {
         RepoConfig::default(),
     );
 
-    let summary = run(&deps, Mode::Auto, &stop_hooks()).unwrap();
+    let summary = run(&deps, Mode::Auto, &hooks_once()).unwrap();
     assert!(
         runner.down_started.load(Ordering::SeqCst),
         "t_down should start while t_sib is active despite t_overlap: {summary:?}"
@@ -457,15 +265,15 @@ fn auto_mode_sweeps_review_dep_waiter_even_when_overlap_candidate_exists() {
     assert_eq!(rev, vec!["t_down", "t_overlap", "t_sib"]);
 }
 
-struct AdvancingRunner(Arc<TestClock>);
+struct AdvancingRunner(Arc<AtomicClock>);
 impl AgentRunner for AdvancingRunner {
     fn run(&self, req: &AgentRequest) -> PortResult<AgentOutcome> {
         for (suffix, ts) in [("wt-t1", 1035), ("wt-t2", 1040), ("wt-t3", 1045)] {
             if req.cwd.ends_with(suffix) {
-                self.0.0.store(ts, Ordering::SeqCst);
+                self.0.set(ts);
             }
         }
-        Ok(ok_outcome("step"))
+        Ok(ok_outcome_with("step", 10, 10))
     }
 }
 
@@ -486,12 +294,10 @@ fn maybe_sweep_review_throttles_when_review_list_is_empty() {
             .insert_task(&task_with(id, TaskState::Ready, prio, &[]))
             .unwrap();
     }
-    let clock = TestClock::new(1000);
-    let git = Arc::new(FakeGit {
-        base: tmp.path().to_path_buf(),
-        merged_review: AtomicBool::new(false),
-        fail_commit: true,
-    });
+    let clock = AtomicClock::arc(1000);
+    let git = MemGit::new(tmp.path().to_path_buf())
+        .with_fail_commit(true)
+        .arc();
     let mut repo = RepoConfig::default();
     repo.run.max_open_review = 1;
     let deps = make_deps(
@@ -503,7 +309,7 @@ fn maybe_sweep_review_throttles_when_review_list_is_empty() {
         repo,
     );
 
-    let summary = run(&deps, Mode::Auto, &stop_hooks()).unwrap();
+    let summary = run(&deps, Mode::Auto, &hooks_once()).unwrap();
     assert_eq!(summary.blocked.len(), 4, "{summary:?}");
     assert!(summary.waiting_for_review_cap >= 3, "{summary:?}");
     assert_eq!(store.review_queries.load(Ordering::SeqCst), 2);

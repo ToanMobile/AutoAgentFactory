@@ -5,8 +5,7 @@ use aaf_domain::budget::BudgetCheck;
 use aaf_domain::event::EventKind;
 use aaf_domain::gate::Receipt;
 use aaf_domain::pipeline::{IssueSeverity, ReviewIssue, ReviewerConfig, canonical_provider};
-use aaf_domain::ports::{AgentOutcome, InfraFailure, InfraKind, LimitHit, PortResult};
-use aaf_domain::run::RunStatus;
+use aaf_domain::ports::{AgentOutcome, PortResult};
 use aaf_domain::task::Task;
 use aaf_fp::PartialAuditRecord;
 use serde_json::json;
@@ -28,25 +27,23 @@ use crate::cross_audit::dual_verdict::{
 use crate::cross_audit::prompt::{
     PRIOR_BEGIN, PRIOR_END, clip_repair_prior, neutralise, summarize_diff_for_audit,
 };
-use crate::factory::audit_backend::{report_audit_limit, route_audit_limit};
-use crate::factory::audit_turn::short_circuit_audit_reason_with_limit;
+use crate::factory::audit_backend::handle_audit_limit;
+use crate::factory::audit_turn::{
+    infra_next_with, short_circuit_audit_reason_with_limit, with_clean_tree,
+};
 use crate::factory::plan_job;
-use crate::factory::ports::{Grant, IntegrationGuard};
+use crate::factory::ports::Grant;
 use crate::factory::post_audit;
 use crate::factory::stage_router::StageTarget;
 use crate::factory::worker::{self, GateJob, Next};
 use crate::factory::{Deps, unblock};
 use crate::git::TaskWorktree;
-use crate::unblocker::QuotaRoute;
 
-const AUTH_QUARANTINE_SECS: i64 = 3600;
 const DUAL_REVIEW_MAX_TURNS: u32 = 16;
 const DUAL_REPAIR_MAX_TURNS: u32 = 8;
 const DUAL_COMPACT_REPAIR_MAX_TURNS: u32 = 3;
 const DUAL_ADJUDICATE_MAX_TURNS: u32 = 12;
 const DUAL_REPAIR_PRIOR_CHARS: usize = 12_000;
-const BEHAVIORAL_RED_NOTE: &str = "Oracle behavioral_red_unproven: verify that the new module's \
-     tests contain non-vacuous behavioral assertions exercising real production logic and edge cases";
 
 fn build_compact_format_repair_prompt(
     checklist: &[ChecklistItem],
@@ -78,14 +75,6 @@ fn build_compact_format_repair_prompt(
     )
 }
 
-fn with_clean_tree<T>(
-    deps: &Deps,
-    f: impl FnOnce(&TaskWorktree) -> PortResult<T>,
-) -> PortResult<T> {
-    let clean = IntegrationGuard::acquire(&*deps.git, &[])?;
-    f(&clean.integration().tree)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn run_clean_turn(
     deps: &Deps,
@@ -111,103 +100,26 @@ fn run_clean_turn(
     run.request.prompt = prompt;
     run.request.json_schema = (!schema.trim().is_empty()).then_some(schema);
     run.request.max_turns = Some(max_turns);
-    let out = match target.runner.run(&run.request) {
-        Ok(o) => o,
-        Err(err) => {
-            worker::end_run(
-                deps,
-                task,
-                &run,
-                RunStatus::Failed,
-                None,
-                (0, 0),
-                false,
-                false,
-            )?;
-            return Err(err);
-        }
-    };
-    let tok = (out.tokens_in, out.tokens_out);
-    let measured = target.runner.reports_tokens();
-    let charge_wall = worker::should_charge_wall(&out);
-    worker::end_run(
-        deps,
-        task,
-        &run,
-        worker::status_of(&out),
-        out.exit_code,
-        tok,
-        measured,
-        charge_wall,
-    )?;
+    let out = worker::invoke_runner_with(deps, &*target.runner, task, &run)?;
     if let Some(hit) = out.limit_hit {
-        report_audit_limit(deps, &*target.accounts, &task.id, grant, &hit)?;
-        return Ok(Err(route_audit_limit(&*target.accounts, grant, &hit)?));
+        return Ok(Err(handle_audit_limit(
+            deps,
+            &*target.accounts,
+            &task.id,
+            grant,
+            &hit,
+        )?));
     }
     if let Some(infra) = out.infra {
-        return Ok(Err(dual_infra_next(deps, target, &task.id, grant, &infra)?));
+        return Ok(Err(infra_next_with(
+            deps,
+            &task.id,
+            grant,
+            &*target.accounts,
+            &infra,
+        )?));
     }
     Ok(Ok((run.request.run_id, out)))
-}
-
-fn dual_infra_next(
-    deps: &Deps,
-    target: &StageTarget,
-    task_id: &str,
-    grant: &Grant,
-    infra: &InfraFailure,
-) -> PortResult<Next> {
-    let (what, fix) = worker::infra_words(grant, infra);
-    let detail = worker::halt_message(task_id, what, infra, &fix);
-    if matches!(infra.kind, InfraKind::Network | InfraKind::OAuthRefreshed) {
-        return Ok(Next::RetryAfter {
-            until: deps.now(),
-            attempt: 1,
-            detail,
-            oauth_refreshed: infra.kind == InfraKind::OAuthRefreshed,
-        });
-    }
-    if infra.kind == InfraKind::Auth
-        && let Some(acct) = &grant.account
-        && target.accounts.provider_account_count()? >= 2
-    {
-        let (now, until) = (deps.now(), deps.now().saturating_add(AUTH_QUARANTINE_SECS));
-        let raw = format!("auth: {}", unblock::one_line(&infra.raw, 300));
-        let hit = LimitHit {
-            reset_at: Some(until),
-            raw: raw.clone(),
-        };
-        target.accounts.report_limit(&acct.id, &hit)?;
-        let qk = |id: &str| format!("account_auth_quarantine:{id}");
-        deps.store.set_meta(&qk(&acct.id), &until.to_string())?;
-        deps.emit(
-            EventKind::AccountCooldown,
-            task_id,
-            json!({
-                "account": acct.id, "reset_at": Some(until),
-                "reason": "auth_quarantine", "raw": raw,
-            }),
-        )?;
-        let can_rotate = match target.accounts.after_limit()? {
-            Some(QuotaRoute::Switch) => true,
-            Some(QuotaRoute::Wait) => false,
-            None => target.accounts.profiles()?.iter().any(|p| {
-                p.provider == acct.provider
-                    && p.id != acct.id
-                    && deps
-                        .store
-                        .get_meta(&qk(&p.id))
-                        .ok()
-                        .flatten()
-                        .and_then(|v| v.parse::<i64>().ok())
-                        .is_none_or(|exp| exp <= now)
-            }),
-        };
-        if can_rotate {
-            return Ok(Next::Switch);
-        }
-    }
-    Ok(Next::Halt(detail))
 }
 
 fn make_partial_record(
@@ -319,10 +231,7 @@ pub(crate) fn run_reviewer_turn(
     }
     let diff = summarize_diff_for_audit(&raw_diff);
     let plan = plan_job::latest_converged_plan(deps, &task.id)?.map(|(p, _)| p);
-    let mut spec = task.spec.clone();
-    if post_audit::has_behavioral_red_unproven(receipt) {
-        spec.acceptance.push(BEHAVIORAL_RED_NOTE.to_string());
-    }
+    let spec = post_audit::spec_with_behavioral_red(&task.spec, receipt);
     let checklist = build_dual_checklist(&spec, deps.settings.mobile, plan.is_some());
     let conformance = plan.as_ref().map(|p| {
         analyze_plan_conformance(

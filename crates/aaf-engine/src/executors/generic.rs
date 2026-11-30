@@ -407,7 +407,12 @@ pub fn classify_generic_failure(
     if timed_out || exit_code == Some(0) {
         return (None, None);
     }
-    let cleaned = strip_aaf_notices(&strip_ansi_basic(tail));
+    let ansi_clean = aaf_domain::text::strip_ansi_escapes(tail);
+    let cleaned = if ansi_clean.contains('\r') {
+        strip_aaf_notices(&ansi_clean.replace('\r', ""))
+    } else {
+        strip_aaf_notices(&ansi_clean)
+    };
     let raw: String = cleaned.chars().take(RAW_ERROR_CHARS).collect();
     let json_status = extract_json_error_status(&cleaned);
     let lower = cleaned
@@ -469,36 +474,6 @@ fn extract_json_error_status(text: &str) -> Option<i64> {
         }
     }
     None
-}
-
-fn strip_ansi_basic(input: &str) -> String {
-    if !input.contains('\x1b') {
-        return input.to_string();
-    }
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    let _ = chars.by_ref().find(|n| ('@'..='~').contains(n));
-                }
-                Some(']') => {
-                    chars.next();
-                    while let Some(n) = chars.next() {
-                        if n == '\x07' || (n == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        } else if c != '\r' {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// Drops trailing `[aaf] ...` diagnostic lines appended after the child exited.

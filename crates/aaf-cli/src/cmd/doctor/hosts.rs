@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use aaf_domain::config::RepoConfig;
+use aaf_domain::config::{ProofFlow, RepoConfig, validate_flows};
 use aaf_domain::telegram::TelegramConfig;
 use aaf_engine::config::EffectiveConfig;
 use aaf_engine::executors::linux_sandbox::{self, LinuxIsolation};
@@ -350,7 +350,7 @@ pub(super) fn executors_summary(path_var: &std::ffi::OsStr) -> Result<String, St
 
 /// Read-only `.mcp.json` inline-secret hygiene summary.
 pub(super) fn mcp_hygiene(repo_root: &Path) -> Result<String, String> {
-    let report = aaf_engine::roles::inspect_mcp_servers(repo_root)?;
+    let report = aaf_engine::executors::inspect_mcp_servers(repo_root)?;
     if !report.present {
         return Ok("no .mcp.json".to_string());
     }
@@ -374,9 +374,9 @@ pub(super) fn check_mcp_mobile(root: &Path) -> Result<(), String> {
         .map_err(|_| "missing .mcp.json with mobile-mcp".to_string())?;
     let val: Value =
         serde_json::from_str(&text).map_err(|e| format!(".mcp.json is invalid JSON: {e}"))?;
-    let srv = val
-        .pointer("/mcpServers/mobile-mcp")
-        .ok_or_else(|| ".mcp.json does not configure mobile-mcp".to_string())?;
+    let srv = val.pointer("/mcpServers/mobile-mcp").ok_or_else(|| {
+        ".mcp.json does not configure mobile-mcp (and no [[proof.flows]] configured)".to_string()
+    })?;
     if srv
         .pointer("/env/MOBILEMCP_DISABLE_TELEMETRY")
         .and_then(Value::as_str)
@@ -385,6 +385,17 @@ pub(super) fn check_mcp_mobile(root: &Path) -> Result<(), String> {
         return Err(".mcp.json mobile-mcp lacks MOBILEMCP_DISABLE_TELEMETRY=\"1\"".to_string());
     }
     Ok(())
+}
+
+/// Validates configured `[[proof.flows]]` entries and verifies their scripts exist.
+pub(super) fn check_proof_flows_ready(root: &Path, flows: &[ProofFlow]) -> Result<usize, String> {
+    validate_flows(flows).map_err(|e| e.to_string())?;
+    for flow in flows {
+        if !root.join(&flow.script).is_file() {
+            return Err(format!("missing proof flow script {}", flow.script));
+        }
+    }
+    Ok(flows.len())
 }
 
 /// Checks GitHub board integration readiness when enabled for the repository.

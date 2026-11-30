@@ -1,4 +1,4 @@
-//! Shared sandbox, executor, and account acquisition helpers for `aaf sop` and `aaf plan`.
+//! Sandbox, executor, and account acquisition helpers for `aaf plan`.
 
 use std::path::Path;
 use std::sync::Arc;

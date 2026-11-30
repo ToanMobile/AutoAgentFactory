@@ -1,6 +1,6 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
-//! `aaf cockpit` approve TOCTOU: the head-lock approval is bound to the locked
-//! diff the reviewer was shown. Split out of `v32_cockpit_cli.rs` (600-line cap).
+//! Head-lock approve TOCTOU: the head-lock approval is bound to the locked
+//! diff the reviewer was shown (`eval_task_head_lock` preview -> `approve_and_regate`).
 
 #[path = "../src/ctx.rs"]
 mod ctx;
@@ -9,13 +9,6 @@ mod output;
 
 #[path = "../src/cmd"]
 mod cmd {
-    pub mod board {
-        pub mod store;
-    }
-    pub mod cockpit;
-    pub mod cockpit_actions;
-    pub mod handover;
-    pub mod scope;
     pub mod task_ops;
 }
 
@@ -27,14 +20,13 @@ use aaf_domain::config::RepoConfig;
 use aaf_domain::gate::LockStatus;
 use aaf_domain::ports::TaskStore;
 use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
-use aaf_engine::db::Db;
-use aaf_engine::gate::{GIT_TIMEOUT, base, head_lock};
+use aaf_engine::db::{Db, RoDbCache};
+use aaf_engine::gate::{GIT_TIMEOUT, GateError, base, head_lock};
 use aaf_engine::git::worktree;
 use tempfile::TempDir;
 
-use crate::cmd::cockpit::run_cockpit;
+use crate::cmd::task_ops::{ApproveOpError, approve_and_regate, eval_task_head_lock};
 use crate::ctx::Ctx;
-use crate::output::Exit;
 
 fn git(repo: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -64,7 +56,7 @@ fn fixture_ctx() -> (TempDir, Ctx) {
     let repo = root.join("repo");
     fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("README.md"), "cockpit fixture\n").unwrap();
+    fs::write(repo.join("README.md"), "toctou fixture\n").unwrap();
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "initial"]);
     let ctx = Ctx {
@@ -90,23 +82,7 @@ fn spec(desc: &str) -> ImmutableSpec {
 }
 
 #[test]
-fn cockpit_approve_refuses_when_locked_file_changes_during_confirm() {
-    use aaf_engine::db::RoDbCache;
-
-    struct MutatingConfirm(std::path::PathBuf, &'static [u8], bool);
-    impl std::io::Read for MutatingConfirm {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.2 {
-                return Ok(0);
-            }
-            self.2 = true;
-            fs::write(&self.0, self.1)?;
-            let n = buf.len().min(2);
-            buf[..n].copy_from_slice(&b"y\n"[..n]);
-            Ok(n)
-        }
-    }
-
+fn approve_refuses_when_locked_file_changes_after_preview() {
     let (_tmp, ctx) = fixture_ctx();
     let repo = ctx.cwd.clone();
     fs::create_dir_all(repo.join("tests")).unwrap();
@@ -127,14 +103,35 @@ fn cockpit_approve_refuses_when_locked_file_changes_during_confirm() {
         task.state = TaskState::Blocked;
         db.insert_task(&task).unwrap();
     }
+
     let ro = RoDbCache::new(ctx.data_dir.join("aaf.db"));
-    let mut rdr =
-        std::io::BufReader::new(MutatingConfirm(repo.join("tests/it.rs"), b"// v3\n", false));
-    let mut out = Vec::new();
-    cmd::cockpit_actions::action_approve(&ctx, &ro, "t-toctou", Some("alice"), &mut rdr, &mut out)
-        .unwrap();
-    let text = String::from_utf8(out).unwrap();
-    assert!(text.contains("lock_fp mismatch"), "{text}");
+    let ro_db = ro.open().unwrap().unwrap();
+    let (_, preview) = eval_task_head_lock(ro_db, "t-toctou", &ctx).unwrap();
+    assert!(!preview.locked_changes.is_empty());
+    assert!(!preview.lock_fp.is_empty());
+
+    // Mutate the locked file between preview/confirm and signing.
+    fs::write(repo.join("tests/it.rs"), "// v3\n").unwrap();
+
+    let db = Db::open(&ctx.data_dir.join("aaf.db")).unwrap();
+    let err = approve_and_regate(
+        &db,
+        &ctx,
+        "t-toctou",
+        "alice",
+        Some(&preview.lock_fp),
+        "approve",
+        "human",
+        1_700_000_001,
+    )
+    .err()
+    .unwrap();
+    assert!(
+        matches!(err, ApproveOpError::Gate(GateError::LockFpChanged)),
+        "expected LockFpChanged, got {err:?}"
+    );
+    assert!(!ctx.data_dir.join("approvals").exists());
+    assert_eq!(db.get_task("t-toctou").unwrap().state, TaskState::Blocked);
 
     let cfg = RepoConfig::default();
     let b = base::resolve(&repo, &cfg.gate.base_ref, GIT_TIMEOUT).unwrap();
@@ -143,23 +140,7 @@ fn cockpit_approve_refuses_when_locked_file_changes_during_confirm() {
 }
 
 #[test]
-fn cockpit_approve_refuses_when_base_ref_moves_during_confirm() {
-    use aaf_engine::db::RoDbCache;
-
-    struct MovingBaseConfirm(std::path::PathBuf, String, bool);
-    impl std::io::Read for MovingBaseConfirm {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.2 {
-                return Ok(0);
-            }
-            self.2 = true;
-            git(&self.0, &["merge", "--ff-only", &self.1]);
-            let n = buf.len().min(2);
-            buf[..n].copy_from_slice(&b"y\n"[..n]);
-            Ok(n)
-        }
-    }
-
+fn approve_refuses_when_base_ref_moves_after_preview() {
     let (_tmp, ctx) = fixture_ctx();
     let repo = ctx.cwd.clone();
     fs::create_dir_all(repo.join("tests")).unwrap();
@@ -192,12 +173,33 @@ fn cockpit_approve_refuses_when_base_ref_moves_during_confirm() {
     }
 
     let ro = RoDbCache::new(ctx.data_dir.join("aaf.db"));
-    let mut rdr = std::io::BufReader::new(MovingBaseConfirm(repo, c1, false));
-    let mut out = Vec::new();
-    cmd::cockpit_actions::action_approve(&ctx, &ro, "t-base", Some("alice"), &mut rdr, &mut out)
-        .unwrap();
-    let text = String::from_utf8(out).unwrap();
-    assert!(text.contains("lock_fp mismatch"), "{text}");
+    let ro_db = ro.open().unwrap().unwrap();
+    let (tree, preview) = eval_task_head_lock(ro_db, "t-base", &ctx).unwrap();
+    assert_eq!(tree, wt.path);
+    assert!(!preview.locked_changes.is_empty());
+
+    // Advance base ref between preview/confirm and signing.
+    git(&repo, &["merge", "--ff-only", &c1]);
+
+    let db = Db::open(&ctx.data_dir.join("aaf.db")).unwrap();
+    let err = approve_and_regate(
+        &db,
+        &ctx,
+        "t-base",
+        "alice",
+        Some(&preview.lock_fp),
+        "approve",
+        "human",
+        1_700_000_001,
+    )
+    .err()
+    .unwrap();
+    assert!(
+        matches!(err, ApproveOpError::Gate(GateError::LockFpChanged)),
+        "expected LockFpChanged, got {err:?}"
+    );
+    assert!(!ctx.data_dir.join("approvals").exists());
+    assert_eq!(db.get_task("t-base").unwrap().state, TaskState::Blocked);
 
     let cfg = RepoConfig::default();
     let b = base::resolve(&wt.path, &cfg.gate.base_ref, GIT_TIMEOUT).unwrap();
@@ -205,53 +207,8 @@ fn cockpit_approve_refuses_when_base_ref_moves_during_confirm() {
     assert_eq!(eval.status, LockStatus::Blocked);
 }
 
-/// Yields `lines` one by one, running `hook` right before line `at` is read.
-struct HookReader<F: FnMut()> {
-    lines: Vec<Vec<u8>>,
-    idx: usize,
-    pos: usize,
-    at: usize,
-    hook: Option<F>,
-}
-
-impl<F: FnMut()> std::io::Read for HookReader<F> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        use std::io::BufRead;
-        let n = {
-            let avail = self.fill_buf()?;
-            let n = avail.len().min(buf.len());
-            buf[..n].copy_from_slice(&avail[..n]);
-            n
-        };
-        self.consume(n);
-        Ok(n)
-    }
-}
-
-impl<F: FnMut()> std::io::BufRead for HookReader<F> {
-    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-        if self.idx == self.at
-            && let Some(mut hook) = self.hook.take()
-        {
-            hook();
-        }
-        Ok(self.lines.get(self.idx).map_or(&[][..], |l| &l[self.pos..]))
-    }
-
-    fn consume(&mut self, amt: usize) {
-        self.pos += amt;
-        if self
-            .lines
-            .get(self.idx)
-            .is_some_and(|l| self.pos >= l.len())
-        {
-            (self.idx, self.pos) = (self.idx + 1, 0);
-        }
-    }
-}
-
 #[test]
-fn a13_cockpit_approve_refuses_when_locked_diff_changes_after_preview() {
+fn a13_approve_refuses_when_locked_diff_changes_after_preview() {
     let (_tmp, ctx) = fixture_ctx();
     let repo = ctx.cwd.clone();
     fs::create_dir_all(repo.join("tests")).unwrap();
@@ -271,32 +228,39 @@ fn a13_cockpit_approve_refuses_when_locked_diff_changes_after_preview() {
         );
         db.insert_task(&task).unwrap();
     }
+
+    let ro = RoDbCache::new(ctx.data_dir.join("aaf.db"));
+    let ro_db = ro.open().unwrap().unwrap();
+    let (_, preview) = eval_task_head_lock(ro_db, "t-toctou", &ctx).unwrap();
+    assert!(!preview.locked_changes.is_empty());
+
     let it = repo.join("tests/it.rs");
-    let mut reader = HookReader {
-        lines: ["approve t-toctou bob\n", "y\n", "q\n"]
-            .iter()
-            .map(|l| l.as_bytes().to_vec())
-            .collect(),
-        idx: 0,
-        pos: 0,
-        at: 1,
-        hook: Some(|| fs::write(&it, "// v3 sneaked in after preview\n").unwrap()),
-    };
-    let mut out_buf: Vec<u8> = Vec::new();
-    let res = run_cockpit(&ctx, None, false, &mut reader, &mut out_buf).unwrap();
-    let out = String::from_utf8(out_buf).unwrap();
-    assert_eq!(res.exit, Exit::Ok);
-    assert!(out.contains("Confirm approve t-toctou [y/N]: "), "{out}");
+    fs::write(&it, "// v3 sneaked in after preview\n").unwrap();
+
+    let db = Db::open(&ctx.data_dir.join("aaf.db")).unwrap();
+    let err = approve_and_regate(
+        &db,
+        &ctx,
+        "t-toctou",
+        "bob",
+        Some(&preview.lock_fp),
+        "approve",
+        "human",
+        1_700_000_001,
+    )
+    .err()
+    .unwrap();
+    assert!(
+        matches!(err, ApproveOpError::Gate(GateError::LockFpChanged)),
+        "expected LockFpChanged, got {err:?}"
+    );
+    assert!(!ctx.data_dir.join("approvals").exists());
+
     let cfg = RepoConfig::default();
     let base_info = base::resolve(&repo, &cfg.gate.base_ref, GIT_TIMEOUT).unwrap();
     assert_eq!(
         head_lock::evaluate(&ctx.data_dir, &repo, &cfg, &base_info.diff_target).status,
         LockStatus::Blocked,
-        "approval signed a locked diff the reviewer never saw: {out}"
+        "approval signed a locked diff the reviewer never saw"
     );
-    assert!(
-        out.contains("locked diff changed since preview; run approve again"),
-        "{out}"
-    );
-    assert!(!out.contains("approved t-toctou"), "{out}");
 }

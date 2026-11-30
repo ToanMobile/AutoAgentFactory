@@ -119,26 +119,6 @@ jobs:
           tar -czf "dist/${PKG_DIR}.tar.gz" -C staging "${PKG_DIR}"
           ls -lh "dist/${PKG_DIR}.tar.gz"
 
-      - name: Package zip archive (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          TAG: ${{ needs.resolve.outputs.tag }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $Tag = $env:TAG
-          $Target = $env:TARGET
-          $PkgDir = "aaf-$Tag-$Target"
-          $StageDir = Join-Path "staging" $PkgDir
-          New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
-          New-Item -ItemType Directory -Path "dist" -Force | Out-Null
-          Copy-Item "target/$Target/release/aaf.exe" (Join-Path $StageDir "aaf.exe")
-          Copy-Item "target/$Target/release/aaf-hook.exe" (Join-Path $StageDir "aaf-hook.exe")
-          Copy-Item "LICENSE", "README.md" $StageDir
-          Compress-Archive -Path $StageDir -DestinationPath "dist/$PkgDir.zip" -Force
-          Get-Item "dist/$PkgDir.zip" | Format-List Name, Length
-
       - name: Upload target archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

@@ -5,6 +5,7 @@ use aaf_domain::event::{EventKind, FactoryEvent};
 use aaf_domain::gate::{GateStatus, GoldenScore, PostGateAuditRecord, Receipt, Severity};
 use aaf_domain::proof::ProofRecord;
 use aaf_domain::task::{Task, TaskState};
+use aaf_domain::text::one_line_ellipsis as one_line;
 use serde_json::Value;
 
 use super::html::HandoverProof;
@@ -250,15 +251,6 @@ pub(super) fn map_gate_commands(receipt: Option<&Receipt>) -> Vec<HandoverGateCo
             duration_ms: c.duration_ms,
         })
         .collect()
-}
-
-fn one_line(s: &str, max_chars: usize) -> String {
-    let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out: String = collapsed.chars().take(max_chars).collect();
-    if collapsed.chars().count() > max_chars {
-        out.push_str("...");
-    }
-    out
 }
 
 fn find_root_cause_in_text(text: &str) -> Option<String> {

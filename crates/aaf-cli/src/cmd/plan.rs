@@ -18,14 +18,16 @@ use aaf_engine::hook_settings;
 use aaf_engine::plan_mode::build_plan_prompt;
 use serde_json::json;
 
+mod exec_support;
+
 use super::board::store::{err, open_db, refuse_inside_agent_run, repo_root};
-use super::sop::exec_support::{
-    acquire_stage_account, build_exec_env, build_stage_run_config, host_sandbox_available,
-    stage_uses_custom_cmd,
-};
 use crate::cmd::run::run_executor_is_claude;
 use crate::ctx::{Ctx, SystemClock};
 use crate::output::{CmdError, CmdOutput, CmdResult, notice};
+use exec_support::{
+    acquire_stage_account, build_exec_env, build_stage_run_config, host_sandbox_available,
+    stage_uses_custom_cmd,
+};
 
 const PLAN_TIMEOUT_SECS: u64 = 600;
 const MAX_TITLE_CHARS: usize = 200;

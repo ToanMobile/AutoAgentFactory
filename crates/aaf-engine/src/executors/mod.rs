@@ -10,6 +10,9 @@ pub mod env;
 pub mod generic;
 pub mod linux_sandbox;
 pub mod macos_oauth_refresh;
+mod mcp_audit;
+#[cfg(test)]
+mod mcp_audit_tests;
 pub mod pty;
 pub mod reaper;
 pub mod registry;
@@ -37,6 +40,10 @@ pub use self::env::{
     validate_writable_caches,
 };
 use self::generic::GenericRunner;
+pub use self::mcp_audit::{
+    MAX_MCP_JSON_BYTES, MCP_CONFIG_REL, McpAuditReport, McpServerAudit, McpTransport,
+    inspect_mcp_servers,
+};
 use self::pty::{CommandSpec, DEFAULT_TAIL_BYTES, LineCallback, PtyOutput};
 #[cfg(test)]
 pub(crate) use self::sandbox::secondary_volume_temp_dir_in;

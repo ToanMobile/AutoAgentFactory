@@ -1,4 +1,4 @@
-//! Unified registry of 10 coding-agent CLIs with fallback routing and PATH inventory.
+//! Unified registry of 6 coding-agent CLIs with fallback routing and PATH inventory.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -75,7 +75,7 @@ pub struct ResolvedExecutor {
 
 const GEMINI_HEADLESS_ENV: &[(&str, &str)] = &[("GEMINI_CLI_TRUST_WORKSPACE", "true")];
 
-const BUILTIN_EXECUTORS: [CliDescriptor; 11] = [
+const BUILTIN_EXECUTORS: [CliDescriptor; 6] = [
     CliDescriptor {
         id: "claude",
         display_name: "Claude Code",
@@ -117,16 +117,6 @@ const BUILTIN_EXECUTORS: [CliDescriptor; 11] = [
         headless_env: &[],
     },
     CliDescriptor {
-        id: "cursor",
-        display_name: "Cursor CLI",
-        binaries: &["cursor-agent", "agent"],
-        hook_support: HookSupport::SandboxOnly,
-        supports_model_flag: true,
-        supports_effort_flag: false,
-        supports_read_only_flag: false,
-        headless_env: &[],
-    },
-    CliDescriptor {
         id: "antigravity",
         display_name: "Antigravity CLI",
         binaries: &["agy", "antigravity"],
@@ -146,49 +136,9 @@ const BUILTIN_EXECUTORS: [CliDescriptor; 11] = [
         supports_read_only_flag: true,
         headless_env: &[],
     },
-    CliDescriptor {
-        id: "codebuddy",
-        display_name: "CodeBuddy CLI",
-        binaries: &["codebuddy"],
-        hook_support: HookSupport::SandboxOnly,
-        supports_model_flag: true,
-        supports_effort_flag: false,
-        supports_read_only_flag: false,
-        headless_env: &[],
-    },
-    CliDescriptor {
-        id: "kimi",
-        display_name: "Kimi Code",
-        binaries: &["kimi"],
-        hook_support: HookSupport::SandboxOnly,
-        supports_model_flag: true,
-        supports_effort_flag: false,
-        supports_read_only_flag: false,
-        headless_env: &[],
-    },
-    CliDescriptor {
-        id: "pi",
-        display_name: "Pi Agent CLI",
-        binaries: &["pi"],
-        hook_support: HookSupport::SandboxOnly,
-        supports_model_flag: true,
-        supports_effort_flag: true,
-        supports_read_only_flag: false,
-        headless_env: &[],
-    },
-    CliDescriptor {
-        id: "deepseek",
-        display_name: "DeepSeek Harness",
-        binaries: &["deepseek-harness", "dsh"],
-        hook_support: HookSupport::SandboxOnly,
-        supports_model_flag: true,
-        supports_effort_flag: false,
-        supports_read_only_flag: false,
-        headless_env: &[],
-    },
 ];
 
-/// Returns all 11 built-in coding-agent CLI descriptors in canonical order.
+/// Returns all 6 built-in coding-agent CLI descriptors in canonical order.
 pub fn builtin_executors() -> &'static [CliDescriptor] {
     &BUILTIN_EXECUTORS
 }
@@ -341,24 +291,6 @@ pub fn build_headless_argv_confined(
             argv.push("--".to_string());
             argv.push(prompt.to_string());
         }
-        "kimi" => {
-            argv.push("--print".to_string());
-            if let Some(m) = clean_model {
-                argv.extend(["--model".to_string(), m.to_string()]);
-            }
-            argv.push("-p".to_string());
-            argv.push(prompt.to_string());
-        }
-        "pi" => {
-            if let Some(m) = clean_model {
-                argv.extend(["--model".to_string(), m.to_string()]);
-            }
-            if let Some(e) = clean_effort {
-                argv.extend(["--thinking".to_string(), e.to_string()]);
-            }
-            argv.push("-p".to_string());
-            argv.push(prompt.to_string());
-        }
         "antigravity" => {
             argv.push("--disable-slash-commands".to_string());
             if read_only {
@@ -401,13 +333,6 @@ pub fn build_headless_argv_confined(
                 argv.extend(["--reasoning-effort".to_string(), e.to_string()]);
             }
             argv.push(format!("--single={prompt}"));
-        }
-        "cursor" | "codebuddy" | "deepseek" => {
-            if let Some(m) = clean_model {
-                argv.extend(["--model".to_string(), m.to_string()]);
-            }
-            argv.push("-p".to_string());
-            argv.push(prompt.to_string());
         }
         _ => {
             if desc.supports_model_flag
@@ -503,7 +428,7 @@ pub(super) fn resolve_generic_template(
     .map_err(PortError::Invalid)
 }
 
-/// Discovers which of the 11 built-in coding-agent CLIs are installed on `path_var`
+/// Discovers which of the 6 built-in coding-agent CLIs are installed on `path_var`
 /// (plus well-known per-user install paths under `home`), using purely filesystem lookups.
 pub fn discover_inventory_with_home(
     path_var: &OsStr,
@@ -525,7 +450,7 @@ pub fn discover_inventory_with_home(
         .collect()
 }
 
-/// Discovers which of the 11 built-in coding-agent CLIs are installed on `path_var`
+/// Discovers which of the 6 built-in coding-agent CLIs are installed on `path_var`
 /// using purely filesystem lookups (no subprocesses spawned).
 pub fn discover_inventory(path_var: &OsStr) -> Vec<InstalledExecutor> {
     discover_inventory_with_home(path_var, None)

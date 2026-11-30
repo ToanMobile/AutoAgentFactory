@@ -338,13 +338,7 @@ pub fn run_split(args: &SplitArgs, ctx: &Ctx) -> CmdResult {
 }
 
 /// Proactively splits eligible `Ready` root tasks in `deps.settings.repo_root`
-/// before `factory::run_with_audit` starts.
-#[allow(dead_code)]
-pub(crate) fn run_auto_split(deps: &Deps) -> Result<AutoSplitOutcome, CmdError> {
-    run_auto_split_with_stop(deps, &|| false)
-}
-
-/// [`run_auto_split`] with a cooperative stop predicate checked between tasks.
+/// before `factory::run_with_audit` starts, checking `should_stop` between tasks.
 pub(crate) fn run_auto_split_with_stop(
     deps: &Deps,
     should_stop: &dyn Fn() -> bool,

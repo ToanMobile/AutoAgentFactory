@@ -73,7 +73,6 @@ pub(super) fn handle_route(
             let st = query_non_empty(req, "state");
             write_backend_result(stream, backend.board_json(st));
         }
-        Route::SopRuns => write_backend_result(stream, backend.sop_runs_json()),
         Route::TaskDetail(id) => with_task_id(stream, &id, |id| backend.task_detail_json(id)),
         Route::TaskDiff(id) => with_task_id(stream, &id, |id| backend.task_diff_json(id)),
         Route::TaskPipeline(id) => with_task_id(stream, &id, |id| backend.task_pipeline_json(id)),

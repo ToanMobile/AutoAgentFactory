@@ -2,17 +2,15 @@
 //! V3.2 Phase 1 self-healing, structured 5xx/overloaded detection, transient
 //! backoff, and `max_open_review` queue-brake integration tests.
 
+mod common_fakes;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aaf_domain::account::{AccountProfile, ProviderKind};
 use aaf_domain::config::RepoConfig;
-use aaf_domain::gate::{
-    GateMode, GateStatus, HeadLockReport, LockStatus, RECEIPT_SCHEMA_VERSION, Receipt,
-    StoreComplianceReport,
-};
 use aaf_domain::ports::{
     AgentOutcome, AgentRequest, AgentRunner, Clock, InfraFailure, InfraKind, LimitHit, PortResult,
     TaskStore,
@@ -21,11 +19,13 @@ use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
 use aaf_engine::db::Db;
 use aaf_engine::executors::claude::parse_stream;
 use aaf_engine::factory::{
-    AccountPool, Deps, GateRunner, GitOps, Grant, Hooks, Integration, MAX_TRANSIENT_BACKOFF_SECS,
-    MAX_TRANSIENT_RETRIES, Mode, Notifier, Settings, run, transient_backoff_secs,
+    AccountPool, Deps, Grant, Hooks, MAX_TRANSIENT_BACKOFF_SECS, MAX_TRANSIENT_RETRIES, Mode, run,
+    transient_backoff_secs,
 };
-use aaf_engine::git::{MergeOutcome, PrOutcome, TaskWorktree};
-use aaf_engine::webhook::WebhookEvent;
+use common_fakes::{
+    AtomicClock, ClearGate, MemGit, RecordingNotifier, default_settings, hooks_once,
+    ok_outcome_with,
+};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -131,21 +131,6 @@ fn transient_backoff_secs_stays_within_1_to_60() {
 
 // ---- deterministic fakes for scheduler tests ------------------------------
 
-struct FakeClock(AtomicI64);
-impl FakeClock {
-    fn new(start: i64) -> Self {
-        Self(AtomicI64::new(start))
-    }
-    fn advance(&self, secs: i64) {
-        self.0.fetch_add(secs, Ordering::SeqCst);
-    }
-}
-impl Clock for FakeClock {
-    fn now(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
 struct FakeLease {
     id: String,
     leased: Arc<Mutex<HashSet<String>>>,
@@ -204,132 +189,6 @@ impl AccountPool for FakePool {
 }
 
 #[derive(Default)]
-struct FakeNotifier(Mutex<Vec<WebhookEvent>>);
-impl Notifier for FakeNotifier {
-    fn notify(&self, event: &WebhookEvent) -> Result<bool, String> {
-        self.0.lock().unwrap().push(event.clone());
-        Ok(false)
-    }
-}
-
-struct FakeGit {
-    base: PathBuf,
-    merged: Mutex<HashSet<String>>,
-}
-impl FakeGit {
-    fn new(base: PathBuf) -> Self {
-        Self {
-            base,
-            merged: Mutex::default(),
-        }
-    }
-    fn mark_merged(&self, task_id: &str) {
-        self.merged.lock().unwrap().insert(task_id.to_string());
-    }
-}
-impl GitOps for FakeGit {
-    fn task_worktree(&self, task_id: &str) -> PortResult<TaskWorktree> {
-        Ok(TaskWorktree {
-            path: self.base.join(task_id),
-            branch: format!("aaf/{task_id}"),
-        })
-    }
-    fn commit_all(&self, _: &TaskWorktree, _: &str) -> PortResult<()> {
-        Ok(())
-    }
-    fn has_changes(&self, _: &TaskWorktree) -> PortResult<bool> {
-        Ok(true)
-    }
-    fn diff(&self, _: &TaskWorktree) -> PortResult<String> {
-        Ok("+ok\n".to_string())
-    }
-    fn integrate(&self, task_ids: &[String]) -> PortResult<Integration> {
-        Ok(Integration {
-            tree: TaskWorktree {
-                path: self.base.join("batch"),
-                branch: "aaf/batch".to_string(),
-            },
-            merged: task_ids.to_vec(),
-            conflicted: Vec::new(),
-        })
-    }
-    fn discard(&self, _: &Integration) -> PortResult<()> {
-        Ok(())
-    }
-    fn rebase(&self, _: &TaskWorktree) -> PortResult<Vec<String>> {
-        Ok(Vec::new())
-    }
-    fn base_sha(&self) -> PortResult<String> {
-        Ok("base0".to_string())
-    }
-    fn merge(
-        &self,
-        _: &TaskWorktree,
-        _: &dyn Fn(&Path) -> Result<bool, String>,
-    ) -> PortResult<MergeOutcome> {
-        Ok(MergeOutcome::Merged {
-            new_base_sha: "base1".to_string(),
-        })
-    }
-    fn open_pr(
-        &self,
-        _: &TaskWorktree,
-        _: &str,
-        _: &Receipt,
-        _: Option<&str>,
-    ) -> PortResult<PrOutcome> {
-        Ok(PrOutcome::Skipped {
-            reason: "fake".to_string(),
-        })
-    }
-    fn fetch_base(&self) -> PortResult<()> {
-        Ok(())
-    }
-    fn is_merged(&self, task_id: &str) -> PortResult<bool> {
-        Ok(self.merged.lock().unwrap().contains(task_id))
-    }
-    fn cleanup(&self, _: &str) -> PortResult<()> {
-        Ok(())
-    }
-}
-
-struct ClearGate;
-impl GateRunner for ClearGate {
-    fn run(&self, tree: &Path) -> PortResult<Receipt> {
-        Ok(Receipt {
-            schema_version: RECEIPT_SCHEMA_VERSION,
-            repo_root: tree.to_string_lossy().into_owned(),
-            tree_fp: "git-tree:clear".to_string(),
-            head_sha: None,
-            base_sha: None,
-            mode: GateMode::Scoped,
-            status: GateStatus::Clear,
-            reasons: Vec::new(),
-            config_hash: String::new(),
-            commands: Vec::new(),
-            static_findings: Vec::new(),
-            suppressions: 0,
-            head_lock: HeadLockReport {
-                status: LockStatus::Clear,
-                lock_fp: String::new(),
-                locked_changes: Vec::new(),
-                approval: None,
-            },
-            store_compliance: StoreComplianceReport::not_applicable(),
-            created_at: 0,
-        })
-    }
-    fn head_lock(&self, _: &Path) -> PortResult<HeadLockReport> {
-        Ok(HeadLockReport {
-            status: LockStatus::Clear,
-            lock_fp: String::new(),
-            locked_changes: Vec::new(),
-            approval: None,
-        })
-    }
-}
-
-#[derive(Default)]
 struct ScriptedRunner {
     outcomes: Mutex<HashMap<String, VecDeque<AgentOutcome>>>,
 }
@@ -358,16 +217,7 @@ impl AgentRunner for ScriptedRunner {
 }
 
 fn ok_outcome() -> AgentOutcome {
-    AgentOutcome {
-        exit_code: Some(0),
-        timed_out: false,
-        final_text: "done".to_string(),
-        tokens_in: 10,
-        tokens_out: 5,
-        limit_hit: None,
-        infra: None,
-        log_tail: String::new(),
-    }
+    ok_outcome_with("done", 10, 5)
 }
 
 fn infra_outcome(kind: InfraKind, raw: &str) -> AgentOutcome {
@@ -385,11 +235,11 @@ fn infra_outcome(kind: InfraKind, raw: &str) -> AgentOutcome {
 struct TestWorld {
     tmp: TempDir,
     db: Db,
-    clock: Arc<FakeClock>,
+    clock: Arc<AtomicClock>,
     pool: Arc<FakePool>,
-    git: Arc<FakeGit>,
+    git: Arc<MemGit>,
     runner: Arc<ScriptedRunner>,
-    notifier: Arc<FakeNotifier>,
+    notifier: Arc<RecordingNotifier>,
     repo: RepoConfig,
     max_parallel: u32,
     auto_merge: bool,
@@ -399,11 +249,17 @@ impl TestWorld {
     fn new(accounts: &[&str]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let db = Db::open(&tmp.path().join("aaf.db")).unwrap();
+        let git = MemGit::new(tmp.path().join("wt"))
+            .with_wt_prefix("")
+            .with_create_dirs(false)
+            .with_diff("+ok\n")
+            .with_open_pr_skipped(true)
+            .arc();
         Self {
-            git: Arc::new(FakeGit::new(tmp.path().join("wt"))),
+            git,
             tmp,
             db,
-            clock: Arc::new(FakeClock::new(10_000)),
+            clock: AtomicClock::arc(10_000),
             pool: Arc::new(FakePool::new(accounts)),
             runner: Arc::default(),
             notifier: Arc::default(),
@@ -430,27 +286,23 @@ impl TestWorld {
     }
 
     fn deps(&self) -> Deps {
+        let mut settings = default_settings(
+            REPO,
+            self.repo.clone(),
+            self.tmp.path().to_path_buf(),
+            PathBuf::from("/fake/home"),
+        );
+        settings.max_parallel = self.max_parallel;
+        settings.auto_merge = self.auto_merge;
         Deps {
             store: Arc::new(self.db.clone()),
             clock: self.clock.clone(),
             runner: self.runner.clone(),
             accounts: self.pool.clone(),
             git: self.git.clone(),
-            gate: Arc::new(ClearGate),
+            gate: Arc::new(ClearGate::default()),
             notifier: self.notifier.clone(),
-            settings: Settings {
-                repo_root: REPO.to_string(),
-                repo: self.repo.clone(),
-                max_parallel: self.max_parallel,
-                auto_merge: self.auto_merge,
-                sandboxed: false,
-                hook_required: false,
-                agent_path: Default::default(),
-                mobile: false,
-                data_dir: self.tmp.path().to_path_buf(),
-                home: PathBuf::from("/fake/home"),
-                owner_github_allowlist: Vec::new(),
-            },
+            settings,
         }
     }
 }
@@ -578,10 +430,7 @@ fn queue_brake_caps_open_review_and_resumes_after_sweep_merge() {
         world.add_ready(id);
     }
 
-    let hooks_once = Hooks {
-        idle: &|| false,
-        reap: &|_| Ok(()),
-    };
+    let hooks_once = hooks_once();
     let first = run(&world.deps(), Mode::Once, &hooks_once).unwrap();
     assert_eq!(first.review.len(), 2, "{first:?}");
     assert_eq!(first.agent_runs, 2);

@@ -15,9 +15,9 @@ pub(super) use watch::InfraWatch;
 use watch::classify_auditor_log_tail;
 
 use super::adapters::provider_for;
-use super::audit_backend::{AuditBackend, audit_cmd_is_claude};
+use super::audit_backend::{AuditBackend, audit_accounts, audit_cmd_is_claude};
 use super::git_real::COMMIT_DEFERRED;
-use super::ports::{AccountPool, Grant};
+use super::ports::{AccountPool, Grant, IntegrationGuard};
 use super::stage_router::StageTarget;
 use super::worker::{self, Next};
 use super::{Deps, unblock};
@@ -85,7 +85,7 @@ pub(crate) fn run_auditor_turn(
     let custom_cmd = deps.settings.repo.cross_audit.executor_cmd.trim();
     let hook_required = audit_backend.map_or(deps.settings.hook_required, |a| a.hook_required)
         || (!custom_cmd.is_empty() && audit_cmd_is_claude(custom_cmd));
-    let accounts: &dyn AccountPool = audit_backend.map_or(&*deps.accounts, |a| &*a.accounts);
+    let accounts = audit_accounts(deps, audit_backend);
     let runner = audit_backend.map_or(&*deps.runner, |a| &*a.runner);
     let provider = audit_backend.map_or_else(
         || provider_for(&deps.settings.repo.run.executor),
@@ -321,6 +321,52 @@ pub(super) fn halt_message(task_id: &str, what: &str, infra: &InfraFailure, fix:
     )
 }
 
+/// Runs `f` inside an ephemeral clean integration worktree based on `base`.
+pub(super) fn with_clean_tree<T>(
+    deps: &Deps,
+    f: impl FnOnce(&TaskWorktree) -> PortResult<T>,
+) -> PortResult<T> {
+    let clean = IntegrationGuard::acquire(&*deps.git, &[])?;
+    f(&clean.integration().tree)
+}
+
+/// Maps a non-switched infrastructure failure to [`Next::RetryAfter`]
+/// (network / OAuth host refresh) or [`Next::Halt`].
+pub(super) fn non_auth_infra_next(
+    deps: &Deps,
+    task_id: &str,
+    grant: &Grant,
+    infra: &InfraFailure,
+) -> Next {
+    let (what, fix) = infra_words(grant, infra);
+    let detail = halt_message(task_id, what, infra, &fix);
+    if matches!(infra.kind, InfraKind::Network | InfraKind::OAuthRefreshed) {
+        Next::RetryAfter {
+            until: deps.now(),
+            attempt: 1,
+            detail,
+            oauth_refreshed: infra.kind == InfraKind::OAuthRefreshed,
+        }
+    } else {
+        Next::Halt(detail)
+    }
+}
+
+/// Quarantines refused auth accounts and rotates when another account is
+/// eligible; otherwise delegates to [`non_auth_infra_next`].
+pub(super) fn infra_next_with(
+    deps: &Deps,
+    task_id: &str,
+    grant: &Grant,
+    accounts: &dyn AccountPool,
+    infra: &InfraFailure,
+) -> PortResult<Next> {
+    if infra.kind == InfraKind::Auth && switch_after_auth(deps, task_id, grant, accounts, infra)? {
+        return Ok(Next::Switch);
+    }
+    Ok(non_auth_infra_next(deps, task_id, grant, infra))
+}
+
 /// The agent CLI could not work for its account or network: the task goes
 /// back to Ready without a ladder step (no note, no cycle, no failed root).
 /// Network failures return [`Next::RetryAfter`]. Auth failures quarantine the
@@ -333,7 +379,7 @@ pub(super) fn halt_on_infra_with(
     accounts: &dyn AccountPool,
     infra: &InfraFailure,
 ) -> PortResult<Next> {
-    let (what, fix) = infra_words(grant, infra);
+    let (what, _) = infra_words(grant, infra);
     let raw = unblock::one_line(&infra.raw, 300);
     deps.move_to(
         task_id,
@@ -341,19 +387,7 @@ pub(super) fn halt_on_infra_with(
         None,
         &format!("agent CLI failed: {what} ({raw}); not counted as an attempt"),
     )?;
-    let detail = halt_message(task_id, what, infra, &fix);
-    if infra.kind == InfraKind::Auth && switch_after_auth(deps, task_id, grant, accounts, infra)? {
-        return Ok(Next::Switch);
-    }
-    if matches!(infra.kind, InfraKind::Network | InfraKind::OAuthRefreshed) {
-        return Ok(Next::RetryAfter {
-            until: deps.now(),
-            attempt: 1,
-            detail,
-            oauth_refreshed: infra.kind == InfraKind::OAuthRefreshed,
-        });
-    }
-    Ok(Next::Halt(detail))
+    infra_next_with(deps, task_id, grant, accounts, infra)
 }
 
 /// O12-R10-2 / Plan v3 auth quarantine: a login refused on one account says

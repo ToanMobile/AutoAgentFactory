@@ -19,7 +19,7 @@ use serde_json::json;
 use super::adapters::provider_for;
 use super::audit_backend::{self, AuditBackend};
 use super::audit_turn::{after_commit_failure, commit_earlier_attempt, note_no_change_reason};
-pub(super) use super::audit_turn::{halt_message, halt_on_infra_with, infra_words};
+pub(super) use super::audit_turn::{halt_on_infra_with, infra_words};
 use super::ports::{AccountPool, Grant};
 pub(crate) use super::prompt::PLAN_EXECUTOR;
 use super::prompt::sandbox_policy_for;

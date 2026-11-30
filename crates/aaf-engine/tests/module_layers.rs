@@ -34,7 +34,6 @@ const ALLOWED: &[(&str, &str)] = &[
     ("plan_debate", "gate"),
     ("pr_ops", "config db gate git proof throttle"),
     ("proof", "config confine_core executors"),
-    ("roles", "executors"),
     ("skills", "config"),
     ("split", "db factory git throttle"),
     ("telegram", "git watch webhook"),
@@ -276,7 +275,7 @@ fn push_module_ident(ident: &str, out: &mut BTreeSet<String>) {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
     {
         let canonical = match ident {
-            "handover_dual" | "handover_export" => "handover",
+            "handover_dual" => "handover",
             other => other,
         };
         out.insert(canonical.to_string());
@@ -569,7 +568,7 @@ mod inline_tests {
 #[cfg(test)]
 use crate::{test_only_a, test_only_b::Thing};
 use crate::after_mod::Visible;
-pub fn work() { let _ = (crate::handover_dual::x(), crate::handover_export::y()); }
+pub fn work() { let _ = crate::handover_dual::x(); }
 "##;
     let refs: Vec<String> = crate_refs(&production_code(src)).into_iter().collect();
     assert_eq!(refs, ["after_mod", "handover"]);

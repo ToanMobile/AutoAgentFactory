@@ -290,11 +290,6 @@ pub(super) fn read_task_pipeline(db: &Db, task_id: &str) -> Result<Value, String
     serde_json::to_value(pipe).map_err(s_err)
 }
 
-pub(super) fn read_sop_runs(ctx: &Ctx) -> Result<Value, String> {
-    let runs = aaf_engine::telemetry::list_sop_runs(&ctx.data_dir, 50);
-    Ok(json!({ "runs": runs }))
-}
-
 pub(super) fn parse_and_format_comments(
     action: &str,
     base_note: &str,

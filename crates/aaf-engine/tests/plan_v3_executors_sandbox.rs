@@ -60,16 +60,7 @@ fn has3(argv: &[String], a: &str, b: &str, c: &str) -> bool {
 #[test]
 fn build_runner_with_resolves_builtin_clis_when_executor_cmd_is_empty() {
     let tmp = TempDir::new().unwrap();
-    for bin in [
-        "codex",
-        "gemini",
-        "opencode",
-        "cursor-agent",
-        "dsh",
-        "codebuddy",
-        "kimi",
-        "pi",
-    ] {
+    for bin in ["codex", "gemini", "opencode", "grok", "agy"] {
         fake_bin(tmp.path(), bin);
     }
     let path_str = tmp.path().to_string_lossy().into_owned();
@@ -77,16 +68,7 @@ fn build_runner_with_resolves_builtin_clis_when_executor_cmd_is_empty() {
         parent_env: vec![("PATH".to_string(), path_str)],
         ..ExecEnv::default()
     };
-    for exec in [
-        "codex",
-        "gemini",
-        "opencode",
-        "cursor",
-        "deepseek",
-        "codebuddy",
-        "kimi",
-        "pi",
-    ] {
+    for exec in ["codex", "gemini", "opencode", "grok", "antigravity"] {
         let cfg = RunConfig {
             executor: exec.to_string(),
             executor_cmd: Vec::new(),

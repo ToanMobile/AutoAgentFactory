@@ -3,6 +3,7 @@
 //! `worktree::remove` safety, `cleanup_verified_merged`, `sweep_squash_merged`,
 //! and `verify_squash_merges` `--limit 100` saturation fallback.
 
+mod common_fakes;
 #[path = "git_support.rs"]
 mod support;
 
@@ -14,107 +15,25 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use aaf_domain::account::AccountProfile;
 use aaf_domain::blocked::BlockedReason;
-use aaf_domain::budget::RootBudget;
 use aaf_domain::config::RepoConfig;
-use aaf_domain::event::{EventKind, FactoryEvent};
-use aaf_domain::gate::{
-    GateMode, GateStatus, HeadLockReport, LockStatus, RECEIPT_SCHEMA_VERSION, Receipt,
-    StoreComplianceReport,
-};
+use aaf_domain::event::EventKind;
+use aaf_domain::gate::Receipt;
 use aaf_domain::ports::{
-    AgentOutcome, AgentRequest, AgentRunner, BudgetStore, Clock, ClosedFingerprint, EventSink,
-    FingerprintStore, KvStore, LimitHit, META_CONSECUTIVE_ROOT_FAILS, PortError, PortResult,
-    RunStore, TaskStore,
+    EventSink, FingerprintStore, KvStore, META_CONSECUTIVE_ROOT_FAILS, PortError, PortResult,
+    TaskStore,
 };
-use aaf_domain::run::{RunFinish, RunRecord};
 use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
 use aaf_engine::db::{Db, complete_review_task};
-use aaf_engine::factory::{
-    AccountPool, Deps, GateRunner, GitOps, Grant, Hooks, Integration, Mode, Notifier, RealGit,
-    Settings, Store, resolve_base, run,
-};
+use aaf_engine::factory::{Deps, GitOps, Integration, Mode, RealGit, Store, resolve_base, run};
 use aaf_engine::git::{GitError, MergeOutcome, PrOutcome, TaskWorktree};
 use aaf_engine::process::{CommandOutput, CommandRunner};
-use aaf_engine::webhook::WebhookEvent;
+use common_fakes::{
+    AtomicClock, ClearGate, NoopNotifier, RejectingRunner, StaticAccounts, default_settings,
+    fwd_field, git_const, hooks_once, impl_non_task_store_forwarders,
+};
 use serde_json::json;
 use support::{Fixture, commit_file, git};
-
-struct FixedClock(i64);
-impl Clock for FixedClock {
-    fn now(&self) -> i64 {
-        self.0
-    }
-}
-
-struct NullDeps;
-impl Notifier for NullDeps {
-    fn notify(&self, _: &WebhookEvent) -> Result<bool, String> {
-        Ok(false)
-    }
-}
-impl AccountPool for NullDeps {
-    fn acquire(&self) -> PortResult<Option<Grant>> {
-        Ok(Some(Grant::new(None, None)))
-    }
-    fn report_limit(&self, _: &str, _: &LimitHit) -> PortResult<()> {
-        Ok(())
-    }
-    fn profiles(&self) -> PortResult<Vec<AccountProfile>> {
-        Ok(Vec::new())
-    }
-}
-impl AgentRunner for NullDeps {
-    fn run(&self, _: &AgentRequest) -> PortResult<AgentOutcome> {
-        Err(PortError::Invalid("unexpected agent run".into()))
-    }
-}
-impl GateRunner for NullDeps {
-    fn run(&self, tree: &Path) -> PortResult<Receipt> {
-        Ok(Receipt {
-            schema_version: RECEIPT_SCHEMA_VERSION,
-            repo_root: tree.display().to_string(),
-            tree_fp: "fp".into(),
-            head_sha: None,
-            base_sha: None,
-            mode: GateMode::Scoped,
-            status: GateStatus::Clear,
-            reasons: Vec::new(),
-            config_hash: "cfg".into(),
-            commands: Vec::new(),
-            static_findings: Vec::new(),
-            suppressions: 0,
-            head_lock: HeadLockReport {
-                status: LockStatus::Clear,
-                lock_fp: String::new(),
-                locked_changes: Vec::new(),
-                approval: None,
-            },
-            store_compliance: StoreComplianceReport::not_applicable(),
-            created_at: 0,
-        })
-    }
-    fn head_lock(&self, _: &Path) -> PortResult<HeadLockReport> {
-        Ok(HeadLockReport {
-            status: LockStatus::Clear,
-            lock_fp: String::new(),
-            locked_changes: Vec::new(),
-            approval: None,
-        })
-    }
-}
-
-macro_rules! fwd {
-    ($(fn $name:ident(&self $(, $a:ident: $t:ty)*) -> $ret:ty;)*) => {
-        $(fn $name(&self $(, $a: $t)*) -> $ret { self.inner.$name($($a),*) })*
-    };
-}
-macro_rules! git_const {
-    ($(fn $name:ident(&self $(, _: $t:ty)*) -> $ret:ty => $body:expr;)*) => {
-        $(fn $name(&self $(, _: $t)*) -> $ret { $body })*
-    };
-}
 
 /// Flips `race_task_id` from `Review -> Gating` inside the first `get_task`
 /// observing `Review`, returning the pre-flip `Review` snapshot to simulate
@@ -136,7 +55,8 @@ impl TaskStore for RacingStore {
         }
         Ok(task)
     }
-    fwd! {
+    fwd_field! {
+        inner;
         fn insert_task(&self, task: &Task) -> PortResult<()>;
         fn list_tasks(&self, repo: Option<&str>, state: Option<TaskState>) -> PortResult<Vec<Task>>;
         fn set_state(&self, id: &str, s: TaskState, b: Option<&BlockedReason>, now: i64) -> PortResult<()>;
@@ -149,42 +69,7 @@ impl TaskStore for RacingStore {
         fn children_of(&self, parent_id: &str) -> PortResult<Vec<Task>>;
     }
 }
-impl BudgetStore for RacingStore {
-    fwd! {
-        fn put_budget(&self, b: &RootBudget) -> PortResult<()>;
-        fn get_budget(&self, id: &str) -> PortResult<RootBudget>;
-        fn add_usage(&self, id: &str, tok: u64, secs: u64, cyc: u32) -> PortResult<RootBudget>;
-        fn set_frozen(&self, id: &str, frozen: bool) -> PortResult<()>;
-    }
-}
-impl RunStore for RacingStore {
-    fwd! {
-        fn insert_run(&self, run: &RunRecord) -> PortResult<()>;
-        fn finish_run(&self, id: &str, finish: &RunFinish) -> PortResult<()>;
-        fn runs_for_task(&self, task_id: &str) -> PortResult<Vec<RunRecord>>;
-        fn tokens_since(&self, account_id: &str, since: i64) -> PortResult<u64>;
-    }
-}
-impl EventSink for RacingStore {
-    fwd! {
-        fn emit(&self, ev: &FactoryEvent) -> PortResult<i64>;
-        fn events_for_task(&self, id: &str, limit: u32) -> PortResult<Vec<FactoryEvent>>;
-    }
-}
-impl KvStore for RacingStore {
-    fwd! {
-        fn get_meta(&self, key: &str) -> PortResult<Option<String>>;
-        fn set_meta(&self, key: &str, value: &str) -> PortResult<()>;
-    }
-}
-impl FingerprintStore for RacingStore {
-    fwd! {
-        fn record_closed(&self, closed: &ClosedFingerprint) -> PortResult<()>;
-        fn find_closed_since(&self, fp: &str, repo: &str, since: i64) -> PortResult<Option<ClosedFingerprint>>;
-        fn find_open_task(&self, fp: &str, repo: &str) -> PortResult<Option<String>>;
-    }
-}
-impl Store for RacingStore {}
+impl_non_task_store_forwarders!(RacingStore, inner);
 
 struct SquashFakeGit {
     wt_root: PathBuf,
@@ -259,25 +144,18 @@ fn make_review_task(repo: &Path, id: &str, fp: Option<&str>) -> Task {
 fn test_deps(repo: &Path, data_dir: &Path, store: Arc<dyn Store>, git: Arc<dyn GitOps>) -> Deps {
     Deps {
         store,
-        clock: Arc::new(FixedClock(1_700_000_100)),
-        runner: Arc::new(NullDeps),
-        accounts: Arc::new(NullDeps),
+        clock: AtomicClock::arc(1_700_000_100),
+        runner: Arc::new(RejectingRunner),
+        accounts: Arc::new(StaticAccounts::empty()),
         git,
-        gate: Arc::new(NullDeps),
-        notifier: Arc::new(NullDeps),
-        settings: Settings {
-            repo_root: repo.to_string_lossy().into_owned(),
-            repo: RepoConfig::default(),
-            max_parallel: 1,
-            auto_merge: false,
-            sandboxed: false,
-            hook_required: false,
-            agent_path: std::ffi::OsString::new(),
-            mobile: false,
-            data_dir: data_dir.to_path_buf(),
-            home: data_dir.to_path_buf(),
-            owner_github_allowlist: Vec::new(),
-        },
+        gate: Arc::new(ClearGate::default()),
+        notifier: Arc::new(NoopNotifier),
+        settings: default_settings(
+            repo.to_string_lossy(),
+            RepoConfig::default(),
+            data_dir.to_path_buf(),
+            data_dir.to_path_buf(),
+        ),
     }
 }
 
@@ -392,11 +270,7 @@ fn c1_4_sweep_squash_merged_cas_protects_concurrent_review_to_gating_rework() {
         remove_called: AtomicBool::new(false),
     });
     let deps = test_deps(&repo, &data, racing, Arc::clone(&git) as Arc<dyn GitOps>);
-    let hooks = Hooks {
-        idle: &|| false,
-        reap: &|_| Ok(()),
-    };
-    let summary = run(&deps, Mode::Once, &hooks).unwrap();
+    let summary = run(&deps, Mode::Once, &hooks_once()).unwrap();
 
     assert_eq!(db.get_task("t-race").unwrap().state, TaskState::Gating);
     assert!(!git.remove_called.load(Ordering::SeqCst));
@@ -426,11 +300,7 @@ fn c1_5_sweep_squash_merged_dirty_worktree_still_moves_done_and_emits_merge_resu
         remove_called: AtomicBool::new(false),
     });
     let deps = test_deps(&repo, &data, Arc::clone(&db) as Arc<dyn Store>, git);
-    let hooks = Hooks {
-        idle: &|| false,
-        reap: &|_| Ok(()),
-    };
-    let summary = run(&deps, Mode::Once, &hooks).unwrap();
+    let summary = run(&deps, Mode::Once, &hooks_once()).unwrap();
 
     assert_eq!(db.get_task("t-dirty").unwrap().state, TaskState::Done);
     assert!(summary.done.contains(&"t-dirty".to_string()));

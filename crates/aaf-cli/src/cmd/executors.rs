@@ -1,8 +1,8 @@
-//! `aaf executors list|resolve|roles|mcp`: inspect multi-CLI inventory, fallback
-//! routing, role profiles, and read-only `.mcp.json` secret hygiene.
+//! `aaf executors list|resolve|mcp`: inspect multi-CLI inventory, fallback
+//! routing, and read-only `.mcp.json` secret hygiene.
 
+use aaf_engine::executors::inspect_mcp_servers;
 use aaf_engine::executors::registry::{discover_inventory_with_home, resolve_with_fallback};
-use aaf_engine::roles::{inspect_mcp_servers, load_roles};
 use serde_json::{Value, json};
 
 use crate::ctx::Ctx;
@@ -16,7 +16,7 @@ pub struct ExecutorsArgs {
 
 #[derive(Debug, clap::Subcommand)]
 pub enum ExecutorsCommand {
-    /// List all 11 built-in coding-agent CLIs, installed status, binary path, and hook support.
+    /// List all 6 built-in coding-agent CLIs, installed status, binary path, and hook support.
     List,
     /// Preview which executor would be selected given a primary and ordered fallbacks.
     Resolve {
@@ -26,8 +26,6 @@ pub enum ExecutorsCommand {
         #[arg(long = "fallback")]
         fallback: Vec<String>,
     },
-    /// List built-in starter roles overlaid with `.autofactory/roles/*.toml`.
-    Roles,
     /// Audit `.mcp.json` servers read-only and flag inline secret leaks.
     Mcp,
 }
@@ -36,7 +34,6 @@ pub fn run(args: &ExecutorsArgs, ctx: &Ctx) -> CmdResult {
     match &args.command {
         ExecutorsCommand::List => run_list(ctx),
         ExecutorsCommand::Resolve { primary, fallback } => run_resolve(primary, fallback, ctx),
-        ExecutorsCommand::Roles => run_roles(ctx),
         ExecutorsCommand::Mcp => run_mcp(ctx),
     }
 }
@@ -119,40 +116,6 @@ fn run_resolve(primary: &str, fallback: &[String], ctx: &Ctx) -> CmdResult {
             .field("selected", Value::Null)
             .field("error", json!(reason))),
     }
-}
-
-fn run_roles(ctx: &Ctx) -> CmdResult {
-    let root = ctx.repo_root().unwrap_or_else(|_| ctx.cwd.clone());
-    let roles = load_roles(&root).map_err(CmdError::new)?;
-
-    let mut lines = Vec::with_capacity(roles.len() + 1);
-    lines.push(format!(
-        "{:<16} {:<12} {:<9} {:<22} {}",
-        "ROLE", "EXECUTOR", "READ_ONLY", "FALLBACKS", "DESCRIPTION"
-    ));
-    for role in &roles {
-        let fallbacks = if role.fallback_executors.is_empty() {
-            "-".to_string()
-        } else {
-            role.fallback_executors.join(",")
-        };
-        lines.push(format!(
-            "{:<16} {:<12} {:<9} {:<22} {}",
-            role.name,
-            role.executor,
-            if role.read_only { "yes" } else { "no" },
-            fallbacks,
-            role.description
-        ));
-    }
-
-    let roles_json = serde_json::to_value(&roles)
-        .map_err(|err| CmdError::new(format!("serialize roles: {err}")))?;
-
-    Ok(CmdOutput::ok("ok", lines.join("\n"))
-        .field("count", json!(roles.len()))
-        .field("repo_root", json!(root.to_string_lossy().into_owned()))
-        .field("roles", roles_json))
 }
 
 fn run_mcp(ctx: &Ctx) -> CmdResult {

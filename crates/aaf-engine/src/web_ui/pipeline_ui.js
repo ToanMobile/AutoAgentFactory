@@ -1,4 +1,4 @@
-/* AAF Cockpit & Studio — Visual SVG Pipeline DAG, SOP Runs & Studio Health Score (Zero-CDN, Strict CSP) */
+/* AAF Cockpit & Studio — Visual SVG Pipeline DAG & Studio Health Score (Zero-CDN, Strict CSP) */
 (() => {
   "use strict";
 
@@ -97,27 +97,6 @@
 .aaf-pipe-detail-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .aaf-pipe-detail-meta{display:flex;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
 .aaf-pipe-detail-body{color:var(--ink2,var(--ink));white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.45}
-
-/* --- SOP Runs --- */
-.aaf-sop-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:10px}
-.aaf-sop-card{background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:12px 14px;display:flex;flex-direction:column;gap:9px;box-shadow:var(--shadow-card,none);min-width:0}
-.aaf-sop-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.aaf-sop-title{font-weight:700;font-size:13.5px;color:var(--ink);overflow-wrap:anywhere}
-.aaf-sop-sub{font-family:var(--mono);font-size:11.5px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
-.aaf-sop-stages{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
-.aaf-sop-arrow{color:var(--muted);font-size:11px;user-select:none}
-.aaf-sop-chip{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;min-height:30px;border-radius:999px;border:1px solid var(--border);background:var(--surface2);color:var(--ink);font-size:11.5px;font-weight:600;cursor:pointer;transition:border-color .12s,background .12s}
-.aaf-sop-chip:hover{border-color:var(--accent)}
-.aaf-sop-chip.active{box-shadow:0 0 0 2px var(--accent-soft,var(--info-bg));border-color:var(--accent)}
-.aaf-sop-chip.st-passed{background:var(--ok-bg);color:var(--ok);border-color:color-mix(in srgb,var(--ok) 30%,transparent)}
-.aaf-sop-chip.st-running{background:var(--info-bg,var(--surface2));color:var(--info,var(--accent));border-color:color-mix(in srgb,var(--info,var(--accent)) 35%,transparent)}
-.aaf-sop-chip.st-failed{background:var(--err-bg);color:var(--err);border-color:color-mix(in srgb,var(--err) 30%,transparent)}
-.aaf-sop-chip.st-waiting_human{background:var(--warn-bg);color:var(--warn);border-color:color-mix(in srgb,var(--warn) 35%,transparent)}
-.aaf-sop-chip.st-pending,.aaf-sop-chip.st-skipped{background:var(--slate-bg,var(--surface2));color:var(--slate,var(--muted))}
-.aaf-sop-art-cnt{font-family:var(--mono);font-size:10.5px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,currentColor 14%,transparent)}
-.aaf-sop-stage-info{background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:12px;color:var(--ink2,var(--ink));display:flex;flex-direction:column;gap:5px}
-.aaf-sop-arts{display:flex;gap:5px;flex-wrap:wrap}
-.aaf-art-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:6px;background:var(--surface);border:1px solid var(--border);font-family:var(--mono);font-size:11px;color:var(--ink);overflow-wrap:anywhere;max-width:100%}
 
 /* --- Studio Score Gauge & Bottlenecks --- */
 .aaf-score-wrap{display:flex;flex-direction:column;gap:16px;min-width:0}
@@ -515,104 +494,7 @@
   }
 
   /* =========================================================================
-   * 2. renderSopRuns(containerEl, sopResp)
-   * ========================================================================= */
-  function renderSopRuns(containerEl, sopResp) {
-    if (!containerEl) return null;
-    injectStyles();
-
-    const runs = sopResp && Array.isArray(sopResp.runs) ? sopResp.runs : [];
-    if (!runs.length) {
-      containerEl.innerHTML = `<div class="aaf-pipe-empty">${esc(sL("No SOP runs recorded yet.", "Chưa có lượt chạy SOP nào được ghi nhận."))}</div>`;
-      return null;
-    }
-
-    const list = document.createElement("div");
-    list.className = "aaf-sop-list";
-
-    runs.forEach((run, runIdx) => {
-      const stages = Array.isArray(run.stages) ? run.stages : [];
-      const runSt = normStatus(run.status);
-      const card = document.createElement("article");
-      card.className = "aaf-sop-card";
-
-      // Pick default focused stage: first failed/running/waiting, else last stage with summary/artifacts
-      let activeStageIdx = stages.findIndex((s) => {
-        const st = normStatus(s.status);
-        return st === "failed" || st === "running" || st === "waiting_human";
-      });
-      if (activeStageIdx < 0 && stages.length) {
-        for (let i = stages.length - 1; i >= 0; i--) {
-          if (stages[i].summary || (Array.isArray(stages[i].artifacts) && stages[i].artifacts.length)) {
-            activeStageIdx = i;
-            break;
-          }
-        }
-      }
-
-      const allArtifacts = [];
-      stages.forEach((s) => {
-        if (Array.isArray(s.artifacts)) {
-          s.artifacts.forEach((a) => {
-            if (a != null && String(a).trim()) allArtifacts.push(String(a));
-          });
-        }
-      });
-
-      function renderCard() {
-        const chipsHtml = stages.map((stObj, sIdx) => {
-          const st = normStatus(stObj.status);
-          const vis = statusVisual(st);
-          const arts = Array.isArray(stObj.artifacts) ? stObj.artifacts : [];
-          const sep = sIdx > 0 ? `<span class="aaf-sop-arrow" aria-hidden="true">→</span>` : "";
-          return `${sep}<button type="button" class="aaf-sop-chip st-${st} ${activeStageIdx === sIdx ? "active" : ""}" data-stage-idx="${sIdx}">
-            <span aria-hidden="true">${esc(vis.icon)}</span>
-            <span>${esc(stObj.id || ("stage-" + (sIdx + 1)))}</span>
-            ${arts.length ? `<span class="aaf-sop-art-cnt" title="${esc(sL(`${arts.length} artifact(s)`, `${arts.length} tệp đầu ra`))}">${arts.length}</span>` : ""}
-          </button>`;
-        }).join("");
-
-        const activeStage = activeStageIdx >= 0 ? stages[activeStageIdx] : null;
-        const activeArts = activeStage && Array.isArray(activeStage.artifacts) ? activeStage.artifacts : [];
-
-        card.innerHTML = `
-          <div class="aaf-sop-head">
-            <div style="min-width:0">
-              <div class="aaf-sop-title">${esc(run.sop_name || sL("SOP Run", "Lượt SOP"))}</div>
-              <div class="aaf-sop-sub">${esc(run.run_id || ("run-" + (runIdx + 1)))}${run.updated_at ? ` · ${esc(fmtAgo(run.updated_at))}` : ""}</div>
-            </div>
-            <span class="aaf-st-pill aaf-st-${runSt}">${esc(statusVisual(runSt).label)}</span>
-          </div>
-          ${stages.length ? `<div class="aaf-sop-stages">${chipsHtml}</div>` : `<div class="muted" style="font-size:12px">${esc(sL("No stages recorded.", "Chưa ghi nhận bước nào."))}</div>`}
-          ${activeStage && (activeStage.summary || activeArts.length) ? `
-            <div class="aaf-sop-stage-info">
-              <div><strong class="mono">${esc(activeStage.id || "")}</strong>${activeStage.summary ? ` — ${esc(activeStage.summary)}` : ""}</div>
-              ${activeArts.length ? `<div class="aaf-sop-arts">${activeArts.map((a) => `<span class="aaf-art-pill">📎 ${esc(a)}</span>`).join("")}</div>` : ""}
-            </div>` : ""}
-          ${(!activeStage || !activeArts.length) && allArtifacts.length ? `
-            <div class="aaf-sop-arts">${allArtifacts.slice(0, 6).map((a) => `<span class="aaf-art-pill">📎 ${esc(a)}</span>`).join("")}${allArtifacts.length > 6 ? `<span class="aaf-art-pill">+${allArtifacts.length - 6}</span>` : ""}</div>` : ""}
-        `;
-
-        card.querySelectorAll("[data-stage-idx]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const idx = Number(btn.dataset.stageIdx);
-            activeStageIdx = activeStageIdx === idx ? -1 : idx;
-            renderCard();
-          });
-        });
-      }
-
-      renderCard();
-      list.appendChild(card);
-    });
-
-    containerEl.innerHTML = "";
-    containerEl.appendChild(list);
-    return list;
-  }
-
-  /* =========================================================================
-   * 3. renderStudioScore(containerEl, scoreObj)
+   * 2. renderStudioScore(containerEl, scoreObj)
    * ========================================================================= */
   function scoreColor(pct) {
     if (pct >= 90) return "var(--ok)";
@@ -778,7 +660,6 @@
 
   const api = {
     renderTaskPipeline,
-    renderSopRuns,
     renderStudioScore,
   };
 
