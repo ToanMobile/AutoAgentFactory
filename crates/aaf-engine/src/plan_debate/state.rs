@@ -61,6 +61,7 @@ pub struct DebateSnapshot {
     pub converged: Option<(PlanContract, String)>,
     pub stalled_reason: Option<String>,
     pub pending_challenger: bool,
+    pub had_multi_challenger: bool,
     pub round_partial_critiques: BTreeMap<String, (String, PlanCritique)>,
 }
 
@@ -198,6 +199,7 @@ fn apply_plan_debate_turn(snap: &mut DebateSnapshot, payload_json: &str) {
             }
         }
         "challenger_partial" => {
+            snap.had_multi_challenger = true;
             let same_round = round == Some(snap.round);
             let same_hash =
                 snap.latest_plan_hash.as_deref() == payload["plan_contract_hash"].as_str();
@@ -214,6 +216,12 @@ fn apply_plan_debate_turn(snap: &mut DebateSnapshot, payload_json: &str) {
         }
         "challenger" => {
             snap.round_partial_critiques.clear();
+            if payload["challengers"]
+                .as_array()
+                .is_some_and(|arr| arr.len() > 1)
+            {
+                snap.had_multi_challenger = true;
+            }
             if payload["converged"].as_bool() != Some(true) {
                 snap.converged = None;
             }
@@ -259,7 +267,7 @@ fn apply_plan_debate_turn(snap: &mut DebateSnapshot, payload_json: &str) {
     }
 }
 
-fn strip_line_suffix(location: &str) -> &str {
+pub(crate) fn strip_line_suffix(location: &str) -> &str {
     let is_digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
     let mut path = location.trim();
     for _ in 0..2 {
@@ -545,35 +553,6 @@ pub fn evaluate_critiques(
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
     let mut dedup_idx: BTreeMap<(String, String), usize> = BTreeMap::new();
 
-    for (cid, critique) in critiques {
-        for issue in &critique.issues {
-            let valid = normalize_repo_path(strip_line_suffix(&issue.location))
-                .is_ok_and(|norm| repo_root.join(&norm).exists() || planned.contains(&norm));
-            if !valid {
-                dropped_locations.push(issue.location.clone());
-                continue;
-            }
-            if !matches!(issue.severity, IssueSeverity::P0 | IssueSeverity::P1) {
-                continue;
-            }
-            let dedup_key = (
-                issue.category.trim().to_ascii_lowercase(),
-                canonical_issue_location(&issue.location),
-            );
-            if multi && let Some(&idx) = dedup_idx.get(&dedup_key) {
-                merge_duplicate_issue(&mut open_issues[idx], issue, cid);
-                continue;
-            }
-            let mut cloned = issue.clone();
-            cloned.id = namespaced_issue_id(cid, &issue.id, multi);
-            if cloned.id.is_empty() || seen_ids.insert(cloned.id.clone()) {
-                let idx = open_issues.len();
-                dedup_idx.entry(dedup_key).or_insert(idx);
-                open_issues.push(cloned);
-            }
-        }
-    }
-
     let per_challenger_resolved: Vec<BTreeMap<&str, ResolvedStatus>> = critiques
         .iter()
         .map(|(_, critique)| {
@@ -590,6 +569,8 @@ pub fn evaluate_critiques(
             map
         })
         .collect();
+    // Carry forward unresolved prior P0/P1 blockers FIRST with their original IDs
+    // so a new issue in a later round that reuses an old ID can never erase them.
     for prior in prior_open_issues {
         let blocking = matches!(prior.severity, IssueSeverity::P0 | IssueSeverity::P1);
         let cleared = !per_challenger_resolved.is_empty()
@@ -599,8 +580,55 @@ pub fn evaluate_critiques(
                     Some(ResolvedStatus::VerifiedFixed | ResolvedStatus::Withdrawn)
                 )
             });
-        if blocking && !cleared && (prior.id.is_empty() || seen_ids.insert(prior.id.clone())) {
+        if blocking && !cleared {
+            let dedup_key = (
+                prior.category.trim().to_ascii_lowercase(),
+                canonical_issue_location(&prior.location),
+            );
+            let idx = open_issues.len();
+            dedup_idx.entry(dedup_key).or_insert(idx);
+            if !prior.id.is_empty() {
+                seen_ids.insert(prior.id.clone());
+            }
             open_issues.push(prior.clone());
+        }
+    }
+
+    for (cid, critique) in critiques {
+        for issue in &critique.issues {
+            let valid = normalize_repo_path(strip_line_suffix(&issue.location))
+                .is_ok_and(|norm| repo_root.join(&norm).exists() || planned.contains(&norm));
+            if !valid {
+                dropped_locations.push(issue.location.clone());
+                continue;
+            }
+            if !matches!(issue.severity, IssueSeverity::P0 | IssueSeverity::P1) {
+                continue;
+            }
+            let dedup_key = (
+                issue.category.trim().to_ascii_lowercase(),
+                canonical_issue_location(&issue.location),
+            );
+            if let Some(&idx) = dedup_idx.get(&dedup_key) {
+                merge_duplicate_issue(&mut open_issues[idx], issue, cid);
+                continue;
+            }
+            let mut cloned = issue.clone();
+            let base_id = namespaced_issue_id(cid, &issue.id, multi);
+            cloned.id = if base_id.is_empty() || seen_ids.insert(base_id.clone()) {
+                base_id
+            } else {
+                let mut cand = format!("{base_id}#r{round}");
+                let mut seq = 2u32;
+                while !seen_ids.insert(cand.clone()) {
+                    cand = format!("{base_id}#r{round}.{seq}");
+                    seq = seq.saturating_add(1);
+                }
+                cand
+            };
+            let idx = open_issues.len();
+            dedup_idx.entry(dedup_key).or_insert(idx);
+            open_issues.push(cloned);
         }
     }
 

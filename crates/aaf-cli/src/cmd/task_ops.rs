@@ -427,12 +427,20 @@ pub(crate) fn unblock_task(
     }
     let budget_reset = reset_budget_for_unblock(db, &task.root_id, &task.repo_root)?;
     let is_device_block = task.blocked_reason.as_ref().is_some_and(|r| {
-        let detail = format!("{r:?}");
-        let lower = detail.to_ascii_lowercase();
-        aaf_domain::proof::classify_proof_env_block(&[detail])
+        let msg = match r {
+            aaf_domain::blocked::BlockedReason::Infra { detail }
+            | aaf_domain::blocked::BlockedReason::Stuck { detail }
+            | aaf_domain::blocked::BlockedReason::MergeConflict { detail }
+            | aaf_domain::blocked::BlockedReason::FlakyTest { detail }
+            | aaf_domain::blocked::BlockedReason::BudgetExceeded { detail }
+            | aaf_domain::blocked::BlockedReason::AuditRejected { detail } => detail.as_str(),
+            aaf_domain::blocked::BlockedReason::GateFailed { summary } => summary.as_str(),
+            aaf_domain::blocked::BlockedReason::NeedsHuman { why } => why.as_str(),
+            aaf_domain::blocked::BlockedReason::Quota { .. }
+            | aaf_domain::blocked::BlockedReason::Dependency { .. } => return false,
+        };
+        aaf_domain::proof::classify_proof_env_block(&[msg.to_string()])
             == Some(aaf_domain::proof::ProofBlockKind::DeviceUnavailable)
-            || lower.contains("proof device")
-            || lower.contains("emulator")
     });
     if is_device_block {
         let _ = aaf_engine::unblocker::ladder::clear_proof_device_pause(db, &task.repo_root);
