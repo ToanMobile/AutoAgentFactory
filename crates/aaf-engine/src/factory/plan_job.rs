@@ -592,7 +592,7 @@ pub(crate) fn finalize_parallel_challengers(
                 .filter_map(|t| crate::plan_debate::schema::normalize_repo_path(&t.test_path).ok()),
         )
         .collect();
-    let off_plan_paths: Vec<String> = critiques
+    let off_plan_paths: std::collections::BTreeSet<String> = critiques
         .iter()
         .flat_map(|(_, _, c)| c.issues.iter())
         .filter_map(|issue| {
@@ -601,22 +601,21 @@ pub(crate) fn finalize_parallel_challengers(
             (!planned_paths.contains(&norm)).then_some(norm)
         })
         .collect();
-    // Check off-plan paths via read-only `git cat-file -e` (fallback: IntegrationGuard).
+    // Single `git ls-tree` check (fallback: IntegrationGuard on any error/mismatch).
     let repo_root_path = Path::new(&deps.settings.repo_root);
     let clean_guard = if off_plan_paths.is_empty()
         || (repo_root_path.join(".git").exists()
             && deps.git.base_sha().is_ok_and(|base_sha| {
-                off_plan_paths.iter().all(|p| {
-                    let spec = format!("{base_sha}:{p}");
-                    let in_base = aaf_fp::git(
-                        repo_root_path,
-                        &["cat-file", "-e", &spec],
-                        &[],
-                        crate::gate::GIT_TIMEOUT,
-                    )
-                    .is_ok();
-                    in_base == repo_root_path.join(p).exists()
-                })
+                let mut args = vec!["ls-tree", "--name-only", base_sha.as_str(), "--"];
+                args.extend(off_plan_paths.iter().map(String::as_str));
+                aaf_fp::git(repo_root_path, &args, &[], crate::gate::GIT_TIMEOUT).is_ok_and(
+                    |stdout| {
+                        let in_base: std::collections::HashSet<&str> = stdout.lines().collect();
+                        off_plan_paths.iter().all(|p| {
+                            in_base.contains(p.as_str()) == repo_root_path.join(p).exists()
+                        })
+                    },
+                )
             })) {
         None
     } else {

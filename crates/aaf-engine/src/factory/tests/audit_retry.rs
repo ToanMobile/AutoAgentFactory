@@ -603,3 +603,97 @@ fn cached_dual_review_fail_replay_marks_reused_from_without_double_counting() {
         1
     );
 }
+
+#[test]
+fn reused_from_stops_at_intervening_running_state_so_real_rework_accumulates_strikes() {
+    let mut world = World::new();
+    world.repo.cross_audit.dual_review = true;
+    world.repo.cross_audit.score_gate = false;
+    world.add("t-rework");
+    let deps = world.deps();
+    let wt = std::path::PathBuf::from("/fake/wt/t-rework");
+    let job = crate::factory::worker::GateJob {
+        task_id: "t-rework".to_string(),
+        worktree: crate::git::TaskWorktree {
+            path: wt.clone(),
+            branch: "aaf/t-rework".to_string(),
+        },
+        audited: false,
+        cached_receipt: None,
+    };
+    let receipt = super::fakes::receipt(&wt, aaf_domain::gate::GateStatus::Clear, vec![]);
+    let make_fail = |id: &str, ex: &str, prov: &str| {
+        let mut p = dual_partial(id, ex, prov, "FAIL");
+        p.config_hash = receipt.config_hash.clone();
+        p.p1 = 1;
+        p.issues = vec![aaf_domain::pipeline::ReviewIssue {
+            id: "BUG-1".to_string(),
+            severity: aaf_domain::pipeline::IssueSeverity::P1,
+            category: "correctness".to_string(),
+            location: "src/foo.rs:12".to_string(),
+            description: "missing guard".to_string(),
+            proposed_fix: "add guard".to_string(),
+        }];
+        p
+    };
+    let partials = vec![
+        make_fail("antigravity", "antigravity", "gemini"),
+        make_fail("claude", "claude", "claude"),
+    ];
+
+    use aaf_domain::ports::TaskStore;
+    world
+        .db
+        .set_state("t-rework", TaskState::Running, None, 1)
+        .unwrap();
+    world
+        .db
+        .set_state("t-rework", TaskState::Gating, None, 2)
+        .unwrap();
+
+    let first = crate::factory::dual_audit::finalize_dual_review_round(
+        &deps, &job, &receipt, &partials, true,
+    )
+    .unwrap();
+    assert!(matches!(
+        first,
+        crate::factory::dual_audit::DualFinalizeResult::Done(crate::factory::worker::Next::Ready)
+    ));
+
+    // Real intervening coding turn emits `TaskStateChanged { to: "running" }` via `deps.move_to`.
+    deps.move_to("t-rework", TaskState::Running, None, "picked for rework")
+        .unwrap();
+    deps.move_to("t-rework", TaskState::Gating, None, "re-gating")
+        .unwrap();
+
+    // Even when `made_progress == false` (same tree_fp), the intervening Running event
+    // prevents marking `reused_from`, so the repeat strike accumulates cleanly.
+    let second = crate::factory::dual_audit::finalize_dual_review_round(
+        &deps, &job, &receipt, &partials, false,
+    )
+    .unwrap();
+    assert!(matches!(
+        second,
+        crate::factory::dual_audit::DualFinalizeResult::Done(crate::factory::worker::Next::Ready)
+    ));
+
+    let audits: Vec<_> = aaf_domain::ports::EventSink::events_for_task_by_kinds(
+        &world.db,
+        "t-rework",
+        &[aaf_domain::event::EventKind::CrossAudit],
+        10,
+    )
+    .unwrap();
+    assert_eq!(audits.len(), 2);
+    let newest: serde_json::Value = serde_json::from_str(&audits[0].payload_json).unwrap();
+    assert!(
+        newest
+            .get("reused_from")
+            .is_none_or(serde_json::Value::is_null),
+        "intervening Running turn must not mark new failure as reused_from: {newest}"
+    );
+    assert_eq!(
+        crate::factory::unblock::audit_fails_since_reset(&deps, "t-rework").unwrap(),
+        2
+    );
+}

@@ -194,6 +194,23 @@ pub fn classify_proof_env_block(reasons: &[String]) -> Option<ProofBlockKind> {
     saw_unavailable.then_some(ProofBlockKind::DeviceUnavailable)
 }
 
+/// Prefix emitted by [`proof_only_block_message`] when host device/emulator is offline.
+pub const PROOF_DEVICE_UNAVAILABLE_PREFIX: &str = "proof device/emulator unavailable";
+
+/// True when `msg` is either a raw `proof required:` reason classified as
+/// [`ProofBlockKind::DeviceUnavailable`] or the wrapped `NeedsHuman` block
+/// message emitted by [`proof_only_block_message`].
+pub fn is_device_unavailable_message(msg: &str) -> bool {
+    let trimmed = msg.trim();
+    if trimmed
+        .to_ascii_lowercase()
+        .starts_with(PROOF_DEVICE_UNAVAILABLE_PREFIX)
+    {
+        return true;
+    }
+    classify_proof_env_block(&[trimmed.to_string()]) == Some(ProofBlockKind::DeviceUnavailable)
+}
+
 /// Builds the immediate `NeedsHuman` block reason for a proof-only gate block
 /// when host proof automation is absent or the failure is an operator-owned
 /// policy/device-environment issue. Returns `None` for normal app/test proof
@@ -206,7 +223,7 @@ pub fn proof_only_block_message(reasons: &[String], has_host_automation: bool) -
              device policy): {joined}"
         )),
         Some(ProofBlockKind::DeviceUnavailable) if has_host_automation => Some(format!(
-            "proof device/emulator unavailable on host (operator must bring device online and \
+            "{PROOF_DEVICE_UNAVAILABLE_PREFIX} on host (operator must bring device online and \
              unblock): {joined}"
         )),
         _ if !has_host_automation => Some(format!(
