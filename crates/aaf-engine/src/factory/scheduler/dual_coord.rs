@@ -147,7 +147,7 @@ fn exhausted_sibling(count: usize, provider: ProviderKey) -> DeferredSiblingOutc
 }
 
 impl Scheduler<'_> {
-    fn push_blocked_unique(&mut self, task_id: String) {
+    pub(super) fn push_blocked_unique(&mut self, task_id: String) {
         if !self.summary.blocked.contains(&task_id) {
             self.summary.blocked.push(task_id);
         }
@@ -381,6 +381,7 @@ impl Scheduler<'_> {
             | Next::GateAudited(..)
             | Next::Ready
             | Next::RetryAudit(_)
+            | Next::PlanChallengerPartial { .. }
             | Next::Unblock { .. } => {
                 let out = worker::block_infra(
                     self.deps,
@@ -448,7 +449,7 @@ impl Scheduler<'_> {
         self.finish_dual_review(coord.job, coord.receipt, coord.plan_hash, partials, true)
     }
 
-    fn apply_deferred_sibling_outcome(
+    pub(super) fn apply_deferred_sibling_outcome(
         &mut self,
         task_id: String,
         deferred: DeferredSiblingOutcome,

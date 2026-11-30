@@ -14,12 +14,10 @@ mod helpers;
 pub use helpers::is_large_diff;
 pub(crate) use helpers::{
     audit_infra_next, collect_rework_findings, find_interrupted_post_gate_fail,
-    is_large_worktree_diff, load_verified_audit_verdict, proof_verified, spec_with_behavioral_red,
+    has_behavioral_red_unproven, is_large_worktree_diff, load_verified_audit_verdict,
+    proof_verified,
 };
-use helpers::{
-    collect_mechanical_findings, has_behavioral_red_unproven, reject_post_audit,
-    reject_post_audit_with_findings,
-};
+use helpers::{collect_mechanical_findings, reject_post_audit, reject_post_audit_with_findings};
 
 use super::audit_backend::{self, AuditBackend};
 use super::audit_turn;
@@ -208,7 +206,7 @@ fn execute_post_gate_audit(
                     }
                 };
             let input = AuditInput {
-                spec: spec_with_behavioral_red(&task.spec, &receipt),
+                spec: task.spec.clone(),
                 diff: deps.git.diff(&job.worktree)?,
                 mobile: deps.settings.mobile,
             };
@@ -258,15 +256,17 @@ fn execute_post_gate_audit(
             let mut fallback_grant_slot: Option<Grant> = None;
             let mut tier1_blocked_fallback = false;
             let (report, infra, limit_hit) = audit_turn::with_clean_tree(deps, |clean_tree| {
-                let (mut report, mut infra, mut limit_hit) = audit_backend::run_auditor_turn(
-                    deps,
-                    audit_backend,
-                    &task,
-                    &input,
-                    clean_tree,
-                    grant,
-                    cfg.score_gate,
-                )?;
+                let (mut report, mut infra, mut limit_hit) =
+                    audit_backend::run_auditor_turn_with_oracle_red(
+                        deps,
+                        audit_backend,
+                        &task,
+                        &input,
+                        clean_tree,
+                        grant,
+                        cfg.score_gate,
+                        forced_behavioral,
+                    )?;
                 if audit_backend.is_some()
                     && !cfg.require_different_provider
                     && infra.as_ref().is_some_and(|i| i.kind == InfraKind::Auth)
@@ -293,15 +293,17 @@ fn execute_post_gate_audit(
                                     "reviewer": reviewer, "same_account": same_account,
                                 }),
                             )?;
-                            (report, infra, limit_hit) = audit_backend::run_auditor_turn(
-                                deps,
-                                None,
-                                &task,
-                                &input,
-                                clean_tree,
-                                &fb_grant,
-                                cfg.score_gate,
-                            )?;
+                            (report, infra, limit_hit) =
+                                audit_backend::run_auditor_turn_with_oracle_red(
+                                    deps,
+                                    None,
+                                    &task,
+                                    &input,
+                                    clean_tree,
+                                    &fb_grant,
+                                    cfg.score_gate,
+                                    forced_behavioral,
+                                )?;
                             active_accounts = &*deps.accounts;
                             fallback_grant_slot = Some(fb_grant);
                         }

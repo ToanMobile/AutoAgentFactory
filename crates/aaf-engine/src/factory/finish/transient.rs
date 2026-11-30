@@ -15,6 +15,9 @@ const EXIT_NO_SLOT: i32 = 75;
 /// short `--timeout` wrappers do not burn all retries in a few seconds.
 const FAST_SLOT_EXIT_MS: u64 = 60_000;
 const SLOT_BACKOFF_SECS: [u64; 3] = [15, 30, 60];
+const TRANSIENT_ONCE_BACKOFF_SECS: [u64; 3] = [1, 2, 4];
+const TRANSIENT_AUTO_BACKOFF_SECS: [u64; 3] = [10, 20, 40];
+const PROOF_DEVICE_BACKOFF_SECS: [u64; 2] = [60, 180];
 
 /// True when the failed commands in a slot-starvation receipt exited quickly
 /// (`< 60s`), meaning the scheduler should apply a short backoff before re-gating.
@@ -37,6 +40,29 @@ pub(in crate::factory) fn slot_starvation_backoff(attempt: u32) -> Duration {
         .get(idx)
         .copied()
         .unwrap_or(*SLOT_BACKOFF_SECS.last().unwrap_or(&60));
+    Duration::from_secs(secs)
+}
+
+/// Non-blocking backoff for transient gate errors (`auto_mode`: 10/20/40s; once: 1/2/4s).
+pub(in crate::factory) fn transient_gate_backoff(attempt: u32, auto_mode: bool) -> Duration {
+    let table = if auto_mode {
+        &TRANSIENT_AUTO_BACKOFF_SECS
+    } else {
+        &TRANSIENT_ONCE_BACKOFF_SECS
+    };
+    let idx = usize::try_from(attempt.saturating_sub(1)).unwrap_or(table.len() - 1);
+    let secs = table.get(idx).copied().unwrap_or(table[table.len() - 1]);
+    Duration::from_secs(secs)
+}
+
+/// Non-blocking backoff while waiting in `Gating` for an offline proof device/emulator.
+pub(in crate::factory) fn proof_device_backoff(attempt: u32) -> Duration {
+    let idx =
+        usize::try_from(attempt.saturating_sub(1)).unwrap_or(PROOF_DEVICE_BACKOFF_SECS.len() - 1);
+    let secs = PROOF_DEVICE_BACKOFF_SECS
+        .get(idx)
+        .copied()
+        .unwrap_or(*PROOF_DEVICE_BACKOFF_SECS.last().unwrap_or(&180));
     Duration::from_secs(secs)
 }
 

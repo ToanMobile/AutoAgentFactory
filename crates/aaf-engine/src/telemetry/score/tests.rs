@@ -64,11 +64,15 @@ fn perfect_report_all_pillars_active_scores_grade_a_without_bottlenecks() {
         gate_tasks_evaluated: 10,
         gate_first_pass_clear: 10,
         gate_first_pass_rate_pct: Some(100.0),
+        gate_code_tasks_evaluated: 10,
+        gate_code_first_pass_clear: 10,
+        gate_code_first_pass_rate_pct: Some(100.0),
         gate_avg_duration_ms: Some(15_000),
         cross_audit_total: 10,
         cross_audit_failed: 0,
         cross_audit_fail_rate_pct: Some(0.0),
         implementer_escalations: 0,
+        ..AutonomyMetrics::default()
     };
 
     let res = compute_factory_score(&r);

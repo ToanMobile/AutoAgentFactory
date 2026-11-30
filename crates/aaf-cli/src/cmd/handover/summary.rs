@@ -289,6 +289,7 @@ mod tests {
             cross_audit_failed: 1,
             cross_audit_fail_rate_pct: Some(50.0),
             implementer_escalations: 1,
+            ..AutonomyMetrics::default()
         };
         let md = render_digest_md(Some(12), &TaskCounts::default(), &a, &[], &[], 10, 5, None);
         assert!(

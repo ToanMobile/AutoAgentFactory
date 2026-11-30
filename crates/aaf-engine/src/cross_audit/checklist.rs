@@ -18,7 +18,11 @@ pub const ID_SECRET: &str = "SECRET";
 pub const ID_ASSERT: &str = "ASSERT";
 pub const ID_GATE_CI: &str = "GATE-CI";
 pub const ID_STUB: &str = "STUB";
+pub const ID_ORACLE_RED: &str = "ORACLE-RED";
 pub const ID_STORE_ACCOUNT_DELETE: &str = "STORE-ACCOUNT-DELETE";
+
+pub const ORACLE_RED_QUESTION: &str = "Oracle behavioral_red_unproven: do the new or changed tests \
+     lack non-vacuous behavioral assertions exercising real production logic and edge cases?";
 pub const ID_STORE_SIWA: &str = "STORE-SIWA";
 pub const ID_STORE_EXT_PAY: &str = "STORE-EXT-PAY";
 pub const ID_STORE_PLACEHOLDER: &str = "STORE-PLACEHOLDER";
@@ -84,6 +88,17 @@ const ADVISORY_MOBILE: [(&str, &str); 4] = [
 /// Acceptance questions name the criterion by number only: the criterion text
 /// is untrusted and stays inside the delimited spec block of the prompt.
 pub fn build_checklist(spec: &ImmutableSpec, mobile: bool) -> Vec<Item> {
+    build_checklist_with_oracle_red(spec, mobile, false)
+}
+
+/// Like [`build_checklist`], appending a dedicated blocking [`ID_ORACLE_RED`] item
+/// when the gate oracle reported `behavioral_red_unproven` (instead of mutating
+/// `spec.acceptance` into a synthetic `AC-(N+1)` unseen by the implementer).
+pub fn build_checklist_with_oracle_red(
+    spec: &ImmutableSpec,
+    mobile: bool,
+    behavioral_red_unproven: bool,
+) -> Vec<Item> {
     let fixed = |(id, question): &(&str, &str), blocking| Item {
         id: (*id).to_string(),
         question: (*question).to_string(),
@@ -98,6 +113,13 @@ pub fn build_checklist(spec: &ImmutableSpec, mobile: bool) -> Vec<Item> {
         ),
         blocking: true,
     }));
+    if behavioral_red_unproven {
+        items.push(Item {
+            id: ID_ORACLE_RED.to_string(),
+            question: ORACLE_RED_QUESTION.to_string(),
+            blocking: true,
+        });
+    }
     if mobile {
         items.extend(ADVISORY_MOBILE.iter().map(|entry| fixed(entry, false)));
     }

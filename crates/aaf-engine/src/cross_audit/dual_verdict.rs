@@ -55,6 +55,7 @@ pub enum DualReviewerOutcome {
     },
     Fail {
         issues: Vec<ReviewIssue>,
+        p2_issues: Vec<ReviewIssue>,
         scores: Vec<GoldenScore>,
         llm_average: Option<u8>,
         score_fail_reasons: Vec<String>,
@@ -126,7 +127,19 @@ pub fn build_dual_checklist(
     mobile: bool,
     has_plan: bool,
 ) -> Vec<ChecklistItem> {
-    let mut items = checklist::build_checklist(spec, mobile);
+    build_dual_checklist_with_oracle_red(spec, mobile, has_plan, false)
+}
+
+/// Like [`build_dual_checklist`], also adding the dedicated blocking `ORACLE-RED` item
+/// when the gate oracle reported `behavioral_red_unproven`.
+pub fn build_dual_checklist_with_oracle_red(
+    spec: &ImmutableSpec,
+    mobile: bool,
+    has_plan: bool,
+    behavioral_red_unproven: bool,
+) -> Vec<ChecklistItem> {
+    let mut items =
+        checklist::build_checklist_with_oracle_red(spec, mobile, behavioral_red_unproven);
     if has_plan {
         items.push(ChecklistItem {
             id: PLAN_OMISSION_ID.into(),
@@ -559,6 +572,7 @@ pub fn parse_and_validate_dual_review_with_spec(
         if !valid.is_empty() || !score_fails.is_empty() {
             Ok(DualReviewerOutcome::Fail {
                 issues: valid,
+                p2_issues: p2,
                 scores,
                 llm_average: avg,
                 score_fail_reasons: score_fails,

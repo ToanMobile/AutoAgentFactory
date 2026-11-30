@@ -139,36 +139,71 @@ pub(super) fn dual_frontier_check(ctx: &Ctx, repo: &RepoConfig) -> Result<String
 
     if plan_debate {
         let (author_exec, author_cmd) = resolve_plan_author(repo);
-        let (challenger_exec, challenger_cmd) = resolve_plan_challenger(ctx, repo, author_exec);
-        let (challenger_exec, challenger_cmd) = (challenger_exec.as_str(), challenger_cmd.as_str());
-        for (label, exec, cmd) in [
-            ("plan_author", author_exec, author_cmd),
-            ("plan_challenger", challenger_exec, challenger_cmd),
-        ] {
-            if let Err(err) = check_executor_binary(ctx, label, exec, cmd) {
+        if let Err(err) = check_executor_binary(ctx, "plan_author", author_exec, author_cmd) {
+            issues.push(err);
+        }
+        if !repo.pipeline.plan_challengers.is_empty() {
+            if let Err(err) = validate_reviewers(&repo.pipeline.plan_challengers) {
+                issues.push(format!("pipeline.plan_challengers invalid: {err}"));
+            }
+            let mut names = Vec::with_capacity(repo.pipeline.plan_challengers.len());
+            for c in &repo.pipeline.plan_challengers {
+                let label = format!("plan_challenger {}", c.id);
+                let (exec, cmd) = (c.executor.trim(), c.executor_cmd.trim());
+                names.push(exec.to_string());
+                if let Err(err) = check_executor_binary(ctx, &label, exec, cmd) {
+                    issues.push(err);
+                }
+                if require_diff {
+                    if !is_real_stage(author_exec, author_cmd) || !is_real_stage(exec, cmd) {
+                        issues.push(format!(
+                            "plan_debate requires known real providers without custom executor_cmd when \
+                             require_different_provider=true (got author={author_exec:?}, {label}={exec:?})"
+                        ));
+                    } else if canonical_provider(author_exec) == canonical_provider(exec) {
+                        issues.push(format!(
+                            "plan_debate author ({author_exec}) and {label} ({exec}) share \
+                             canonical provider {:?}",
+                            canonical_provider(author_exec)
+                        ));
+                    }
+                }
+            }
+            ok_parts.push(format!(
+                "plan_debate({author_exec} vs [{}], max_rounds={})",
+                names.join(", "),
+                repo.pipeline.max_plan_rounds
+            ));
+        } else {
+            let (challenger_exec, challenger_cmd) = resolve_plan_challenger(ctx, repo, author_exec);
+            let (challenger_exec, challenger_cmd) =
+                (challenger_exec.as_str(), challenger_cmd.as_str());
+            if let Err(err) =
+                check_executor_binary(ctx, "plan_challenger", challenger_exec, challenger_cmd)
+            {
                 issues.push(err);
             }
-        }
-        if require_diff {
-            if !is_real_stage(author_exec, author_cmd)
-                || !is_real_stage(challenger_exec, challenger_cmd)
-            {
-                issues.push(format!(
-                    "plan_debate requires 2 known real providers without custom executor_cmd when \
-                     require_different_provider=true (got author={author_exec:?}, challenger={challenger_exec:?})"
-                ));
-            } else if canonical_provider(author_exec) == canonical_provider(challenger_exec) {
-                issues.push(format!(
-                    "plan_debate author ({author_exec}) and challenger ({challenger_exec}) share \
-                     canonical provider {:?}",
-                    canonical_provider(author_exec)
-                ));
+            if require_diff {
+                if !is_real_stage(author_exec, author_cmd)
+                    || !is_real_stage(challenger_exec, challenger_cmd)
+                {
+                    issues.push(format!(
+                        "plan_debate requires 2 known real providers without custom executor_cmd when \
+                         require_different_provider=true (got author={author_exec:?}, challenger={challenger_exec:?})"
+                    ));
+                } else if canonical_provider(author_exec) == canonical_provider(challenger_exec) {
+                    issues.push(format!(
+                        "plan_debate author ({author_exec}) and challenger ({challenger_exec}) share \
+                         canonical provider {:?}",
+                        canonical_provider(author_exec)
+                    ));
+                }
             }
+            ok_parts.push(format!(
+                "plan_debate({author_exec} vs {challenger_exec}, max_rounds={})",
+                repo.pipeline.max_plan_rounds
+            ));
         }
-        ok_parts.push(format!(
-            "plan_debate({author_exec} vs {challenger_exec}, max_rounds={})",
-            repo.pipeline.max_plan_rounds
-        ));
     }
 
     if dual_review {

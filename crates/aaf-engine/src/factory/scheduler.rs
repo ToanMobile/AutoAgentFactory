@@ -8,6 +8,7 @@ pub(super) mod dual_coord;
 mod gate_retry;
 mod halt;
 mod outcome;
+pub(super) mod plan_coord;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -39,6 +40,7 @@ use super::{Deps, Mode, RunSummary, is_frozen, is_repo_frozen};
 pub(super) use cost_guard::CostGate;
 use dispatch::WorkerLane;
 use outcome::gate_loop;
+use plan_coord::PlanChallengerCoord;
 
 const MAX_GATE_RETRIES: u32 = 3;
 pub(super) const DEFAULT_RATE_LIMIT_COOLDOWN_SECS: i64 = 300;
@@ -158,6 +160,7 @@ pub(super) struct LoopState {
     gate_retries: HashMap<String, u32>,
     gate_transient_retries: HashMap<String, u32>,
     gate_slot_retries: HashMap<String, u32>,
+    gate_proof_device_retries: HashMap<String, u32>,
     pub(super) gate_retry_after: HashMap<String, (Instant, GateJob)>,
     pub(super) transient_retries: HashMap<String, u32>,
     pub(super) oauth_retries: HashMap<String, u32>,
@@ -169,6 +172,7 @@ pub(super) struct LoopState {
     pub(super) last_pr_feedback: HashMap<String, i64>,
     pre_audits: HashMap<String, Box<PreGateAudit>>,
     pub(super) dual_review_in_flight: HashMap<String, DualReviewCoord>,
+    pub(super) plan_debate_in_flight: HashMap<String, PlanChallengerCoord>,
     pub(super) cost_checked_at: Option<i64>,
     pub(super) cost_cached_paused: bool,
 }
@@ -307,6 +311,7 @@ impl<'a> Scheduler<'a> {
                                 | worker::Next::Ready
                                 | worker::Next::Blocked
                                 | worker::Next::DualReviewPartial { .. }
+                                | worker::Next::PlanChallengerPartial { .. }
                         ) {
                             self.state
                                 .restarts

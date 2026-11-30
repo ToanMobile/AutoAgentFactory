@@ -18,7 +18,7 @@ use aaf_domain::task::ImmutableSpec;
 
 use crate::gate::{GateError, head_lock};
 
-pub use checklist::{Item, build_checklist};
+pub use checklist::{ID_ORACLE_RED, Item, build_checklist, build_checklist_with_oracle_red};
 pub use diff_hunks::{
     Citation, DiffHunks, PathSpans, Span, evidence_in_diff, extract_citations,
     find_verified_citation, has_file_line_reference, parse_diff_hunks,
@@ -28,10 +28,10 @@ pub use dual_verdict::{
     AdjudicationResult, ChecklistItem, DUAL_CHECKLIST_VERSION, DualReviewerOutcome, FINDINGS_BEGIN,
     FINDINGS_END, PLAN_DRIFT_ID, PLAN_OMISSION_ID, PLAN_SCOPE_ID, PlanConformance,
     SCOPE_HARD_PREFIX, UnplannedFile, adjudicate_json_schema, analyze_plan_conformance,
-    build_adjudicate_prompt, build_dual_checklist, build_dual_review_prompt,
-    build_dual_review_prompt_with_conformance, deterministic_scope_violations,
-    dual_review_json_schema, evaluate_adjudication, format_conformance_summary,
-    parse_and_validate_dual_review,
+    build_adjudicate_prompt, build_dual_checklist, build_dual_checklist_with_oracle_red,
+    build_dual_review_prompt, build_dual_review_prompt_with_conformance,
+    deterministic_scope_violations, dual_review_json_schema, evaluate_adjudication,
+    format_conformance_summary, parse_and_validate_dual_review,
 };
 pub use prompt::{build_prompt, build_scored_prompt};
 pub use scoring::{
@@ -135,7 +135,28 @@ pub fn run_scored_audit_with_limit(
     require_scores: bool,
     max_diff_bytes: usize,
 ) -> Result<AuditReport, PortError> {
-    let checklist = build_checklist(&input.spec, input.mobile);
+    run_scored_audit_with_options(
+        input,
+        runner,
+        request_template,
+        require_scores,
+        max_diff_bytes,
+        false,
+    )
+}
+
+/// Like [`run_scored_audit_with_limit`], optionally adding the dedicated
+/// blocking `ORACLE-RED` checklist item when `behavioral_red_unproven` is true.
+pub fn run_scored_audit_with_options(
+    input: &AuditInput,
+    runner: &dyn AgentRunner,
+    request_template: &AgentRequest,
+    require_scores: bool,
+    max_diff_bytes: usize,
+    behavioral_red_unproven: bool,
+) -> Result<AuditReport, PortError> {
+    let checklist =
+        build_checklist_with_oracle_red(&input.spec, input.mobile, behavioral_red_unproven);
     let (visible_diff, diff_truncated) =
         prompt::truncate_diff_with_limit(&input.diff, max_diff_bytes);
     let mut report = AuditReport {
@@ -152,7 +173,12 @@ pub fn run_scored_audit_with_limit(
     }
 
     let mut request = request_template.clone();
-    request.prompt = prompt::build_scored_prompt_with_limit(input, require_scores, max_diff_bytes);
+    request.prompt = prompt::build_scored_prompt_with_oracle_red(
+        input,
+        require_scores,
+        max_diff_bytes,
+        behavioral_red_unproven,
+    );
     if request.json_schema.is_none() {
         request.json_schema = Some(scored_audit_json_schema(require_scores));
     }

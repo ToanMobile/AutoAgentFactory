@@ -353,24 +353,23 @@ impl Drop for ProofDeviceLock {
     }
 }
 
-/// Acquires a best-effort exclusive advisory lock under `data_dir/locks` so
-/// concurrent host proof captures/flows serialize shared emulator/device usage.
-pub(super) fn acquire_proof_device_lock(data_dir: &Path) -> ProofDeviceLock {
+/// Acquires an exclusive advisory lock under `data_dir/locks` so concurrent
+/// host proof captures/flows serialize shared emulator/device usage.
+/// Fails closed when `data_dir` is configured and lock acquisition fails.
+pub(super) fn acquire_proof_device_lock(data_dir: &Path) -> Result<ProofDeviceLock, ProofError> {
     if data_dir.as_os_str().is_empty() {
-        return ProofDeviceLock(None);
+        return Ok(ProofDeviceLock(None));
     }
     let locks_dir = data_dir.join("locks");
-    if aaf_fp::fs_private::create_dir(&locks_dir).is_err() {
-        return ProofDeviceLock(None);
-    }
-    let Ok(file) = aaf_fp::fs_private::open_file(&locks_dir.join("proof-device.lock")) else {
-        return ProofDeviceLock(None);
-    };
-    if file.lock().is_ok() {
-        ProofDeviceLock(Some(file))
-    } else {
-        ProofDeviceLock(None)
-    }
+    aaf_fp::fs_private::create_dir(&locks_dir).map_err(|err| {
+        ProofError::Invalid(format!("failed to create proof device locks dir: {err}"))
+    })?;
+    let file = aaf_fp::fs_private::open_file(&locks_dir.join("proof-device.lock"))
+        .map_err(|err| ProofError::Invalid(format!("failed to open proof-device.lock: {err}")))?;
+    file.lock().map_err(|err| {
+        ProofError::Invalid(format!("failed to acquire proof-device.lock: {err}"))
+    })?;
+    Ok(ProofDeviceLock(Some(file)))
 }
 
 pub(super) fn run_capture_with_retry(
@@ -445,7 +444,7 @@ pub fn capture_and_record_proof(
     let capture_cmd = load_base_proof_capture_cmd(&canon_root, base_sha)?.ok_or_else(|| {
         ProofError::Invalid("no [proof].capture_cmd configured at base_sha".to_string())
     })?;
-    let _device_lock = acquire_proof_device_lock(data_dir);
+    let _device_lock = acquire_proof_device_lock(data_dir)?;
 
     let (bytes, width, height) = run_capture_with_retry(&canon_root, data_dir, &capture_cmd, cfg)?;
     let recorded_at = clock.now();

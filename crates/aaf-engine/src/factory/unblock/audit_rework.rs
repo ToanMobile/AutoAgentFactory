@@ -1,5 +1,7 @@
 //! Automatic audit-rework routing, score-plateau stop, and finding formatting.
 
+use std::collections::BTreeSet;
+
 use aaf_domain::budget::BudgetCheck;
 use aaf_domain::config::MAX_AUDIT_REWORKS_CAP;
 use aaf_domain::event::{EventKind, FactoryEvent};
@@ -8,10 +10,10 @@ use aaf_domain::task::{Task, TaskState};
 use serde_json::json;
 
 use super::super::Deps;
-use super::super::rework_filter::is_valid_rework_finding;
+use super::super::rework_filter::{has_file_line_ref, is_score_finding, is_valid_rework_finding};
 use super::super::worker::{Next, ensure_budget};
 use super::{is_ladder_reset_event, one_line};
-use crate::cross_audit::Finding;
+use crate::cross_audit::{Finding, extract_citations};
 
 const AUDIT_FINDINGS_MAX_CHARS: usize = 4800;
 const PER_FINDING_MAX_CHARS: usize = 600;
@@ -184,6 +186,166 @@ fn should_trigger_replan(deps: &Deps, task: &Task, findings: &[&Finding]) -> Por
     Ok(super::super::plan_job::latest_converged_plan(deps, &task.id)?.is_some())
 }
 
+fn canonical_binary_finding_keys(findings: &[&Finding]) -> BTreeSet<(String, String, u32)> {
+    let mut out = BTreeSet::new();
+    for f in findings {
+        let id = f.id.trim().to_ascii_uppercase();
+        if id.is_empty() || is_score_finding(&f.id) {
+            continue;
+        }
+        let mut cited = false;
+        for c in extract_citations(&f.evidence)
+            .into_iter()
+            .chain(extract_citations(&f.question))
+        {
+            out.insert((id.clone(), c.path.to_ascii_lowercase(), c.start));
+            cited = true;
+        }
+        if !cited {
+            let loc = f
+                .evidence
+                .split([':', ' ', '(', ')'])
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !loc.is_empty() {
+                out.insert((id, loc, 0));
+            }
+        }
+    }
+    out
+}
+
+fn event_binary_finding_keys(payload: &serde_json::Value) -> BTreeSet<(String, String, u32)> {
+    if let Some(arr) = payload
+        .get("findings")
+        .and_then(serde_json::Value::as_array)
+    {
+        let parsed: Vec<Finding> = arr
+            .iter()
+            .filter_map(|v| serde_json::from_value::<Finding>(v.clone()).ok())
+            .collect();
+        if !parsed.is_empty() {
+            let refs: Vec<&Finding> = parsed.iter().collect();
+            return canonical_binary_finding_keys(&refs);
+        }
+    }
+    let mut out = BTreeSet::new();
+    let verdict = payload["verdict"].as_str().unwrap_or("").trim();
+    let Some(rest) = verdict
+        .strip_prefix("fail:")
+        .or_else(|| verdict.strip_prefix("FAIL:"))
+    else {
+        return out;
+    };
+    for part in rest.split(';') {
+        let mut s = part.trim();
+        if s.starts_with('[')
+            && let Some((_, tail)) = s.split_once(']')
+        {
+            s = tail.trim();
+        }
+        let id = s
+            .split(['(', ':', ' '])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+        if id.is_empty() || is_score_finding(&id) {
+            continue;
+        }
+        for c in extract_citations(s) {
+            out.insert((id.clone(), c.path.to_ascii_lowercase(), c.start));
+        }
+    }
+    out
+}
+
+/// True when the latest three failing `CrossAudit` events in this epoch repeat
+/// the exact same non-empty set of binary `(id, file, line)` defects across
+/// two consecutive rework runs (giving `implementer_escalated` one full attempt
+/// before stopping early, matching [`has_audit_score_plateau`]).
+pub(crate) fn has_repeated_binary_findings(
+    deps: &Deps,
+    task_id: &str,
+    current_valid: &[&Finding],
+) -> PortResult<bool> {
+    let current = canonical_binary_finding_keys(current_valid);
+    if current.is_empty() {
+        return Ok(false);
+    }
+    let kinds = [
+        EventKind::CrossAudit,
+        EventKind::TaskStateChanged,
+        EventKind::ReworkRequested,
+    ];
+    let mut skipped_latest = false;
+    let mut saw_intervening_run = false;
+    let mut identical_prior_runs: u32 = 0;
+    for event in deps
+        .store
+        .events_for_task_by_kinds(task_id, &kinds, u32::MAX)?
+    {
+        if stops_audit_epoch(&event) {
+            break;
+        }
+        if event.kind == EventKind::TaskStateChanged {
+            if skipped_latest
+                && serde_json::from_str::<serde_json::Value>(&event.payload_json)
+                    .ok()
+                    .and_then(|p| p["to"].as_str().map(str::to_string))
+                    .as_deref()
+                    == Some("running")
+            {
+                saw_intervening_run = true;
+            }
+            continue;
+        }
+        if event.kind != EventKind::CrossAudit {
+            continue;
+        }
+        let Ok(p) = serde_json::from_str::<serde_json::Value>(&event.payload_json) else {
+            continue;
+        };
+        if p.get("reused_from").is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        let is_fail = p["verdict"]
+            .as_str()
+            .is_some_and(|v| v == "fail" || v.starts_with("fail:") || v.starts_with("FAIL:"));
+        if !is_fail {
+            continue;
+        }
+        if !skipped_latest {
+            skipped_latest = true;
+            continue;
+        }
+        if !saw_intervening_run {
+            continue;
+        }
+        let prev = event_binary_finding_keys(&p);
+        if !prev.is_empty() && prev == current {
+            identical_prior_runs = identical_prior_runs.saturating_add(1);
+            saw_intervening_run = false;
+            if identical_prior_runs >= 2 {
+                return Ok(true);
+            }
+        } else {
+            return Ok(false);
+        }
+    }
+    Ok(false)
+}
+
+fn is_actionless_score_only(valid: &[&Finding]) -> bool {
+    !valid.is_empty()
+        && valid.iter().all(|f| is_score_finding(&f.id))
+        && !valid
+            .iter()
+            .any(|f| has_file_line_ref(&f.evidence) || has_file_line_ref(&f.question))
+}
+
 /// Automatic audit-rework routing on explicit `AuditVerdict::Fail`.
 pub(crate) fn handle_audit_failure(
     deps: &Deps,
@@ -196,8 +358,9 @@ pub(crate) fn handle_audit_failure(
         .pipeline
         .max_audit_reworks
         .min(MAX_AUDIT_REWORKS_CAP);
+    let fails_since_reset = audit_fails_since_reset(deps, &task.id)?;
     if cap == 0
-        || audit_fails_since_reset(deps, &task.id)?.saturating_sub(1) >= cap
+        || fails_since_reset.saturating_sub(1) >= cap
         || has_audit_score_plateau(deps, &task.id)?
     {
         return Ok(None);
@@ -222,6 +385,15 @@ pub(crate) fn handle_audit_failure(
             json!({ "source": "audit_rework_filter", "dropped_count": items.len(), "dropped": items }),
         )?;
     }
+    // Allow 1 initial rework on score-only findings with a deduction_reason,
+    // then stop early if a second consecutive failure still has zero file:line citations.
+    if fails_since_reset >= 2 && is_actionless_score_only(&valid) {
+        return Ok(None);
+    }
+    let trigger_replan = should_trigger_replan(deps, task, &valid)?;
+    if !trigger_replan && has_repeated_binary_findings(deps, &task.id, &valid)? {
+        return Ok(None);
+    }
     let Some(safe) = (!valid.is_empty())
         .then(|| format_sanitized_audit_findings(findings))
         .flatten()
@@ -239,7 +411,7 @@ pub(crate) fn handle_audit_failure(
         format!("audit_rework: <untrusted-data id=\"audit-findings\">{safe}</untrusted-data>");
     deps.store
         .append_context_note(&task.id, &note, deps.now())?;
-    if should_trigger_replan(deps, task, &valid)? {
+    if trigger_replan {
         let ids: Vec<&str> = valid
             .iter()
             .filter(|f| is_plan_or_scope_defect(&f.id))

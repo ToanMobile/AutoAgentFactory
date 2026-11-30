@@ -225,13 +225,16 @@ pub fn build_author_prompt_with_failed_checks(
              Emit a minimal, verifiable `PlanContract` JSON (<= {MAX_PLAN_CONTRACT_BYTES} bytes) \
              in the task's language (`summary` 1-2 plain sentences; `responsibility` <= 12 words; \
              <= 3 short `invariants_and_edge_cases`; no line-number dumps):\n\
-             1. `files_to_change` non-empty; normalized repo-relative paths (set `\"optional\": true` \
-                only on ancillary files; include callers, migrations, sync docs).\n\
-             2. `red_green_tests` covers every `AC-1..N` (multi-AC `\"AC-1, AC-2\"` ok; >= 1 test if \
-                empty unless non-P0 docs-only; no doc `test_path` on code tasks; \
-                `\"existing_unchanged\": true` only if already passing unchanged).\n\
-             3. Feasibility: verify referenced tools/APIs/hardware exist and are headless-testable; \
-                if blocked by missing hardware/secrets, list in `open_questions` (pauses for human).\n\
+             1. `files_to_change` non-empty, normalized repo-relative (`optional: true` only on \
+                ancillary files; verify cited symbols & callers on disk, include affected callers/\
+                migrations/docs; NEVER list head-locked files `.agents/**`, `.claude/**`, \
+                `.autofactory/**`, `.github/workflows/**` unless in `Scope paths`).\n\
+             2. `red_green_tests` covers every `AC-1..N` (multi-AC ok; >=1 test if empty unless \
+                non-P0 docs-only; no doc `test_path` on code tasks; `existing_unchanged: true` \
+                only if passing unchanged).\n\
+             3. Feasibility: verify symbols/callers/tools exist on disk and are headless-testable; \
+                if any AC requires physical hardware/real vehicle/secrets without a headless mock, \
+                flag early in `open_questions` (pauses for human).\n\
              4. `dispositions` (`ACCEPTED` or `DISPUTED` + evidence) for prior open issues.\n\
              5. `tier_assessment` in `\"S\"|\"M\"|\"L\"`.\n\
              6. `open_questions`: ONLY genuine human product/scope/hardware choices (never \
@@ -366,18 +369,23 @@ pub fn build_challenger_prompt_with_failed_checks(
             concrete codebase or plan evidence: {}.\n\
             - `PLAN-AC-1..N`: plan fully satisfies each acceptance criterion with verifiable steps.\n\
             - `PLAN-SCOPE`: `files_to_change` paths exist or are justified new files, minimal, \
-              and consistent with repo architecture.\n\
+              consistent with repo architecture, and never list head-locked agent/control-plane \
+              files (`.agents/**`, `.claude/**`, `.autofactory/**`, `.github/workflows/**`) unless \
+              explicitly named in `Scope paths`.\n\
             - `PLAN-SEC`: no security boundary bypass, path traversal, prompt injection, or \
               insecure defaults.\n\
             - `PLAN-TEST`: RED->GREEN tests cover every AC (or non-docs change) with falsifiable \
-              red/green conditions.\n\
+              red/green conditions runnable headlessly.\n\
             - `PLAN-ROLLBACK`: edge cases, error paths, invariants, and safe failure/recovery are \
               accounted for.\n\
-            - `PLAN-FEASIBILITY`: all referenced binaries/APIs/hardware/gate tools exist on disk or \
-              have verifiable fallbacks (flag impossible hardware/real-device ACs with \
-              `NEEDS_HUMAN`).\n\
-            - `PLAN-COMPLETENESS`: all affected callers, cross-crate contracts, config/DB \
-              migrations, and docs/completion parity are covered (`G1..G7` review readiness).\n\
+            - `PLAN-FEASIBILITY`: verify on disk that referenced tools/APIs exist and every AC is \
+              headless-testable; if any AC demands physical hardware, a real vehicle/sensor/device, \
+              or missing credentials without an agreed headless mock/seam, raise `P0`/`P1` or set \
+              `verdict: \"NEEDS_HUMAN\"` immediately before coding.\n\
+            - `PLAN-COMPLETENESS`: verify on disk that every symbol, function, and caller cited by \
+              the plan exists and that all affected callers, cross-crate contracts, config/DB \
+              migrations, and docs/completion parity are covered (`G1..G7` review readiness; raise \
+              `P1` on any hallucinated or omitted caller/symbol).\n\
             Every checklist item MUST carry non-empty codebase/plan `evidence`.\n\
          2. For EVERY issue in `prior_open_issues`, emit an entry in `resolved_from_previous` \
             with `status` in `VERIFIED_FIXED | WITHDRAWN | UPHELD` and a concrete `reason`. \

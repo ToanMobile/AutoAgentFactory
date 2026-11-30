@@ -107,6 +107,7 @@ pub fn analyze_plan_conformance(
                 .map(|t| t.test_path.as_str()),
         )
         .filter_map(|p| normalize_repo_path(p).ok())
+        .filter(|p| !crate::gate::head_lock::is_locked_control_plane_path(p, head_lock_globs))
         .collect();
     let planned: BTreeSet<String> = plan
         .files_to_change

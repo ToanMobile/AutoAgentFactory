@@ -401,12 +401,11 @@ fn behavioral_red_unproven_forces_post_gate_audit_even_under_head_lock_scope() {
         tmp.path().to_path_buf(),
         "diff --git a/src/new_mod.rs b/src/new_mod.rs\n--- /dev/null\n+++ b/src/new_mod.rs\n@@ -0,0 +1,1 @@\n+pub fn parse() -> i32 { 1 }\n",
     );
-    let mut forced_spec = sample_spec();
-    forced_spec.acceptance.push("extra".into());
-    let pass_answers: Vec<_> = build_checklist(&forced_spec, false)
-        .iter()
-        .map(|i| serde_json::json!({ "id": i.id, "answer": "no" }))
-        .collect();
+    let pass_answers: Vec<_> =
+        aaf_engine::cross_audit::build_checklist_with_oracle_red(&sample_spec(), false, true)
+            .iter()
+            .map(|i| serde_json::json!({ "id": i.id, "answer": "no" }))
+            .collect();
     let pass_json = serde_json::json!({ "answers": pass_answers }).to_string();
 
     let author_runner = ScriptedRunner::from_outcomes(vec![ok_outcome("implemented")]);
@@ -423,12 +422,14 @@ fn behavioral_red_unproven_forces_post_gate_audit_even_under_head_lock_scope() {
 
     let audit_reqs = audit_runner.1.lock().unwrap();
     assert_eq!(audit_reqs.len(), 1);
+    assert!(audit_reqs[0].prompt.contains("ORACLE-RED"));
     assert!(audit_reqs[0].prompt.contains("behavioral_red_unproven"));
     assert!(
         audit_reqs[0]
             .prompt
             .contains("non-vacuous behavioral assertions")
     );
+    assert!(!audit_reqs[0].prompt.contains("- AC-2:"));
 }
 
 #[test]

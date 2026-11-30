@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use aaf_domain::config::{RepoConfig, TEST_FILE_GLOBS};
+use aaf_domain::config::{AGENT_CONFIG_GLOBS, RUNNER_CONFIG_GLOBS, RepoConfig, TEST_FILE_GLOBS};
 use aaf_domain::gate::{Approval, ChangeKind, HeadLockReport, LockStatus, LockTier, LockedChange};
 use aaf_domain::ports::Clock;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
@@ -20,6 +20,95 @@ mod nested;
 pub use always_human::{always_human_link_reason, always_human_reason};
 pub(super) use dir::content_hash;
 pub(crate) use effective::{evaluate_changes_effective, evaluate_changes_with_common};
+
+const CONTROL_PLANE_LOCK_GLOBS: &[&str] = &[
+    "**/.github/workflows/**",
+    "**/.autofactory/config.toml",
+    "**/.autofactory/memory.md",
+    "**/.adb-denylist",
+    "**/.adb-allowlist",
+    "**/.gitattributes",
+];
+
+const SOFT_MANIFEST_LOCK_GLOBS: &[&str] = &[
+    "**/Cargo.toml",
+    "**/package.json",
+    "**/build.gradle",
+    "**/build.gradle.kts",
+    "**/pubspec.yaml",
+    "**/go.mod",
+    "**/Package.swift",
+];
+
+fn is_soft_manifest_glob(glob: &str) -> bool {
+    SOFT_MANIFEST_LOCK_GLOBS
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case(glob))
+}
+
+fn build_control_plane_set(globs: &[String]) -> Option<GlobSet> {
+    let mut builder = GlobSetBuilder::new();
+    for g in globs.iter().map(String::as_str).chain(
+        changes::symlink_dir_prefixes(globs)
+            .iter()
+            .map(String::as_str),
+    ) {
+        let compiled = GlobBuilder::new(g)
+            .case_insensitive(true)
+            .literal_separator(true)
+            .build()
+            .ok()?;
+        builder.add(compiled);
+    }
+    builder.build().ok()
+}
+
+/// True when `norm_path` matches canonical agent-config (`**/.agents/**`,
+/// `**/.claude/**`, ...), runner-config (excluding soft build manifests like
+/// `Cargo.toml`/`build.gradle.kts`), security control-plane globs, or custom
+/// non-test/non-manifest entries in `head_lock_globs`. Invalid globs fail closed.
+pub fn is_locked_control_plane_path(norm_path: &str, head_lock_globs: &[String]) -> bool {
+    static CANONICAL: std::sync::OnceLock<Option<GlobSet>> = std::sync::OnceLock::new();
+    let canonical = CANONICAL.get_or_init(|| {
+        let globs: Vec<String> = AGENT_CONFIG_GLOBS
+            .iter()
+            .copied()
+            .chain(CONTROL_PLANE_LOCK_GLOBS.iter().copied())
+            .chain(
+                RUNNER_CONFIG_GLOBS
+                    .iter()
+                    .copied()
+                    .filter(|g| !is_soft_manifest_glob(g)),
+            )
+            .map(str::to_string)
+            .collect();
+        build_control_plane_set(&globs)
+    });
+    if canonical.as_ref().is_none_or(|set| set.is_match(norm_path)) {
+        return true;
+    }
+    let custom: Vec<String> = head_lock_globs
+        .iter()
+        .map(|g| g.trim())
+        .filter(|g| {
+            !g.is_empty()
+                && !TEST_FILE_GLOBS.iter().any(|t| t.eq_ignore_ascii_case(g))
+                && !is_soft_manifest_glob(g)
+                && !AGENT_CONFIG_GLOBS.iter().any(|a| a.eq_ignore_ascii_case(g))
+                && !CONTROL_PLANE_LOCK_GLOBS
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(g))
+                && !RUNNER_CONFIG_GLOBS
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(g))
+        })
+        .map(str::to_string)
+        .collect();
+    if custom.is_empty() {
+        return false;
+    }
+    build_control_plane_set(&custom).is_none_or(|set| set.is_match(norm_path))
+}
 
 fn glob_set(globs: &[String], case_insensitive: bool) -> Result<GlobSet, GateError> {
     let mut builder = GlobSetBuilder::new();

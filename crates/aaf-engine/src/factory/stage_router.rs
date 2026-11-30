@@ -24,6 +24,7 @@ use super::ports::AccountPool;
 use crate::gate::changes::Change;
 use crate::gate::docs_fast;
 use crate::plan_debate::schema::normalize_repo_path;
+use crate::plan_debate::state::is_deterministic_docs_only_plan;
 
 const HIGH_RISK_KEYWORDS: &[&str] = &[
     "sandbox",
@@ -129,6 +130,7 @@ pub struct StageRouter {
     pub implementer_escalated: Option<StageTarget>,
     pub plan_author: Option<StageTarget>,
     pub plan_challenger: Option<StageTarget>,
+    pub plan_challengers: Vec<(String, StageTarget)>,
     pub reviewers: Vec<(String, StageTarget)>,
     /// The reviewers `aaf board adopt` asks, whatever `cross_audit.dual_review`
     /// says (see `adopt_reviewers`); their pools are registered like any stage's.
@@ -184,6 +186,7 @@ impl StageRouter {
             implementer_escalated,
             plan_author,
             plan_challenger,
+            plan_challengers: Vec::new(),
             reviewers,
             adopt_reviewers: Vec::new(),
             adopt: None,
@@ -237,6 +240,26 @@ impl StageRouter {
         self
     }
 
+    pub fn with_plan_challengers(mut self, challengers: Vec<(String, StageTarget)>) -> Self {
+        for (_, target) in &challengers {
+            self.register_pool(target);
+        }
+        self.plan_challengers = challengers;
+        self
+    }
+
+    pub fn plan_challenger_by_id(&self, id: &str) -> Option<&StageTarget> {
+        self.plan_challengers
+            .iter()
+            .find(|(cid, _)| cid == id)
+            .map(|(_, t)| t)
+            .or_else(|| {
+                (id == "default")
+                    .then_some(self.plan_challenger.as_ref())
+                    .flatten()
+            })
+    }
+
     pub fn with_reviewers(mut self, reviewers: Vec<(String, StageTarget)>) -> Self {
         for (_, target) in &reviewers {
             self.register_pool(target);
@@ -269,20 +292,34 @@ impl StageRouter {
             .plan_author
             .as_ref()
             .unwrap_or(&self.default_implementer);
-        validate_plan_pair(
-            author,
-            self.plan_challenger.as_ref(),
-            cfg.cross_audit.require_different_provider,
-        )?;
+        if !self.plan_challengers.is_empty() {
+            for (_, challenger) in &self.plan_challengers {
+                validate_plan_pair(
+                    author,
+                    Some(challenger),
+                    cfg.cross_audit.require_different_provider,
+                )?;
+            }
+        } else {
+            validate_plan_pair(
+                author,
+                self.plan_challenger.as_ref(),
+                cfg.cross_audit.require_different_provider,
+            )?;
+        }
         Ok(author)
     }
 
     pub fn resolve_plan_challenger(&self, cfg: &RepoConfig) -> PortResult<&StageTarget> {
-        let challenger = self.plan_challenger.as_ref().ok_or_else(|| {
-            PortError::Invalid(
-                "pipeline.plan_challenger is not configured for plan debate".to_string(),
-            )
-        })?;
+        let challenger = self
+            .plan_challenger
+            .as_ref()
+            .or_else(|| self.plan_challengers.first().map(|(_, t)| t))
+            .ok_or_else(|| {
+                PortError::Invalid(
+                    "pipeline.plan_challenger is not configured for plan debate".to_string(),
+                )
+            })?;
         let author = self
             .plan_author
             .as_ref()
@@ -293,6 +330,42 @@ impl StageRouter {
             cfg.cross_audit.require_different_provider,
         )?;
         Ok(challenger)
+    }
+
+    /// Resolves active Plan Challengers for `(task, plan)` using tiered debate:
+    /// - Tier S / docs-only (non-P0/P1): 1 challenger (`plan_challengers[0]`) to save tokens.
+    /// - Tier M/L or P0/P1: all configured `plan_challengers` in parallel (falls back to legacy
+    ///   single `plan_challenger` when `plan_challengers` is empty).
+    pub fn resolve_plan_challengers(
+        &self,
+        task: &Task,
+        plan: Option<&PlanContract>,
+        cfg: &RepoConfig,
+    ) -> PortResult<Vec<(&str, &StageTarget)>> {
+        let author = self
+            .plan_author
+            .as_ref()
+            .unwrap_or(&self.default_implementer);
+        if !self.plan_challengers.is_empty() {
+            for (_, challenger) in &self.plan_challengers {
+                validate_plan_pair(
+                    author,
+                    Some(challenger),
+                    cfg.cross_audit.require_different_provider,
+                )?;
+            }
+            if self.plan_challengers.len() > 1 && is_tier_s_lightweight_plan(task, plan, cfg) {
+                let (id, target) = &self.plan_challengers[0];
+                return Ok(vec![(id.as_str(), target)]);
+            }
+            return Ok(self
+                .plan_challengers
+                .iter()
+                .map(|(id, t)| (id.as_str(), t))
+                .collect());
+        }
+        let single = self.resolve_plan_challenger(cfg)?;
+        Ok(vec![("default", single)])
     }
 
     pub fn resolve_implementer(
@@ -468,6 +541,9 @@ pub fn any_stage_uses_claude(cfg: &RepoConfig) -> bool {
         || stages
             .iter()
             .any(|s| stage_uses_claude(&s.executor, &s.executor_cmd))
+        || p.plan_challengers
+            .iter()
+            .any(|c| stage_uses_claude(&c.executor, &c.executor_cmd))
         || stage_uses_claude(&cfg.cross_audit.executor, &cfg.cross_audit.executor_cmd)
         || cfg
             .cross_audit
@@ -504,6 +580,31 @@ pub fn is_tier_s_skip_debate(task: &Task, cfg: &RepoConfig) -> bool {
         &cfg.gate.docs_fast_path_exclude_globs,
     )
     .unwrap_or(false)
+}
+
+/// Deterministic Tier-S lightweight check for multi-challenger Plan Debate:
+/// P0 and P1 tasks ALWAYS use all configured challengers; non-P0/P1 docs-only
+/// or small non-high-risk Tier-S plans use only the first challenger.
+pub fn is_tier_s_lightweight_plan(
+    task: &Task,
+    plan: Option<&PlanContract>,
+    cfg: &RepoConfig,
+) -> bool {
+    if matches!(task.priority, Priority::P0 | Priority::P1) {
+        return false;
+    }
+    if is_tier_s_skip_debate(task, cfg) {
+        return true;
+    }
+    plan.is_some_and(|p| {
+        is_deterministic_docs_only_plan(task, cfg, p)
+            || (p.tier_assessment.trim().eq_ignore_ascii_case("S")
+                && p.files_to_change.len() <= 2
+                && !p
+                    .files_to_change
+                    .iter()
+                    .any(|f| is_high_risk_path(&f.path, &cfg.gate.head_lock_globs)))
+    })
 }
 
 /// Deterministically classifies `task` into `TaskTier::{S, M, L}` (§D.3.2).

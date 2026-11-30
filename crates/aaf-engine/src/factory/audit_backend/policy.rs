@@ -327,7 +327,7 @@ pub fn fall_back_to_one_provider(repo: &mut aaf_domain::config::RepoConfig) -> V
         warnings.push(w);
     }
     let pipe = &repo.pipeline;
-    if pipe.plan_debate && pipe.plan_challenger.is_empty() {
+    if pipe.plan_debate && pipe.plan_challenger.is_empty() && pipe.plan_challengers.is_empty() {
         let author = if pipe.plan_author.executor.trim().is_empty() {
             repo.run.executor.trim()
         } else {

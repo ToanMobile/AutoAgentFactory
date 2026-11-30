@@ -153,6 +153,11 @@ fn classify_gate_reason(reason: &str) -> Option<&'static str> {
         || lower.contains("permission denied")
     {
         Some("sandbox")
+    } else if aaf_domain::proof::classify_proof_env_block(&[reason.to_string()])
+        == Some(aaf_domain::proof::ProofBlockKind::DeviceUnavailable)
+        || lower.contains("proof device/emulator unavailable")
+    {
+        Some("device_unavailable")
     } else if lower.contains("proof") || lower.contains("screenshot") {
         Some("missing_proof")
     } else {
@@ -196,6 +201,14 @@ fn record_gate_failures(val: &Value, counts: &mut BTreeMap<(String, String), u64
         bump(counts, "gate", "static_critical");
         recorded = true;
     }
+    if val
+        .get("proof_env_block")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s == aaf_domain::proof::ProofBlockKind::DeviceUnavailable.as_str())
+    {
+        bump(counts, "gate", "device_unavailable");
+        return;
+    }
     if let Some(reasons) = val.get("reasons").and_then(Value::as_array) {
         let mut seen = HashSet::new();
         for item in reasons.iter().filter_map(Value::as_str) {
@@ -221,6 +234,9 @@ fn record_gate_failures(val: &Value, counts: &mut BTreeMap<(String, String), u64
 /// Parses real `factory::audit_backend::verdict_text` (`"pass"`, `"fail: ID (evidence); ..."`,
 /// `"inconclusive: ..."`, `"auth_wait"`) and structured `findings`.
 fn record_audit_failures(val: &Value, counts: &mut BTreeMap<(String, String), u64>) {
+    if val.get("reused_from").is_some_and(|v| !v.is_null()) {
+        return;
+    }
     let verdict = val
         .get("verdict")
         .and_then(Value::as_str)
@@ -228,36 +244,45 @@ fn record_audit_failures(val: &Value, counts: &mut BTreeMap<(String, String), u6
         .trim();
     let lower = verdict.to_ascii_lowercase();
     if lower.is_empty()
-        || matches!(lower.as_str(), "pass" | "clean" | "approved" | "auth_wait")
+        || matches!(
+            lower.as_str(),
+            "pass" | "clean" | "approved" | "auth_wait" | "auth_fallback"
+        )
         || lower.starts_with("inconclusive")
     {
         return;
     }
     let mut recorded = false;
     if let Some(findings) = val.get("findings").and_then(Value::as_array) {
+        let mut seen = HashSet::new();
         for item in findings {
             if let Some(id) = item
                 .get("id")
                 .or_else(|| item.get("item_id"))
                 .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && seen.insert(id.to_ascii_lowercase())
             {
                 bump(counts, "cross_audit", id);
                 recorded = true;
             }
         }
     }
-    if let Some(rest) = verdict
-        .strip_prefix("fail:")
-        .or_else(|| verdict.strip_prefix("FAIL:"))
+    if !recorded
+        && let Some(rest) = verdict
+            .strip_prefix("fail:")
+            .or_else(|| verdict.strip_prefix("FAIL:"))
     {
         let mut seen = HashSet::new();
         for part in rest.split(';') {
-            let id = part
-                .trim()
-                .split(['(', ':', ' '])
-                .next()
-                .unwrap_or("")
-                .trim();
+            let mut s = part.trim();
+            if s.starts_with('[')
+                && let Some((_, tail)) = s.split_once(']')
+            {
+                s = tail.trim();
+            }
+            let id = s.split(['(', ':', ' ']).next().unwrap_or("").trim();
             if !id.is_empty() && seen.insert(id.to_ascii_lowercase()) {
                 bump(counts, "cross_audit", id);
                 recorded = true;
@@ -279,6 +304,11 @@ fn classify_blocked_why(why: &str) -> Option<&'static str> {
         Some("merge_conflict")
     } else if lower.contains("head lock") || lower.contains("locked") {
         Some("head_lock")
+    } else if lower.contains("proof device/emulator unavailable")
+        || aaf_domain::proof::classify_proof_env_block(&[why.to_string()])
+            == Some(aaf_domain::proof::ProofBlockKind::DeviceUnavailable)
+    {
+        Some("device_unavailable")
     } else if lower.contains("proof") || lower.contains("screenshot") {
         Some("missing_proof")
     } else if lower.contains("budget") {
@@ -366,6 +396,10 @@ fn rule_for(category: &str, key: &str) -> String {
         }
         ("blocked", "merge_conflict" | "rebase_conflict") => {
             "Keep task diffs tightly scoped to avoid overlapping edits and rebase conflicts."
+                .to_string()
+        }
+        ("blocked", "device_unavailable") | ("gate", "device_unavailable") => {
+            "Host emulator/device is offline; bring the proof device online before unblocking mobile proof tasks."
                 .to_string()
         }
         ("blocked", "missing_proof" | "proof_missing") | ("gate", "missing_proof") => {

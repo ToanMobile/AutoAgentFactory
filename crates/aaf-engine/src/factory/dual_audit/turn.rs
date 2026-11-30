@@ -19,7 +19,7 @@ use super::{
 use crate::cross_audit::AUDIT_EXECUTOR;
 use crate::cross_audit::dual_verdict::{
     ChecklistItem, DualReviewerOutcome, adjudicate_json_schema, analyze_plan_conformance,
-    build_adjudicate_prompt_with_limit, build_dual_checklist,
+    build_adjudicate_prompt_with_limit, build_dual_checklist_with_oracle_red,
     build_dual_review_prompt_with_conformance, can_use_compact_format_repair,
     dual_review_json_schema, evaluate_adjudication, names_dual_blocker,
     parse_and_validate_dual_review_with_spec,
@@ -145,18 +145,22 @@ fn make_partial_record(
             true,
         ),
         DualReviewerOutcome::Fail {
-            issues,
+            mut issues,
+            p2_issues,
             scores,
             llm_average,
             score_fail_reasons,
-        } => (
-            "FAIL".to_string(),
-            scores,
-            llm_average,
-            issues,
-            score_fail_reasons,
-            true,
-        ),
+        } => {
+            issues.extend(p2_issues);
+            (
+                "FAIL".to_string(),
+                scores,
+                llm_average,
+                issues,
+                score_fail_reasons,
+                true,
+            )
+        }
         DualReviewerOutcome::Inconclusive { reason } => (
             format!("INCONCLUSIVE: {}", unblock::one_line(&reason, 200)),
             Vec::new(),
@@ -231,8 +235,13 @@ pub(crate) fn run_reviewer_turn(
     }
     let diff = summarize_diff_for_audit(&raw_diff);
     let plan = plan_job::latest_converged_plan(deps, &task.id)?.map(|(p, _)| p);
-    let spec = post_audit::spec_with_behavioral_red(&task.spec, receipt);
-    let checklist = build_dual_checklist(&spec, deps.settings.mobile, plan.is_some());
+    let forced_behavioral = post_audit::has_behavioral_red_unproven(receipt);
+    let checklist = build_dual_checklist_with_oracle_red(
+        &task.spec,
+        deps.settings.mobile,
+        plan.is_some(),
+        forced_behavioral,
+    );
     let conformance = plan.as_ref().map(|p| {
         analyze_plan_conformance(
             &diff,
@@ -292,7 +301,7 @@ pub(crate) fn run_reviewer_turn(
                 cfg.min_average_score,
                 cfg.min_criterion_score,
                 mech,
-                &spec.acceptance,
+                &task.spec.acceptance,
                 cfg.max_diff_bytes,
             );
             if attempt == 1 && saw_named_blocker && matches!(res, DualReviewerOutcome::Pass { .. })

@@ -394,6 +394,16 @@ pub(super) fn collect_score_issues(
                 });
             }
         }
+        // Carry validated P2 issues (which include concrete `file:line` + `proposed_fix`)
+        // alongside score deductions so the implementer gets actionable rework targets.
+        for p2 in p
+            .issues
+            .iter()
+            .filter(|i| i.severity == IssueSeverity::P2 && !i.location.trim().is_empty())
+            .take(5)
+        {
+            out.push(p2.clone());
+        }
     }
     out
 }

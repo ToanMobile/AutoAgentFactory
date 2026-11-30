@@ -82,6 +82,29 @@ pub(crate) fn run_auditor_turn(
     grant: &Grant,
     require_scores: bool,
 ) -> PortResult<(AuditReport, Option<InfraFailure>, Option<LimitHit>)> {
+    run_auditor_turn_with_oracle_red(
+        deps,
+        audit_backend,
+        task,
+        input,
+        tree,
+        grant,
+        require_scores,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_auditor_turn_with_oracle_red(
+    deps: &Deps,
+    audit_backend: Option<&AuditBackend>,
+    task: &Task,
+    input: &AuditInput,
+    tree: &TaskWorktree,
+    grant: &Grant,
+    require_scores: bool,
+    behavioral_red_unproven: bool,
+) -> PortResult<(AuditReport, Option<InfraFailure>, Option<LimitHit>)> {
     let custom_cmd = deps.settings.repo.cross_audit.executor_cmd.trim();
     let hook_required = audit_backend.map_or(deps.settings.hook_required, |a| a.hook_required)
         || (!custom_cmd.is_empty() && audit_cmd_is_claude(custom_cmd));
@@ -103,6 +126,7 @@ pub(crate) fn run_auditor_turn(
     )?;
     const AUDIT_INITIAL_MAX_TURNS: u32 = 16;
     const AUDIT_REPAIR_MAX_TURNS: u32 = 8;
+    const AUDIT_COMPACT_REPAIR_MAX_TURNS: u32 = 3;
     run.request.sandbox.read_only = true;
     run.request.max_turns = Some(AUDIT_INITIAL_MAX_TURNS);
     let prepared_input = AuditInput {
@@ -113,12 +137,13 @@ pub(crate) fn run_auditor_turn(
     let max_diff_bytes = deps.settings.repo.cross_audit.max_diff_bytes;
     let watch = InfraWatch::new(runner);
     let tokens_measured = watch.reports_tokens();
-    let mut report = match cross_audit::run_scored_audit_with_limit(
+    let mut report = match cross_audit::run_scored_audit_with_options(
         &prepared_input,
         &watch,
         &run.request,
         require_scores,
         max_diff_bytes,
+        behavioral_red_unproven,
     ) {
         Ok(report) => report,
         Err(err) => {
@@ -183,24 +208,52 @@ pub(crate) fn run_auditor_turn(
         if prior_empty {
             use_schema = false;
         }
+        let clipped_prior = cross_audit::prompt::clip_repair_prior(
+            &last_final_text,
+            cross_audit::prompt::MAX_REPAIR_PRIOR_CHARS,
+        );
+        let is_pure_json_syntax_err = !prior_empty
+            && (reason.starts_with("auditor did not return a valid JSON verdict")
+                || reason.contains("multiple JSON objects")
+                || reason.contains("no JSON object"))
+            && (!saw_named_blocker
+                || cross_audit::verdict::names_blocking_yes(&clipped_prior, &report.checklist))
+            && cross_audit::dual_verdict::can_use_compact_format_repair(
+                &clipped_prior,
+                &report.checklist,
+                require_scores,
+            );
+        let schema_str = cross_audit::scored_audit_json_schema(require_scores);
         let mut repair_req = run.request.clone();
         repair_req.run_id = unblock::unique_id();
         repair_req.max_turns = Some(if prior_empty {
             AUDIT_INITIAL_MAX_TURNS
+        } else if is_pure_json_syntax_err {
+            AUDIT_COMPACT_REPAIR_MAX_TURNS
         } else {
             AUDIT_REPAIR_MAX_TURNS
         });
         if !prior_empty {
-            repair_req.prompt = cross_audit::prompt::build_format_repair_prompt_with_limit(
-                &prepared_input,
-                require_scores,
-                &reason,
-                &last_final_text,
-                max_diff_bytes,
-            );
+            repair_req.prompt = if is_pure_json_syntax_err {
+                cross_audit::prompt::build_compact_single_format_repair_prompt(
+                    &report.checklist,
+                    require_scores,
+                    &schema_str,
+                    &reason,
+                    &last_final_text,
+                )
+            } else {
+                cross_audit::prompt::build_format_repair_prompt_with_oracle_red(
+                    &prepared_input,
+                    require_scores,
+                    &reason,
+                    &last_final_text,
+                    max_diff_bytes,
+                    behavioral_red_unproven,
+                )
+            };
         }
-        repair_req.json_schema =
-            use_schema.then(|| cross_audit::scored_audit_json_schema(require_scores));
+        repair_req.json_schema = use_schema.then_some(schema_str);
         // Fall back to the latest Inconclusive verdict if the runner errors
         // on the retry (e.g. transient port failure or single-shot test mock).
         let Ok(repair_out) = runner.run(&repair_req) else {
@@ -257,12 +310,20 @@ pub(crate) fn run_auditor_turn(
         last_final_text = repair_out.final_text;
     }
 
-    let status = if limit_hit.is_some() {
-        RunStatus::LimitHit
-    } else if report.verdict.is_pass() {
-        RunStatus::Succeeded
+    let verdict_decided = matches!(
+        report.verdict,
+        AuditVerdict::Pass { .. } | AuditVerdict::Fail { .. }
+    );
+    let (status, exit_code) = if limit_hit.is_some() {
+        (RunStatus::LimitHit, None)
+    } else if any_timed_out {
+        (RunStatus::TimedOut, None)
+    } else if infra.is_none() && verdict_decided {
+        // Run status reflects whether the auditor CLI executed and produced a
+        // decisive verdict (PASS or FAIL); the verdict itself lives in CrossAudit events.
+        (RunStatus::Succeeded, Some(0))
     } else {
-        RunStatus::Failed
+        (RunStatus::Failed, None)
     };
     let tokens = (report.tokens_in, report.tokens_out);
     let is_oauth_refreshed = !any_timed_out
@@ -279,7 +340,7 @@ pub(crate) fn run_auditor_turn(
         task,
         &run,
         status,
-        None,
+        exit_code,
         tokens,
         tokens_measured,
         charge_wall,
