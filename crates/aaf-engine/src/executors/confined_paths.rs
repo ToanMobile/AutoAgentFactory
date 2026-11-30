@@ -49,6 +49,17 @@ const MACOS_TCC_PERSONAL_DIRS: [&str; 6] = [
     "Movies",
     "Music",
 ];
+/// Personal credential files and directories under `$HOME` denied from
+/// sandboxed agent reads across platforms unless the active task/worktree lives
+/// inside one.
+const HOME_CREDENTIAL_PATHS: [&str; 6] = [
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".netrc",
+    ".git-credentials",
+];
 
 /// The part of the data dir a confined agent queues its heavy builds in
 /// (`aaf slot`): the throttle's directory to read and lock, its guest
@@ -366,6 +377,14 @@ pub(super) fn build_sandbox_paths(
             &mut read_denied,
             format!("{home}/.local/share/autofactory/ui-service.token"),
         );
+        deny_unused_home_paths(
+            home,
+            &HOME_CREDENTIAL_PATHS,
+            &request.cwd,
+            &writable,
+            &git_dirs,
+            &mut read_denied,
+        );
         #[cfg(target_os = "macos")]
         deny_unused_macos_tcc_dirs(home, &request.cwd, &writable, &git_dirs, &mut read_denied);
     }
@@ -463,9 +482,9 @@ pub(super) fn build_sandbox_paths(
     })
 }
 
-#[cfg(target_os = "macos")]
-fn deny_unused_macos_tcc_dirs(
+fn deny_unused_home_paths(
     home: &str,
+    entries: &[&str],
     cwd: &str,
     writable: &[String],
     git_dirs: &[String],
@@ -476,7 +495,7 @@ fn deny_unused_macos_tcc_dirs(
         .chain(git_dirs.iter().map(String::as_str))
         .map(|raw| (PathBuf::from(raw), sandbox::canonical(raw).ok()))
         .collect();
-    for name in MACOS_TCC_PERSONAL_DIRS {
+    for name in entries {
         let candidate = format!("{home}/{name}");
         let cand_path = Path::new(&candidate);
         let cand_canon = sandbox::canonical(&candidate).ok();
@@ -491,6 +510,24 @@ fn deny_unused_macos_tcc_dirs(
             push_unique(read_denied, candidate);
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn deny_unused_macos_tcc_dirs(
+    home: &str,
+    cwd: &str,
+    writable: &[String],
+    git_dirs: &[String],
+    read_denied: &mut Vec<String>,
+) {
+    deny_unused_home_paths(
+        home,
+        &MACOS_TCC_PERSONAL_DIRS,
+        cwd,
+        writable,
+        git_dirs,
+        read_denied,
+    );
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -548,5 +585,38 @@ mod unix_symlink_tests {
             matches!(err, PortError::Invalid(_)),
             "expected symlink refusal, got {err:?}"
         );
+    }
+
+    #[test]
+    fn home_credential_paths_denied_unless_active_path_lives_inside() {
+        let home = "/Users/tester";
+        let mut denied = Vec::new();
+        deny_unused_home_paths(
+            home,
+            &HOME_CREDENTIAL_PATHS,
+            "/Volumes/Data/repo",
+            &["/tmp".to_string()],
+            &[],
+            &mut denied,
+        );
+        for rel in HOME_CREDENTIAL_PATHS {
+            assert!(
+                denied.contains(&format!("{home}/{rel}")),
+                "expected {home}/{rel} in read_denied"
+            );
+        }
+
+        let mut ssh_repo_denied = Vec::new();
+        deny_unused_home_paths(
+            home,
+            &HOME_CREDENTIAL_PATHS,
+            "/Users/tester/.ssh/repo",
+            &["/tmp".to_string()],
+            &[],
+            &mut ssh_repo_denied,
+        );
+        assert!(!ssh_repo_denied.contains(&format!("{home}/.ssh")));
+        assert!(ssh_repo_denied.contains(&format!("{home}/.aws")));
+        assert!(ssh_repo_denied.contains(&format!("{home}/.netrc")));
     }
 }

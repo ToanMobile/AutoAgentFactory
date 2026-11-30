@@ -23,6 +23,8 @@ pub(super) struct WorkerSuspect {
     pub tail_hash: String,
     pub reason: String,
     pub first_seen_at: i64,
+    #[serde(default)]
+    pub loop_repeats: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

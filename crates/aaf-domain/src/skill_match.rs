@@ -261,7 +261,7 @@ pub fn match_skills(
         let trigger_score = (trigger_hits * 2).min(6);
         let name_hit = extract_tokens(&fm.name)
             .iter()
-            .any(|t| title_lower.contains(t.as_str()));
+            .any(|t| contains_word_boundary(&title_lower, t.as_str()));
         let name_score: u32 = if name_hit { 3 } else { 0 };
         let desc_hits: u32 = extract_tokens(&fm.description)
             .iter()
@@ -338,10 +338,11 @@ pub fn render_skill_excerpts(inlined: &[SkillMatch], max_bytes: usize) -> Option
         }
         let clipped = truncate_utf8(&safe_body, remaining - fence_overhead);
         let block = format!("{MEMORY_BEGIN}\n{heading}{clipped}\n{MEMORY_END}\n");
-        if total + block.len() > max_bytes {
+        let sep_bytes = usize::from(!blocks.is_empty());
+        if total + sep_bytes + block.len() > max_bytes {
             break;
         }
-        total += block.len();
+        total += sep_bytes + block.len();
         blocks.push(block);
     }
     if blocks.is_empty() {
@@ -478,5 +479,37 @@ mod tests {
         assert_eq!(m.catalog[0].trigger_hits, 0);
         let hit = match_skills(&skills, "Check git status", "ui panel", &[], "rust", 2, 24);
         assert_eq!(hit.catalog[0].trigger_hits, 2);
+
+        // Name-token matching must also honor word boundaries (`sign` != `signature`).
+        let (sign_fm, sign_body) = parse_skill_document(
+            "sign-helper",
+            "---\nname: sign\ndescription: helper\n---\nBody.\n",
+        );
+        let sign_skills = vec![DiscoveredSkill {
+            dir_name: "sign-helper".into(),
+            source_dir: ".autofactory/skills".into(),
+            frontmatter: sign_fm,
+            body: sign_body,
+        }];
+        let sub_only = match_skills(
+            &sign_skills,
+            "Verify signature format",
+            "none",
+            &[],
+            "rust",
+            2,
+            24,
+        );
+        assert_eq!(sub_only.catalog[0].score, 0);
+        let exact_word = match_skills(
+            &sign_skills,
+            "Sign release artifact",
+            "none",
+            &[],
+            "rust",
+            2,
+            24,
+        );
+        assert_eq!(exact_word.catalog[0].score, 3);
     }
 }

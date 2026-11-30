@@ -136,6 +136,7 @@ impl GateRunner for StubGate {
             suppressions: 0,
             store_compliance: StoreComplianceReport::not_applicable(),
             config_hash: "h".into(),
+            strip_compiler_wrappers: false,
             created_at: 1,
         })
     }
@@ -199,6 +200,7 @@ fn make_deps(
         settings: Settings {
             repo_root: tmp.to_string_lossy().into_owned(),
             data_dir: tmp.join("data"),
+            worktrees_dir: std::path::PathBuf::new(),
             home: tmp.join("home"),
             agent_path: "aaf-hook".into(),
             max_parallel: 1,

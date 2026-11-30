@@ -53,6 +53,7 @@ pub struct DebateSnapshot {
     pub latest_plan_hash: Option<String>,
     pub latest_critique: Option<PlanCritique>,
     pub open_issues: Vec<ReviewIssue>,
+    pub failed_checks: Vec<String>,
     pub round_issue_sets: Vec<(BTreeSet<(String, String)>, usize)>,
     pub consecutive_fails: u32,
     pub converged: Option<(PlanContract, String)>,
@@ -151,6 +152,7 @@ fn apply_plan_converged(snap: &mut DebateSnapshot, payload_json: &str) {
     snap.stalled_reason = None;
     snap.pending_challenger = false;
     snap.consecutive_fails = 0;
+    snap.failed_checks.clear();
 }
 
 fn apply_plan_debate_turn(snap: &mut DebateSnapshot, payload_json: &str) {
@@ -181,6 +183,7 @@ fn apply_plan_debate_turn(snap: &mut DebateSnapshot, payload_json: &str) {
                 snap.converged = None;
                 snap.pending_challenger = true;
                 snap.stalled_reason = None;
+                snap.failed_checks.clear();
             }
         }
         "challenger" => {
@@ -197,6 +200,9 @@ fn apply_plan_debate_turn(snap: &mut DebateSnapshot, payload_json: &str) {
             {
                 snap.open_issues = issues;
             }
+            snap.failed_checks =
+                serde_json::from_value::<Vec<String>>(payload["failed_checks"].clone())
+                    .unwrap_or_default();
             let issue_set =
                 serde_json::from_value::<Vec<(String, String)>>(payload["issue_set"].clone())
                     .map(|pairs| pairs.into_iter().collect::<BTreeSet<_>>())
@@ -428,6 +434,11 @@ pub fn evaluate_critique(
         .files_to_change
         .iter()
         .filter_map(|f| normalize_repo_path(&f.path).ok())
+        .chain(
+            plan.red_green_tests
+                .iter()
+                .filter_map(|t| normalize_repo_path(&t.test_path).ok()),
+        )
         .collect();
     let (mut open_issues, mut seen_ids) = (Vec::new(), BTreeSet::new());
 
@@ -478,7 +489,8 @@ pub fn evaluate_critique(
         })
     } else if !plan.open_questions.is_empty()
         && failed_checks.is_empty()
-        && (critique.verdict == PlanCritiqueVerdict::Converged || open_issues.is_empty())
+        && critique.verdict == PlanCritiqueVerdict::Converged
+        && open_issues.is_empty()
     {
         Some(format!(
             "plan has {} open question(s) requiring human decision: {}",
@@ -509,6 +521,7 @@ pub fn evaluate_critique(
             "round {round}: repeated open issue set without reduction ({open_count} open P0/P1)"
         ))
     } else if let [.., (_, p2), (_, p1)] = prior_round_sets
+        && open_count > 0
         && open_count >= *p1
         && *p1 >= *p2
     {

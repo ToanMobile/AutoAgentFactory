@@ -29,7 +29,8 @@ fn has_structured_tempfail_exit(reason: &str) -> bool {
         return false;
     };
     let head = &reason[..pos];
-    head.starts_with("proof required: proof verification failed: proof flow ")
+    (head.starts_with("proof required: proof verification failed: proof flow ")
+        || head == "proof required: proof verification failed: proof capture_cmd")
         && !head.contains('\n')
 }
 

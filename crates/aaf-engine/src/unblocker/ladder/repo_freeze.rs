@@ -42,6 +42,13 @@ pub fn repo_failed_roots_key(repo_root: &str) -> String {
     )
 }
 
+pub fn repo_no_change_roots_key(repo_root: &str) -> String {
+    format!(
+        "repo_no_change_roots:{}",
+        aaf_fp::repo_id(Path::new(repo_root))
+    )
+}
+
 /// Records `root_id` in `ids_key` and increments `count_key` only if `root_id`
 /// has not already been recorded in the current consecutive failure streak.
 pub(super) fn record_distinct_root_fail(
@@ -204,6 +211,7 @@ pub(super) fn record_distinct_repo_root_result_with_threshold(
 ) -> PortResult<bool> {
     if success {
         store.set_meta(&repo_failed_roots_key(repo_root), "")?;
+        store.set_meta(&repo_no_change_roots_key(repo_root), "")?;
         return record_repo_root_result_with_threshold(
             store, repo_root, root_id, true, threshold, now,
         );
@@ -234,16 +242,15 @@ pub(super) fn record_distinct_repo_root_result_with_threshold(
     is_repo_frozen(store, repo_root, now)
 }
 
-/// Clears both repo-scoped freeze keys for `repo_root` and legacy global freeze keys.
+/// Clears only repo-scoped freeze keys for `repo_root`, never affecting other
+/// repositories or global freeze state.
 pub fn unfreeze_repo(store: &dyn KvStore, repo_root: &str) -> PortResult<()> {
     store.set_meta(&repo_frozen_key(repo_root), "0")?;
     store.set_meta(&repo_frozen_until_key(repo_root), "")?;
     store.set_meta(&repo_consecutive_fails_key(repo_root), "0")?;
     store.set_meta(&repo_probe_count_key(repo_root), "0")?;
     store.set_meta(&repo_failed_roots_key(repo_root), "")?;
-    store.set_meta(META_FACTORY_FROZEN, "0")?;
-    store.set_meta(META_CONSECUTIVE_ROOT_FAILS, "0")?;
-    store.set_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS, "")?;
+    store.set_meta(&repo_no_change_roots_key(repo_root), "")?;
     Ok(())
 }
 

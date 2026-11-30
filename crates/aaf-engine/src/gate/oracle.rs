@@ -133,6 +133,10 @@ fn is_source_file(path: &str) -> bool {
         .is_some_and(|(_, ext)| SOURCE_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
+fn is_lockfile_name(name: &str) -> bool {
+    name.ends_with(".lock") || LOCKFILES.contains(&name)
+}
+
 fn is_ignored_non_prod(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let Some((&name, dirs)) = parts.split_last() else {
@@ -144,7 +148,7 @@ fn is_ignored_non_prod(path: &str) -> bool {
     {
         return true;
     }
-    if name.ends_with(".lock") || LOCKFILES.contains(&name) {
+    if is_lockfile_name(name) {
         return true;
     }
     let lower = name.to_ascii_lowercase();
@@ -371,6 +375,7 @@ pub(crate) fn evaluate_with_options(
         return Ok(OracleVerdict::Skipped(None));
     }
     let mut prod_changes = Vec::new();
+    let mut lockfile_changes = Vec::new();
     let mut test_files = BTreeSet::new();
     for ch in changes {
         let dest_is_test = is_oracle_test_path(&ch.path);
@@ -385,6 +390,9 @@ pub(crate) fn evaluate_with_options(
                 .is_some_and(|old| !is_oracle_test_path(old) && !is_ignored_non_prod(old));
         if dest_is_prod || old_is_prod {
             prod_changes.push(ch);
+        } else if !dest_is_test && is_lockfile_name(ch.path.rsplit('/').next().unwrap_or(&ch.path))
+        {
+            lockfile_changes.push(ch);
         }
     }
     if prod_changes.is_empty() {
@@ -417,6 +425,7 @@ pub(crate) fn evaluate_with_options(
     let head_sha = super::base::head(repo_root, GIT_TIMEOUT)?.ok_or_else(|| {
         GateError::Git("oracle requires a committed HEAD in repository".to_string())
     })?;
+    prod_changes.extend(lockfile_changes);
     // A tree the oracle cannot build proves nothing either way: block mode
     // reports Unverified, warn mode a warning, never a gate error with no
     // receipt.

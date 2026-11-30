@@ -13,7 +13,7 @@ pub use classifier::{
     FailureSignal, NO_CHANGE_LOG_TAIL, NO_CHANGE_STUCK_DETAIL, RerunResult, classify,
     failure_digest, is_clean_no_change_reason, is_pure_test_failure,
 };
-pub use ladder::{Ladder, QuotaRoute, UnblockDecision};
+pub use ladder::{Ladder, QuotaRoute, UnblockDecision, repo_no_change_roots_key};
 pub use proposer::{
     AgentSubtaskProposer, PROPOSER_EXECUTOR, SubtaskProposer, parse_plans, validate_plans,
 };

@@ -546,8 +546,13 @@ pub fn decide_dual_matrix(
     // Include single-reviewer splits where the SAME reviewer reporting P0/P1 also
     // deducted a criterion score (as long as mechanical_score and every criterion
     // clear adjudication floor when score_fail is non-empty, or score_fail is empty).
+    let has_p0 = p01[0]
+        .issues
+        .iter()
+        .any(|i| i.severity == IssueSeverity::P0);
     let single_split_score_eligible = p01.len() == 1
         && !pass.is_empty()
+        && !has_p0
         && score_fail
             .iter()
             .all(|sf| sf.reviewer_id == p01[0].reviewer_id)

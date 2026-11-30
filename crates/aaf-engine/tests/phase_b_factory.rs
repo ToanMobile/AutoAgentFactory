@@ -246,6 +246,7 @@ fn mk_receipt(
             approval: None,
         },
         store_compliance: StoreComplianceReport::not_applicable(),
+        strip_compiler_wrappers: false,
         created_at: 1_000,
     }
 }
@@ -335,6 +336,7 @@ fn make_deps(
             agent_path: Default::default(),
             mobile: false,
             data_dir: tmp.to_path_buf(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: tmp.to_path_buf(),
             owner_github_allowlist: Vec::new(),
         },

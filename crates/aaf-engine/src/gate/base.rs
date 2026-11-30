@@ -270,9 +270,13 @@ pub fn resolve(repo_root: &Path, base_ref: &str, timeout: Duration) -> Result<Ba
             )));
         }
         let target = explicit_base_commit(repo_root, wanted, timeout)?;
-        // Unrelated histories have no merge-base (git says so with exit 1
-        // and no message): fall back to HEAD. A failed git is an error.
-        aaf_fp::git_or_none(repo_root, &["merge-base", &target, &head], timeout)?
+        let Some(sha) = aaf_fp::git_or_none(repo_root, &["merge-base", &target, &head], timeout)?
+        else {
+            return Err(GateError::Config(format!(
+                "gate.base_ref {wanted:?} shares no history with HEAD"
+            )));
+        };
+        Some(sha)
     };
     let sha = merge_base.unwrap_or_else(|| head.clone());
     Ok(Base {

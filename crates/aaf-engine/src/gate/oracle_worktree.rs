@@ -53,11 +53,29 @@ impl ScratchWorktree {
         )
         .map_err(|err| GateError::Git(err.to_string()))?;
         let scratch = Self { slot };
-        if let Ok(wt_cfg) = load_base_worktree_config(repo_root, base_sha)
-            && !wt_cfg.clone_dirs.is_empty()
-        {
-            let dirs: Vec<&str> = wt_cfg.clone_dirs.iter().map(String::as_str).collect();
-            scratch.seed_from_base_snapshot(data_dir, common_id, base_sha, &dirs);
+        if let Ok(wt_cfg) = load_base_worktree_config(repo_root, base_sha) {
+            if !wt_cfg.clone_dirs.is_empty() {
+                let dirs: Vec<&str> = wt_cfg.clone_dirs.iter().map(String::as_str).collect();
+                scratch.seed_from_base_snapshot(data_dir, common_id, base_sha, &dirs);
+            }
+            if !wt_cfg.copy_files.is_empty() || !wt_cfg.gate_copy_files.is_empty() {
+                let common_root = crate::confine_core::git_refs::common_repo_root(repo_root)
+                    .unwrap_or_else(|| repo_root.to_path_buf());
+                for rel in wt_cfg
+                    .copy_files
+                    .iter()
+                    .chain(wt_cfg.gate_copy_files.iter())
+                {
+                    if copy_regular_file(&common_root, scratch.path(), rel).is_err()
+                        && common_root != repo_root
+                    {
+                        let _ = copy_regular_file(repo_root, scratch.path(), rel);
+                    }
+                    if !scratch.path().join(rel).exists() && common_root != repo_root {
+                        let _ = copy_regular_file(repo_root, scratch.path(), rel);
+                    }
+                }
+            }
         }
         Ok(scratch)
     }
@@ -198,11 +216,18 @@ pub(super) fn safe_remove(scratch: &Path, rel_path: &str) -> Result<(), GateErro
 
 fn copy_regular_file(repo_root: &Path, scratch: &Path, rel_path: &str) -> Result<(), GateError> {
     let src = repo_root.join(rel_path);
-    if !fs::symlink_metadata(&src).is_ok_and(|meta| meta.is_file()) {
+    let Ok(meta) = fs::symlink_metadata(&src) else {
+        return Ok(());
+    };
+    if !meta.is_file() {
         return Ok(());
     }
     let dst = prepare_safe_write_target(scratch, rel_path)?;
     fs::copy(&src, &dst)?;
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&dst, meta.permissions())?;
+    }
     Ok(())
 }
 
@@ -230,6 +255,29 @@ pub(crate) fn overlay_live_changes(repo_root: &Path, scratch: &Path) -> Result<(
         }
     }
     Ok(())
+}
+
+fn is_executable_at(repo_root: &Path, base_sha: &str, rel_path: &str) -> bool {
+    let Ok(raw) = git_bytes(
+        repo_root,
+        &[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            base_sha,
+            "--",
+            rel_path,
+        ],
+        GIT_TIMEOUT,
+    ) else {
+        return false;
+    };
+    raw.split(|b| *b == 0).any(|entry| {
+        let entry = String::from_utf8_lossy(entry);
+        entry
+            .split_once('\t')
+            .is_some_and(|(meta, path)| meta.starts_with("100755 ") && path == rel_path)
+    })
 }
 
 /// Whether `rel_path` is a gitlink (mode 160000, a submodule pointer) in
@@ -328,6 +376,13 @@ pub(crate) fn revert_prod_files(
                 fs::write(&dst, combined.as_bytes())?;
             } else {
                 fs::write(&dst, &base_bytes)?;
+            }
+            #[cfg(unix)]
+            if is_executable_at(repo_root, base_sha, rel_path) {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = fs::metadata(&dst)?.permissions();
+                perms.set_mode(perms.mode() | 0o111);
+                fs::set_permissions(&dst, perms)?;
             }
         } else if let Some(tail) = inline_tail {
             let dst = prepare_safe_write_target(scratch, rel_path)?;

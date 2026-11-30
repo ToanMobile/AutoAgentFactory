@@ -168,6 +168,7 @@ impl GateRunner for StubInfra {
             suppressions: 0,
             head_lock: self.head_lock(tree)?,
             store_compliance: StoreComplianceReport::not_applicable(),
+            strip_compiler_wrappers: false,
             created_at: 2_000,
         })
     }
@@ -320,6 +321,7 @@ impl World {
                 agent_path: Default::default(),
                 mobile: false,
                 data_dir: dir.clone(),
+                worktrees_dir: std::path::PathBuf::new(),
                 home: dir,
                 owner_github_allowlist: Vec::new(),
             },

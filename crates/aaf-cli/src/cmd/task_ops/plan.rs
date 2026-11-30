@@ -39,6 +39,9 @@ pub(super) fn maybe_approve_on_unblock(
     task: &Task,
     now: i64,
 ) -> Result<(bool, Option<LatestPlan>), PortError> {
+    if has_steer_after_last_plan(task) {
+        return Ok((false, None));
+    }
     if let Some(BlockedReason::NeedsHuman { why }) = &task.blocked_reason {
         if let Some(rest) = why.strip_prefix(PLAN_APPROVAL_PREFIX) {
             if let Some(info) = latest_plan_info(db, &task.id)? {
@@ -57,34 +60,32 @@ pub(super) fn maybe_approve_on_unblock(
             return Ok((false, None));
         }
     }
-    if !has_steer_after_last_plan(task) {
-        let events = db.events_for_task_by_kinds(&task.id, DEBATE_KINDS, u32::MAX)?;
-        let snap = replay_debate_state(&events);
-        if let Some((contract, hash)) = snap.converged {
-            let summary = contract.summary.trim().to_string();
-            let full = format_plan_approved_note(&summary, &hash);
-            let note_body = full
-                .strip_prefix(PLAN_APPROVED_PREFIX)
-                .map_or(full.as_str(), str::trim)
-                .to_string();
-            return Ok((
-                true,
-                Some(LatestPlan {
-                    note_body,
-                    summary,
-                    plan_contract_hash: Some(hash),
-                    plan_contract: Some(contract),
-                }),
-            ));
-        }
-        if matches!(
-            task.blocked_reason,
-            Some(BlockedReason::BudgetExceeded { .. })
-        ) && snap.latest_plan.is_none()
-            && plan_from_task_notes(task).is_some()
-        {
-            return Ok((true, None));
-        }
+    let events = db.events_for_task_by_kinds(&task.id, DEBATE_KINDS, u32::MAX)?;
+    let snap = replay_debate_state(&events);
+    if let Some((contract, hash)) = snap.converged {
+        let summary = contract.summary.trim().to_string();
+        let full = format_plan_approved_note(&summary, &hash);
+        let note_body = full
+            .strip_prefix(PLAN_APPROVED_PREFIX)
+            .map_or(full.as_str(), str::trim)
+            .to_string();
+        return Ok((
+            true,
+            Some(LatestPlan {
+                note_body,
+                summary,
+                plan_contract_hash: Some(hash),
+                plan_contract: Some(contract),
+            }),
+        ));
+    }
+    if matches!(
+        task.blocked_reason,
+        Some(BlockedReason::BudgetExceeded { .. })
+    ) && snap.latest_plan.is_none()
+        && plan_from_task_notes(task).is_some()
+    {
+        return Ok((true, None));
     }
     Ok((false, None))
 }

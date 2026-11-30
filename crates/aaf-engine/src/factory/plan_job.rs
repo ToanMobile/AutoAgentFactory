@@ -19,7 +19,8 @@ use super::worker::{self, Next};
 use super::{Deps, unblock};
 use crate::git::TaskWorktree;
 use crate::plan_debate::prompt::{
-    build_author_prompt, build_challenger_prompt, build_plan_format_repair_prompt_with_prior,
+    build_author_prompt_with_failed_checks, build_challenger_prompt_with_failed_checks,
+    build_plan_format_repair_prompt_with_prior,
 };
 use crate::plan_debate::schema::{
     canonical_plan_hash, format_plan_approved_note, plan_contract_json_schema,
@@ -36,7 +37,7 @@ const PLAN_AUTHOR_R1_MAX_TURNS: u32 = 22;
 const PLAN_AUTHOR_DELTA_MAX_TURNS: u32 = 12;
 const PLAN_CHALLENGER_R1_MAX_TURNS: u32 = 16;
 const PLAN_CHALLENGER_DELTA_MAX_TURNS: u32 = 10;
-const PLAN_REPAIR_WITH_PRIOR_MAX_TURNS: u32 = 8;
+const PLAN_REPAIR_WITH_PRIOR_MAX_TURNS: u32 = 2;
 const DEBATE_KINDS: &[EventKind] = &[
     EventKind::PlanDebateTurn,
     EventKind::PlanConverged,
@@ -177,12 +178,13 @@ fn run_plan_turn_in(
     };
     match role {
         DebateRole::Author => {
-            let prompt = build_author_prompt(
+            let prompt = build_author_prompt_with_failed_checks(
                 &task,
                 round,
                 snap.latest_plan.as_ref(),
                 snap.latest_critique.as_ref(),
                 &snap.open_issues,
+                &snap.failed_checks,
                 &steering,
                 &repo_ctx,
             );
@@ -218,11 +220,12 @@ fn run_plan_turn_in(
             let Some((plan, hash)) = prev_pair.as_ref() else {
                 return record_failure(&ctx, None, "challenger requires a prior author plan");
             };
-            let prompt = build_challenger_prompt(
+            let prompt = build_challenger_prompt_with_failed_checks(
                 &task,
                 round,
                 plan,
                 &snap.open_issues,
+                &snap.failed_checks,
                 &steering,
                 &repo_ctx,
             );
@@ -275,19 +278,23 @@ fn run_and_parse<T>(
                 let prior_empty = outcome.final_text.trim().is_empty();
                 if prior_empty {
                     active_schema = "";
-                }
-                max_turns = if prior_empty {
-                    initial_max_turns
+                    max_turns = initial_max_turns;
+                    let repair = build_plan_format_repair_prompt_with_prior(
+                        ctx.role,
+                        &err,
+                        &outcome.final_text,
+                        "",
+                    );
+                    prompt = format!("{base_prompt}\n\n{repair}");
                 } else {
-                    PLAN_REPAIR_WITH_PRIOR_MAX_TURNS
-                };
-                let repair = build_plan_format_repair_prompt_with_prior(
-                    ctx.role,
-                    &err,
-                    &outcome.final_text,
-                    "",
-                );
-                prompt = format!("{base_prompt}\n\n{repair}");
+                    max_turns = PLAN_REPAIR_WITH_PRIOR_MAX_TURNS;
+                    prompt = build_plan_format_repair_prompt_with_prior(
+                        ctx.role,
+                        &err,
+                        &outcome.final_text,
+                        schema,
+                    );
+                }
             }
             Err(err) => return Ok(Parsed::Exit(record_failure(ctx, Some(&run_id), &err)?)),
         }

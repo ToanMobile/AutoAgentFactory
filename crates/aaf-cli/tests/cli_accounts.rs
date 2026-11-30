@@ -162,3 +162,19 @@ fn until_and_clear_together_is_a_usage_error_as_json() {
     assert_eq!(out["status"], json!("usage_error"));
     assert_eq!(out["ok"], json!(false));
 }
+
+#[test]
+fn cooldown_is_refused_inside_agent_run() {
+    let sb = with_accounts();
+
+    let raw = sb
+        .command(&["accounts", "cooldown", "team", "--json"])
+        .env("AAF_RUN_ID", "run-test")
+        .output()
+        .unwrap();
+
+    assert_eq!(raw.status.code(), Some(2));
+    let out: Value = serde_json::from_slice(&raw.stdout).unwrap();
+    assert_eq!(out["status"], json!("refused"));
+    assert_eq!(out["ok"], json!(false));
+}

@@ -238,6 +238,14 @@ impl GitOps for RealGit {
         }
     }
 
+    fn worktree_tree_oid(&self, worktree: &TaskWorktree) -> PortResult<Option<String>> {
+        let out = git_raw(&worktree.path, &["rev-parse", "HEAD^{tree}"]).map_err(err)?;
+        Ok(out
+            .success()
+            .then(|| out.stdout.trim().to_string())
+            .filter(|s| !s.is_empty()))
+    }
+
     fn has_changes(&self, worktree: &TaskWorktree) -> PortResult<bool> {
         let range = format!("{}...HEAD", self.start());
         let out = git_raw(&worktree.path, &["diff", "--quiet", &range]).map_err(err)?;

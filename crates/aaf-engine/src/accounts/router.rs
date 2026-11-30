@@ -274,7 +274,14 @@ impl<'a> Router<'a> {
         for state in self.accounts.list_accounts()? {
             let status = match state.cooldown_until {
                 Some(until) if state.in_cooldown(now) => AccountStatus::Cooldown { until },
-                _ if self.acquire_slot(&state.profile.id)?.is_none() => AccountStatus::Leased,
+                _ if Lease::all_slots_leased_ro(
+                    &self.leases_dir,
+                    &state.profile.id,
+                    self.max_concurrent_per_account,
+                ) =>
+                {
+                    AccountStatus::Leased
+                }
                 _ => AccountStatus::Available,
             };
             let id = state.profile.id;
@@ -468,6 +475,13 @@ mod tests {
                 .unwrap()
                 .is_none(),
             "solo account with 2 slots must keep 1 slot free for gating fallback audit"
+        );
+
+        // Read-only status reflects Available while slot 1 is still free.
+        let views = router.status(10_000).unwrap();
+        assert_eq!(
+            views[0].status,
+            aaf_domain::account::AccountStatus::Available
         );
     }
 }

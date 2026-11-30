@@ -447,6 +447,7 @@ impl GateRunner for ClearGate {
             suppressions: 0,
             head_lock: self.head_lock(tree)?,
             store_compliance,
+            strip_compiler_wrappers: false,
             created_at: self.created_at,
         })
     }
@@ -484,6 +485,7 @@ pub fn default_settings(
         agent_path: Default::default(),
         mobile: false,
         data_dir,
+        worktrees_dir: std::path::PathBuf::new(),
         home,
         owner_github_allowlist: Vec::new(),
     }

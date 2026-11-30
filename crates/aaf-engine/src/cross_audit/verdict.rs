@@ -351,10 +351,10 @@ pub fn parse_verdict(text: &str, checklist: &[Item]) -> AuditVerdict {
 pub fn names_blocking_yes(text: &str, checklist: &[Item]) -> bool {
     single_object(text).is_ok_and(|raw| {
         raw.answers.iter().any(|answer| {
-            answer.answer == "yes"
+            answer.answer.trim().eq_ignore_ascii_case("yes")
                 && checklist
                     .iter()
-                    .any(|item| item.blocking && item.id == answer.id)
+                    .any(|item| item.blocking && item.id.eq_ignore_ascii_case(answer.id.trim()))
         })
     })
 }

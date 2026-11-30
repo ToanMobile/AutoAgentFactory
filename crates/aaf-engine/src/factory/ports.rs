@@ -141,6 +141,10 @@ pub trait GitOps: Send + Sync {
     fn is_dirty(&self, _worktree: &TaskWorktree) -> PortResult<bool> {
         Ok(false)
     }
+    /// Current `HEAD^{tree}` OID for zero-delta rework detection.
+    fn worktree_tree_oid(&self, _worktree: &TaskWorktree) -> PortResult<Option<String>> {
+        Ok(None)
+    }
     /// The branch's diff against the base, for the cross-audit.
     fn diff(&self, worktree: &TaskWorktree) -> PortResult<String>;
     /// The branch's diff against `base_sha` (three-dot, so a base that moved on

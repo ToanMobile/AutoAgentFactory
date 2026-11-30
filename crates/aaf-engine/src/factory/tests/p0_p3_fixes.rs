@@ -51,6 +51,7 @@ fn sample_receipt(tree_fp: &str, config_hash: &str) -> Receipt {
         suppressions: 0,
         store_compliance: StoreComplianceReport::not_applicable(),
         reasons: Vec::new(),
+        strip_compiler_wrappers: false,
         created_at: 10,
     }
 }

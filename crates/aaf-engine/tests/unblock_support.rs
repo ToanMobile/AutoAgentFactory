@@ -356,6 +356,7 @@ pub fn receipt(status: GateStatus, reasons: &[&str], test_log: &str) -> Receipt 
             approval: None,
         },
         store_compliance: StoreComplianceReport::not_applicable(),
+        strip_compiler_wrappers: false,
         created_at: 1,
     }
 }

@@ -255,6 +255,8 @@ pub struct Receipt {
     pub suppressions: u32,
     pub head_lock: HeadLockReport,
     pub store_compliance: StoreComplianceReport,
+    #[serde(default)]
+    pub strip_compiler_wrappers: bool,
     pub created_at: i64,
 }
 

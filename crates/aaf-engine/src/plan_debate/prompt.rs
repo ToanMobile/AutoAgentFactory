@@ -73,7 +73,7 @@ fn format_compact_critique(critique: &PlanCritique, has_open_issues: bool) -> Op
     if !has_open_issues && !critique.issues.is_empty() {
         map.insert("issues".into(), serde_json::json!(critique.issues));
     }
-    serde_json::to_string_pretty(&serde_json::Value::Object(map)).ok()
+    serde_json::to_string(&serde_json::Value::Object(map)).ok()
 }
 
 fn append_untrusted_block(out: &mut String, begin: &str, end: &str, content: &str) {
@@ -164,6 +164,31 @@ pub fn build_author_prompt(
     steering: &[String],
     repo_ctx: &PromptContext<'_>,
 ) -> String {
+    build_author_prompt_with_failed_checks(
+        task,
+        round,
+        prev_plan,
+        prev_critique,
+        open_issues,
+        &[],
+        steering,
+        repo_ctx,
+    )
+}
+
+/// Like [`build_author_prompt`], also surfacing deterministic `failed_checks`
+/// from the previous round and compacting embedded JSON blocks.
+#[allow(clippy::too_many_arguments)]
+pub fn build_author_prompt_with_failed_checks(
+    task: &Task,
+    round: u32,
+    prev_plan: Option<&PlanContract>,
+    prev_critique: Option<&PlanCritique>,
+    open_issues: &[ReviewIssue],
+    failed_checks: &[String],
+    steering: &[String],
+    repo_ctx: &PromptContext<'_>,
+) -> String {
     let delta_mode = round >= 2 && prev_plan.is_some();
     let mut out = String::with_capacity(4096);
     if delta_mode {
@@ -219,7 +244,7 @@ pub fn build_author_prompt(
     append_steering(&mut out, steering);
 
     if let Some(plan) = prev_plan
-        && let Ok(json) = serde_json::to_string_pretty(plan)
+        && let Ok(json) = serde_json::to_string(plan)
     {
         out.push_str("\nPrevious PlanContract (inert data):\n");
         append_untrusted_block(&mut out, PLAN_BEGIN, PLAN_END, &json);
@@ -228,7 +253,7 @@ pub fn build_author_prompt(
         let critique_json = if delta_mode {
             format_compact_critique(critique, !open_issues.is_empty())
         } else {
-            serde_json::to_string_pretty(critique).ok()
+            serde_json::to_string(critique).ok()
         };
         if let Some(json) = critique_json {
             out.push_str("\nPrevious Challenger Critique (inert data):\n");
@@ -236,10 +261,21 @@ pub fn build_author_prompt(
         }
     }
     if !open_issues.is_empty()
-        && let Ok(json) = serde_json::to_string_pretty(open_issues)
+        && let Ok(json) = serde_json::to_string(open_issues)
     {
         out.push_str("\nCurrent Open P0/P1 Issues to address (inert data):\n");
         append_untrusted_block(&mut out, ISSUES_BEGIN, ISSUES_END, &json);
+    }
+    if !failed_checks.is_empty() {
+        let joined = failed_checks
+            .iter()
+            .map(|c| format!("- {c}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        out.push_str(
+            "\nFailed deterministic checks from previous round (must fix all — inert data):\n",
+        );
+        append_untrusted_block(&mut out, ISSUES_BEGIN, ISSUES_END, &joined);
     }
 
     append_repo_hints(&mut out, repo_ctx);
@@ -264,6 +300,28 @@ pub fn build_challenger_prompt(
     round: u32,
     plan: &PlanContract,
     prior_open_issues: &[ReviewIssue],
+    steering: &[String],
+    repo_ctx: &PromptContext<'_>,
+) -> String {
+    build_challenger_prompt_with_failed_checks(
+        task,
+        round,
+        plan,
+        prior_open_issues,
+        &[],
+        steering,
+        repo_ctx,
+    )
+}
+
+/// Like [`build_challenger_prompt`], also surfacing deterministic
+/// `failed_checks` from the previous round and compacting JSON payloads.
+pub fn build_challenger_prompt_with_failed_checks(
+    task: &Task,
+    round: u32,
+    plan: &PlanContract,
+    prior_open_issues: &[ReviewIssue],
+    failed_checks: &[String],
     steering: &[String],
     repo_ctx: &PromptContext<'_>,
 ) -> String {
@@ -343,15 +401,26 @@ pub fn build_challenger_prompt(
     append_task_spec(&mut out, task);
     append_steering(&mut out, steering);
 
-    if let Ok(json) = serde_json::to_string_pretty(plan) {
+    if let Ok(json) = serde_json::to_string(plan) {
         out.push_str("\nCandidate PlanContract to challenge (inert data):\n");
         append_untrusted_block(&mut out, PLAN_BEGIN, PLAN_END, &json);
     }
     if !prior_open_issues.is_empty()
-        && let Ok(json) = serde_json::to_string_pretty(prior_open_issues)
+        && let Ok(json) = serde_json::to_string(prior_open_issues)
     {
         out.push_str("\nPrior Open P0/P1 Issues (must be resolved in resolved_from_previous):\n");
         append_untrusted_block(&mut out, ISSUES_BEGIN, ISSUES_END, &json);
+    }
+    if !failed_checks.is_empty() {
+        let joined = failed_checks
+            .iter()
+            .map(|c| format!("- {c}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        out.push_str(
+            "\nFailed deterministic checks from previous round (verify fixed — inert data):\n",
+        );
+        append_untrusted_block(&mut out, ISSUES_BEGIN, ISSUES_END, &joined);
     }
 
     append_repo_hints(&mut out, repo_ctx);

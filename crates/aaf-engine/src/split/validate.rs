@@ -26,12 +26,22 @@ pub fn parse_split_plans(text: &str, max_subtasks: usize) -> Vec<SplitSubtask> {
     validate_split_plans(plans, max_subtasks).unwrap_or_default()
 }
 
-/// Validates proposed subtasks: bounds, fields, normalized `owned_paths`,
-/// acyclic `depends_on`, non-empty `owned_paths` for any subtask with a
-/// parallel peer, and disjoint `owned_paths` across parallel pairs.
+/// Validates proposed subtasks without extra parent-scope constraints.
 pub fn validate_split_plans(
     plans: Vec<SplitSubtask>,
     max_subtasks: usize,
+) -> Result<Vec<SplitSubtask>, String> {
+    validate_split_plans_in_scope(plans, max_subtasks, &[])
+}
+
+/// Validates proposed subtasks: bounds, fields, normalized `owned_paths`
+/// (contained within `parent_scope_paths` when non-empty), acyclic
+/// `depends_on`, non-empty `owned_paths` for any subtask with a parallel peer,
+/// and disjoint `owned_paths` across parallel pairs.
+pub fn validate_split_plans_in_scope(
+    plans: Vec<SplitSubtask>,
+    max_subtasks: usize,
+    parent_scope_paths: &[String],
 ) -> Result<Vec<SplitSubtask>, String> {
     let cap = max_subtasks.clamp(2, MAX_SPLIT_SUBTASKS);
     if !(2..=cap).contains(&plans.len()) {
@@ -40,6 +50,7 @@ pub fn validate_split_plans(
             plans.len()
         ));
     }
+    let normalized_parent_scope = normalize_scope_prefixes(parent_scope_paths);
     let mut key_to_idx: HashMap<String, usize> = HashMap::with_capacity(plans.len());
     let mut normalized = Vec::with_capacity(plans.len());
     for (idx, mut plan) in plans.into_iter().enumerate() {
@@ -48,6 +59,18 @@ pub fn validate_split_plans(
             return Err(format!("duplicate subtask key '{}'", plan.key));
         }
         plan.owned_paths = normalize_owned_paths(&plan.owned_paths)?;
+        if !normalized_parent_scope.is_empty() {
+            for owned in &plan.owned_paths {
+                if !path_in_parent_scope(owned, &normalized_parent_scope) {
+                    return Err(format!(
+                        "subtask '{}' owned_path '{}' escapes parent scope ({})",
+                        plan.key,
+                        owned,
+                        parent_scope_paths.join(", ")
+                    ));
+                }
+            }
+        }
         normalized.push(plan);
     }
 
@@ -198,6 +221,30 @@ fn normalize_owned_paths(paths: &[String]) -> Result<Vec<String>, String> {
         }
     }
     Ok(out)
+}
+
+fn normalize_scope_prefixes(scope_paths: &[String]) -> Vec<String> {
+    scope_paths
+        .iter()
+        .filter_map(|raw| {
+            let mut s = raw.trim().trim_end_matches('/');
+            while let Some(rest) = s.strip_prefix("./") {
+                s = rest;
+            }
+            let lower = s.to_ascii_lowercase();
+            (!lower.is_empty()).then_some(lower)
+        })
+        .collect()
+}
+
+fn path_in_parent_scope(owned: &str, parent_scopes: &[String]) -> bool {
+    let lower = owned.to_ascii_lowercase();
+    parent_scopes.iter().any(|scope| {
+        lower == *scope
+            || lower
+                .strip_prefix(scope.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 fn paths_overlap(a: &str, b: &str) -> bool {

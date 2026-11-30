@@ -569,9 +569,13 @@ fn unfreeze_factory(ctx: &Ctx) -> CmdResult {
     let (was_frozen, repo) = match repo_root(ctx) {
         Ok(root) => {
             let s = root.to_string_lossy().into_owned();
-            let was = is_repo_frozen(&db, &s, now).map_err(port)?;
+            let was_repo = is_repo_frozen(&db, &s, now).map_err(port)?;
+            let was_global = is_frozen(&db).map_err(port)?;
             unfreeze_repo(&db, &s, &SystemClock).map_err(port)?;
-            (was, Some(s))
+            if was_global {
+                unfreeze(&db, &SystemClock).map_err(port)?;
+            }
+            (was_repo || was_global, Some(s))
         }
         Err(_) => {
             let was = is_frozen(&db).map_err(port)?;

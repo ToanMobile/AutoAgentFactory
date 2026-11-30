@@ -565,4 +565,42 @@ fn strip_compiler_wrappers_strips_light_and_heavy_commands() {
             "{label} leaked or failed to neutralize wrapper env: {text:?}"
         );
     }
+
+    // 3. A cached receipt produced WITHOUT strip_compiler_wrappers must NOT be reused
+    // when strip_compiler_wrappers = true is requested.
+    let clean_repo = TempDir::new().unwrap();
+    init_repo(clean_repo.path());
+    let mut cfg = RepoConfig::default();
+    cfg.commands.test_scoped = "true".to_string();
+    let data = TempDir::new().unwrap();
+    let machine = MachineConfig::default();
+    let probe = SystemProbe::detect();
+    let noop = |_: &Progress<'_>| {};
+    let throttle = Throttle::system(&machine, &probe, &noop);
+    let unstripped = run_gate_with_options(
+        data.path(),
+        clean_repo.path(),
+        &cfg,
+        GateMode::Scoped,
+        &FixedClock(100),
+        &throttle,
+        GateRunOptions::default(),
+    )
+    .unwrap();
+    assert!(!unstripped.receipt.strip_compiler_wrappers);
+    let stripped = run_gate_with_options(
+        data.path(),
+        clean_repo.path(),
+        &cfg,
+        GateMode::Scoped,
+        &FixedClock(101),
+        &throttle,
+        GateRunOptions {
+            strip_compiler_wrappers: true,
+            ..GateRunOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(!stripped.reused);
+    assert!(stripped.receipt.strip_compiler_wrappers);
 }

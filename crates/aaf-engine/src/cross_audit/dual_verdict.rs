@@ -71,11 +71,19 @@ pub struct AdjudicationResult {
     pub upheld_reasons: Vec<String>,
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DualReviewRaw {
     answers: Vec<RawAnswer>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     issues: Vec<ReviewIssue>,
     #[serde(default)]
     scores: Option<Vec<GoldenScore>>,
@@ -86,7 +94,7 @@ struct DualReviewRaw {
 struct RawAnswer {
     id: String,
     answer: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     evidence: String,
 }
 
@@ -147,6 +155,7 @@ pub(super) fn extract_json<T: DeserializeOwned>(text: &str, label: &str) -> Resu
     let clean = strip_ansi_escapes(text);
     let (s, b) = (clean.as_ref(), clean.as_bytes());
     let (mut found, mut count, mut i) = (None, 0usize, 0usize);
+    let mut last_decode_err: Option<String> = None;
     while let Some(rel) = b.get(i..).and_then(|x| x.iter().position(|&c| c == b'{')) {
         let start = i + rel;
         if b[start + 1..].iter().find(|c| !c.is_ascii_whitespace()) != Some(&b'"') {
@@ -160,17 +169,23 @@ pub(super) fn extract_json<T: DeserializeOwned>(text: &str, label: &str) -> Resu
         let mut de =
             serde_json::Deserializer::from_str(&s[start..]).into_iter::<serde_json::Value>();
         if let Some(Ok(val)) = de.next() {
-            if let Ok(p) = serde_json::from_value::<T>(val)
-                && found.replace(p).is_some()
-            {
-                return Err(format!("{label} has multiple JSON objects"));
+            match serde_json::from_value::<T>(val) {
+                Ok(p) => {
+                    if found.replace(p).is_some() {
+                        return Err(format!("{label} has multiple JSON objects"));
+                    }
+                }
+                Err(e) => last_decode_err = Some(e.to_string()),
             }
             i = start + de.byte_offset().max(1);
         } else {
             i = start + 1;
         }
     }
-    found.ok_or_else(|| format!("no valid {label} JSON object found"))
+    found.ok_or_else(|| match last_decode_err {
+        Some(err) => format!("no valid {label} JSON object found (schema error: {err})"),
+        None => format!("no valid {label} JSON object found"),
+    })
 }
 
 pub(super) fn parse_scores(raw: Vec<GoldenScore>) -> Result<Vec<GoldenScore>, String> {
@@ -356,9 +371,17 @@ pub fn parse_and_validate_dual_review_with_spec(
             let Some(ev) = yes_ev.get(&it.id.to_ascii_uppercase()) else {
                 continue;
             };
-            let dup = blocking.iter().any(|i| {
-                i.id.eq_ignore_ascii_case(&it.id) || i.category.eq_ignore_ascii_case(&it.id)
-            });
+            let min_sev = checklist_sev(&it.id);
+            let mut dup = false;
+            for iss in &mut blocking {
+                if iss.id.eq_ignore_ascii_case(&it.id) || iss.category.eq_ignore_ascii_case(&it.id)
+                {
+                    if min_sev == IssueSeverity::P0 {
+                        iss.severity = IssueSeverity::P0;
+                    }
+                    dup = true;
+                }
+            }
             if !dup {
                 let loc = ev.trim();
                 let desc = if loc.is_empty() {
@@ -368,7 +391,7 @@ pub fn parse_and_validate_dual_review_with_spec(
                 };
                 blocking.push(ReviewIssue {
                     id: it.id.clone(),
-                    severity: checklist_sev(&it.id),
+                    severity: min_sev,
                     category: it.id.clone(),
                     location: loc.into(),
                     description: desc,

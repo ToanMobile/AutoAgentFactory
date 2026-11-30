@@ -389,3 +389,126 @@ fn coding_prompt_instructs_targeted_tests_only() {
     assert!(prompt.contains("Run targeted tests while iterating and before committing"));
     assert!(prompt.contains("automated gate runs the full repository verification suite"));
 }
+
+#[test]
+fn dual_review_null_fields_p0_clamp_and_submodule_conformance() {
+    use aaf_domain::pipeline::IssueSeverity;
+    use aaf_engine::cross_audit::checklist::build_checklist;
+    use aaf_engine::cross_audit::dual_verdict::{
+        DualReviewerOutcome, parse_and_validate_dual_review,
+    };
+    use aaf_engine::cross_audit::verdict::names_blocking_yes;
+
+    let spec = ImmutableSpec {
+        description: "feat".into(),
+        acceptance: vec!["works".into()],
+    };
+    let checklist = build_dual_checklist(&spec, false, false);
+    let diff = "diff --git a/src/feature.rs b/src/feature.rs\n--- a/src/feature.rs\n+++ b/src/feature.rs\n@@ -1 +1,2 @@\n+pub fn x() {}\n+let secret = \"sk_live\";\n";
+    let null_ok = format!(
+        r#"{{"answers":[{}],"issues":null,"scores":null}}"#,
+        checklist
+            .iter()
+            .map(|c| format!(r#"{{"id":"{}","answer":"no","evidence":null}}"#, c.id))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    assert!(matches!(
+        parse_and_validate_dual_review(&null_ok, &checklist, diff, None, false, 0, 0, 100),
+        DualReviewerOutcome::Pass { .. }
+    ));
+
+    // Downgraded P1 issue for SECRET checklist yes is clamped back to P0.
+    let clamped_raw = format!(
+        r#"{{"answers":[{}],"issues":[{{"id":"SECRET","severity":"P1","category":"SECRET","location":"src/feature.rs:2","description":"hardcoded key","proposed_fix":"remove"}}]}}"#,
+        checklist
+            .iter()
+            .map(|c| {
+                let ans = if c.id == "SECRET" { "yes" } else { "no" };
+                format!(
+                    r#"{{"id":"{}","answer":"{ans}","evidence":"src/feature.rs:2"}}"#,
+                    c.id
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    match parse_and_validate_dual_review(&clamped_raw, &checklist, diff, None, false, 0, 0, 100) {
+        DualReviewerOutcome::Fail { issues, .. } => {
+            assert_eq!(issues[0].severity, IssueSeverity::P0);
+        }
+        other => panic!("expected Fail with P0, got {other:?}"),
+    }
+
+    // Schema decode error includes concrete serde detail.
+    match parse_and_validate_dual_review(
+        r#"{"answers":"bad"}"#,
+        &checklist,
+        diff,
+        None,
+        false,
+        0,
+        0,
+        100,
+    ) {
+        DualReviewerOutcome::Inconclusive { reason } => {
+            assert!(reason.contains("schema error:"), "{reason}");
+        }
+        other => panic!("expected Inconclusive, got {other:?}"),
+    }
+
+    // names_blocking_yes trims & ignores ASCII case.
+    let single_items = build_checklist(&spec, false);
+    assert!(names_blocking_yes(
+        r#"{"answers":[{"id":"secret ","answer":" YES ","evidence":"a.rs:1"}]}"#,
+        &single_items
+    ));
+
+    // Submodule stem match & generated dir outside scope_paths.
+    let plan = PlanContract {
+        summary: "feat".into(),
+        files_to_change: vec![PlanFileChange {
+            path: "src/feature.rs".into(),
+            responsibility: "mod".into(),
+            risk: String::new(),
+            optional: false,
+        }],
+        invariants_and_edge_cases: vec![],
+        red_green_tests: vec![],
+        tier_assessment: "S".into(),
+        tier_reasons: vec![],
+        open_questions: vec![],
+        dispositions: vec![],
+    };
+    let sub_diff = "\
+diff --git a/src/feature.rs b/src/feature.rs
+--- a/src/feature.rs
++++ b/src/feature.rs
+@@ -0,0 +1,1 @@
++pub mod sub;
+diff --git a/src/feature/sub.rs b/src/feature/sub.rs
+--- /dev/null
++++ b/src/feature/sub.rs
+@@ -0,0 +1,1 @@
++pub fn f() {}
+diff --git a/target/generated.rs b/target/generated.rs
+--- /dev/null
++++ b/target/generated.rs
+@@ -0,0 +1,1 @@
++pub fn g() {}
+";
+    let conf = analyze_plan_conformance(sub_diff, &plan, &["src/feature".into()], &[]);
+    let sub_entry = conf
+        .unplanned_changes
+        .iter()
+        .find(|u| u.path == "src/feature/sub.rs")
+        .unwrap();
+    assert!(sub_entry.same_dir_as_planned);
+    let viols = deterministic_scope_violations(&conf);
+    assert!(
+        viols
+            .iter()
+            .any(|v| v.location.starts_with("target/generated.rs")),
+        "generated dir outside scope_paths must be flagged: {viols:?}"
+    );
+}

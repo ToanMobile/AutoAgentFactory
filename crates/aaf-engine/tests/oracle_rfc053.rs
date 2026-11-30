@@ -139,6 +139,7 @@ fn write_receipt_for(data_dir: &Path, repo_root: &Path, tree_fp: &str) {
             approval: None,
         },
         store_compliance: StoreComplianceReport::not_applicable(),
+        strip_compiler_wrappers: false,
         created_at: 1_700_000_100,
     };
     aaf_fp::write_receipt(data_dir, &key, &receipt).unwrap();

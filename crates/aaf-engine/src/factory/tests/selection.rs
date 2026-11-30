@@ -168,6 +168,7 @@ impl Lab {
                 agent_path: Default::default(),
                 mobile: false,
                 data_dir: self.root.join("data"),
+                worktrees_dir: std::path::PathBuf::new(),
                 home: self.root.join("home"),
                 owner_github_allowlist: Vec::new(),
             },

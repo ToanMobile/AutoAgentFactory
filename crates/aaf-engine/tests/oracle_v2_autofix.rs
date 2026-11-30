@@ -197,6 +197,7 @@ fn autofix_formats_unlocked_changed_file_and_clears_gate_first_pass() {
             agent_path: Default::default(),
             mobile: false,
             data_dir: data_dir.clone(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: tmp.path().to_path_buf(),
             owner_github_allowlist: Vec::new(),
         },

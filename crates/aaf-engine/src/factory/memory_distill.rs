@@ -200,7 +200,10 @@ pub(crate) fn extract_p0_p1_audit_reworks(notes: &[String]) -> Vec<(&'static str
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for note in notes.iter().rev() {
-        let Some(body) = note.strip_prefix("audit_rework:") else {
+        let Some(body) = note
+            .strip_prefix("audit_rework:")
+            .or_else(|| note.strip_prefix("post_audit_findings:"))
+        else {
             continue;
         };
         let trimmed_body = body.trim();
@@ -215,15 +218,26 @@ pub(crate) fn extract_p0_p1_audit_reworks(notes: &[String]) -> Vec<(&'static str
                 if id.is_empty() || rest.is_empty() {
                     continue;
                 }
-                if !seen.insert(("audit", id.clone())) {
+                let (sev, rest_body) = if let Some(after) = rest.strip_prefix("[P0]") {
+                    ("p0", after.trim())
+                } else if let Some(after) = rest.strip_prefix("[P1]") {
+                    ("p1", after.trim())
+                } else if rest.contains("[P0]") {
+                    ("p0", rest)
+                } else if rest.contains("[P1]") {
+                    ("p1", rest)
+                } else {
+                    ("audit", rest)
+                };
+                if rest_body.is_empty() || !seen.insert((sev, id.clone())) {
                     continue;
                 }
-                let clean: String = neutralise(rest)
+                let clean: String = neutralise(rest_body)
                     .chars()
                     .map(|c| if c.is_control() { ' ' } else { c })
                     .collect();
                 let clip = clip_utf8(clean.trim(), MAX_EVIDENCE_CLIP_BYTES).to_string();
-                out.push(("audit", id, clip));
+                out.push((sev, id, clip));
             }
             continue;
         }
@@ -298,5 +312,15 @@ mod tests {
         assert_eq!(items[1].1, "g6");
         assert_eq!(items[2].0, "audit");
         assert_eq!(items[2].1, "g2");
+
+        let dual_notes = vec![
+            "post_audit_findings: <untrusted-data id=\"audit-findings\">SEC-1: [P0] Hardcoded token (src/auth.rs:10); G3: [P1] Off-by-one (src/lib.rs:22)</untrusted-data>".into(),
+        ];
+        let dual_items = extract_p0_p1_audit_reworks(&dual_notes);
+        assert_eq!(dual_items.len(), 2);
+        assert_eq!(dual_items[0].0, "p0");
+        assert_eq!(dual_items[0].1, "sec-1");
+        assert_eq!(dual_items[1].0, "p1");
+        assert_eq!(dual_items[1].1, "g3");
     }
 }

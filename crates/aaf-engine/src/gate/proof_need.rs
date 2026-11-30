@@ -70,9 +70,10 @@ pub fn proof_needed_for_commit_range(
     if !is_hex_sha(base) || !is_hex_sha(head) {
         return true;
     }
+    let range = format!("{base}...{head}");
     let Ok(raw) = git_bytes(
         repo,
-        &["diff", "--name-status", "-M", "-z", base, head, "--"],
+        &["diff", "--name-status", "-M", "-z", &range, "--"],
         GIT_TIMEOUT,
     ) else {
         return true;

@@ -221,6 +221,7 @@ pub(super) fn build_deps(
             agent_path: ctx.path_var.clone(),
             mobile: MOBILE_PROFILES.contains(&profile.as_str()),
             data_dir: ctx.data_dir.clone(),
+            worktrees_dir: ctx.worktrees_dir.clone(),
             home: ctx.home.clone(),
             owner_github_allowlist: cfg.global.safety.owner_github_allowlist.clone(),
         },

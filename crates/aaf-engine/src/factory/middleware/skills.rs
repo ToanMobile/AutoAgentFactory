@@ -32,11 +32,25 @@ pub(super) fn inject(
         task.spec.description,
         task.spec.acceptance.join("\n")
     );
+    let fallback_scopes: Vec<String> = if task.scope_paths.is_empty() {
+        super::super::plan_job::latest_converged_plan(deps, &task.id)
+            .ok()
+            .flatten()
+            .map(|(plan, _)| plan.files_to_change.into_iter().map(|f| f.path).collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let effective_scopes = if task.scope_paths.is_empty() {
+        &fallback_scopes
+    } else {
+        &task.scope_paths
+    };
     let plan = match_skills(
         &scan.skills,
         &task.title,
         &spec_text,
-        &task.scope_paths,
+        effective_scopes,
         profile,
         if cfg.progressive {
             cfg.effective_top_k()

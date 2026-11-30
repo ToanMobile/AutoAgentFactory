@@ -313,6 +313,7 @@ impl World {
             agent_path: Default::default(),
             mobile: false,
             data_dir: dir.clone(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: dir,
             owner_github_allowlist: Vec::new(),
         };
@@ -423,16 +424,15 @@ fn dual_review_branch4_adjudication_rebut_p1_vs_conservative_p0() {
     w.assert_review("t-p1", &w.run_once(None), true);
     assert_eq!((w.rev_a.reqs().len(), w.rev_b.reqs().len()), (1, 2));
 
-    // Subcase B: P0 conservative rule -> REBUT with valid citation STILL keeps P0 -> rework.
+    // Subcase B: Single-reviewer P0 bypasses adjudication and immediately triggers rework.
     let w2 = World::new(false, "t-p0", TaskState::Ready);
     w2.imp.push("implemented");
     let iss = issue("SEC-1", "P0", "SECRET", "src/lib.rs:1");
     w2.rev_a
         .push(dual(&[("SECRET", "src/lib.rs:1")], iss, 96, "s"));
     w2.rev_b.push(pass_dual(98, "clean"));
-    w2.rev_b.push(adj("SEC-1", "REBUT", "src/lib.rs:1", "no"));
     let sum_b = w2.run_once(None);
-    assert_eq!(w2.rev_b.reqs().len(), 2);
+    assert_eq!(w2.rev_b.reqs().len(), 1);
     w2.assert_rework("t-p0", &sum_b, "src/lib.rs:1");
 }
 

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aaf_domain::event::{EventKind, FactoryEvent};
-use aaf_domain::ports::{EventSink, RunStore, TaskStore};
+use aaf_domain::ports::{BudgetStore, EventSink, RunStore, TaskStore};
 use aaf_domain::run::{RunFinish, RunStatus};
 use aaf_domain::task::{Task, TaskState};
 use serde_json::json;
@@ -42,6 +42,22 @@ pub fn reap_stale_runs_all(
     min_age_secs: i64,
     now: SystemTime,
 ) -> Result<StaleReapSummary, GcError> {
+    reap_stale_runs_all_with(data_dir, dry_run, skip_run_ids, min_age_secs, now, &|_| {
+        Ok(())
+    })
+}
+
+/// Like [`reap_stale_runs_all`], invoking `reap_proc(run_id)` to terminate
+/// surviving subprocess groups before transitioning `Running` runs/tasks back
+/// to `Ready` and recovering stream usage into root budgets.
+pub fn reap_stale_runs_all_with(
+    data_dir: &Path,
+    dry_run: bool,
+    skip_run_ids: &HashSet<String>,
+    min_age_secs: i64,
+    now: SystemTime,
+    reap_proc: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<StaleReapSummary, GcError> {
     let mut summary = StaleReapSummary::default();
     let db_path = data_dir.join("aaf.db");
     if !db_path.is_file() {
@@ -73,7 +89,7 @@ pub fn reap_stale_runs_all(
                 continue;
             }
         };
-        reap_repo_stale_runs_filtered(
+        reap_repo_stale_runs_filtered_with(
             &repo,
             data_dir,
             &fresh_tasks,
@@ -82,6 +98,7 @@ pub fn reap_stale_runs_all(
             skip_run_ids,
             min_age_secs,
             "aaf watchdog",
+            reap_proc,
             &mut report,
         );
     }
@@ -172,6 +189,68 @@ fn reap_repo_stale_runs_filtered(
     reaped_by: &str,
     report: &mut GcReport,
 ) -> HashSet<String> {
+    reap_repo_stale_runs_filtered_with(
+        repo,
+        data_dir,
+        all_tasks,
+        dry_run,
+        now,
+        skip_run_ids,
+        min_age_secs,
+        reaped_by,
+        &|_| Ok(()),
+        report,
+    )
+}
+
+fn recover_stream_usage(data_dir: &Path, run_id: &str) -> (u64, u64) {
+    let path = data_dir.join("streams").join(format!("{run_id}.jsonl"));
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (0, 0);
+    };
+    for line in text.lines().rev() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if matches!(v["type"].as_str(), Some("usage" | "finish")) {
+            let target = v["target"].as_str().unwrap_or("");
+            let parse_kv = |key: &str| {
+                target.split_whitespace().find_map(|tok| {
+                    tok.strip_prefix(key)?
+                        .trim_end_matches(',')
+                        .parse::<u64>()
+                        .ok()
+                })
+            };
+            let tin = v["tokens_in"]
+                .as_u64()
+                .or_else(|| parse_kv("tokens_in="))
+                .unwrap_or(0);
+            let tout = v["tokens_out"]
+                .as_u64()
+                .or_else(|| parse_kv("tokens_out="))
+                .unwrap_or(0);
+            if tin > 0 || tout > 0 {
+                return (tin, tout);
+            }
+        }
+    }
+    (0, 0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reap_repo_stale_runs_filtered_with(
+    repo: &Path,
+    data_dir: &Path,
+    all_tasks: &[Task],
+    dry_run: bool,
+    now: SystemTime,
+    skip_run_ids: &HashSet<String>,
+    min_age_secs: i64,
+    reaped_by: &str,
+    reap_proc: &dyn Fn(&str) -> Result<(), String>,
+    report: &mut GcReport,
+) -> HashSet<String> {
     let db_path = data_dir.join("aaf.db");
     if !db_path.is_file() {
         return HashSet::new();
@@ -250,6 +329,7 @@ fn reap_repo_stale_runs_filtered(
     };
 
     let mut reaped_ids = HashSet::new();
+    let mut blocked_task_recovery = HashSet::new();
     for (task_id, run) in stale_runs {
         let still_running = db
             .runs_for_task(&task_id)
@@ -259,22 +339,41 @@ fn reap_repo_stale_runs_filtered(
         if !still_running {
             continue;
         }
+        if let Err(err) = reap_proc(&run.id) {
+            report
+                .warnings
+                .push(format!("reap process {}: {err}", run.id));
+            blocked_task_recovery.insert(task_id.clone());
+            continue;
+        }
+        let (tin, tout) = if run.tokens_in == 0 && run.tokens_out == 0 {
+            recover_stream_usage(data_dir, &run.id)
+        } else {
+            (run.tokens_in, run.tokens_out)
+        };
         let finish = RunFinish {
             status: RunStatus::Killed,
             exit_code: None,
-            tokens_in: run.tokens_in,
-            tokens_out: run.tokens_out,
+            tokens_in: tin,
+            tokens_out: tout,
             ended_at: now_secs,
         };
         if let Err(err) = db.finish_run(&run.id, &finish) {
             report.warnings.push(format!("reap run {}: {err}", run.id));
+            blocked_task_recovery.insert(task_id.clone());
             continue;
+        }
+        let total_tokens = tin.saturating_add(tout);
+        if total_tokens > 0
+            && let Ok(task) = db.get_task(&task_id)
+        {
+            let _ = db.add_usage(&task.root_id, total_tokens, 0, 0);
         }
         let payload = json!({
             "run_id": run.id,
             "status": "killed",
-            "tokens_in": run.tokens_in,
-            "tokens_out": run.tokens_out,
+            "tokens_in": tin,
+            "tokens_out": tout,
             "reaped_by": reaped_by,
         });
         let _ = db.emit(
@@ -287,6 +386,9 @@ fn reap_repo_stale_runs_filtered(
 
     let why_msg = format!("reaped stale running task by {reaped_by}");
     for task_id in stale_tasks {
+        if blocked_task_recovery.contains(&task_id) {
+            continue;
+        }
         let still_running = db
             .get_task(&task_id)
             .is_ok_and(|t| t.state == TaskState::Running);

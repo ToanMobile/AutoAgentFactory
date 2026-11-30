@@ -154,11 +154,10 @@ fn effective_proof_required(
     if !had_proof_event && let Some(rec) = receipt {
         if let (Some(base_sha), Some(head_sha)) = (rec.base_sha.as_deref(), rec.head_sha.as_deref())
             && repo_path.is_dir()
-            && !crate::gate::proof_need::proof_needed_for_commit_range(
-                repo_path, &cfg.proof, base_sha, head_sha,
-            )
         {
-            return false;
+            return crate::gate::proof_need::proof_needed_for_commit_range(
+                repo_path, &cfg.proof, base_sha, head_sha,
+            );
         }
         if rec.status == GateStatus::Clear && rec.config_hash == crate::gate::config_hash(cfg) {
             return false;

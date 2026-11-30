@@ -221,6 +221,7 @@ fn base_receipt(repo_root: &str, mode: GateMode, status: GateStatus, cfg_hash: &
             approval: None,
         },
         store_compliance: StoreComplianceReport::not_applicable(),
+        strip_compiler_wrappers: false,
         created_at: 2000,
     }
 }
@@ -290,6 +291,7 @@ fn mk_deps(
             agent_path: std::ffi::OsString::new(),
             mobile: false,
             data_dir: tmp.path().join("data"),
+            worktrees_dir: std::path::PathBuf::new(),
             home: tmp.path().to_path_buf(),
             owner_github_allowlist: Vec::new(),
         },

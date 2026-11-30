@@ -139,9 +139,15 @@ pub(super) fn verify_proven(ctx: &ControlContext<'_>) -> Result<OracleVerdict, G
 
     // 3. Reuse signed pure-base control pass when identical base_sha + command +
     //    file set already passed within TTL; otherwise run it and cache on exit 0.
+    let gate_mode = ctx
+        .extra_env
+        .iter()
+        .find(|(k, _)| *k == "AAF_GATE_MODE")
+        .map_or("", |(_, v)| *v);
     let cache_key = oracle_control_cache::compute_key(
         ctx.heavy.stats_repo_id,
         ctx.base_sha,
+        gate_mode,
         ctx.job.command,
         ctx.env_remove,
         &control_changed,

@@ -216,6 +216,7 @@ impl GateRunner for LockedGate {
                 approval: None,
             },
             store_compliance: StoreComplianceReport::not_applicable(),
+            strip_compiler_wrappers: false,
             created_at: 1000,
         })
     }
@@ -308,6 +309,7 @@ fn setup_factory(
             agent_path: Default::default(),
             mobile: false,
             data_dir: tmp.path().to_path_buf(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: tmp.path().to_path_buf(),
             owner_github_allowlist: Vec::new(),
         },

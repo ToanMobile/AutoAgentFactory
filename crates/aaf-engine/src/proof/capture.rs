@@ -264,6 +264,9 @@ fn is_retryable_capture_error(err: &ProofError) -> bool {
         ProofError::Invalid(msg) => {
             !msg.contains("must be a regular non-symlink file")
                 && !msg.contains("gate commands cannot be confined")
+                && !msg.contains("timed out after ")
+                && !msg.contains("failed (exit Some(75))")
+                && !msg.contains("failed (exit Some(76))")
         }
         ProofError::Io(_) => true,
         ProofError::DeniedDevice(_) | ProofError::Fingerprint(_) => false,
@@ -290,6 +293,11 @@ fn run_capture_attempt(
         {
             cmd.env_remove(&k);
         }
+    }
+    if let Ok(slot_val) = std::env::var(crate::throttle::SLOT_ENV)
+        && crate::throttle::inherited_slot(data_dir, &slot_val).is_some()
+    {
+        cmd.env(crate::throttle::SLOT_ENV, slot_val);
     }
     cmd.env("AAF_PROOF_OUT", &temp_out.path);
 
@@ -561,4 +569,34 @@ pub(crate) fn finalize_gate_proof(
             .err()
             .map(|e| e.to_string()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proof::env::{ProofBlockKind, classify_proof_env_block};
+
+    #[test]
+    fn non_retryable_capture_errors_and_tempfail_classification() {
+        assert!(!is_retryable_capture_error(&ProofError::Invalid(
+            "proof capture_cmd timed out after 180s".into()
+        )));
+        assert!(!is_retryable_capture_error(&ProofError::Invalid(
+            "proof capture_cmd failed (exit Some(75)): offline".into()
+        )));
+        assert!(!is_retryable_capture_error(&ProofError::Invalid(
+            "proof capture_cmd failed (exit Some(76)): slot busy".into()
+        )));
+        assert!(is_retryable_capture_error(&ProofError::Invalid(
+            "blank image".into()
+        )));
+
+        assert_eq!(
+            classify_proof_env_block(&[
+                "proof required: proof verification failed: proof capture_cmd failed (exit Some(75)): no emulator"
+                    .to_string()
+            ]),
+            Some(ProofBlockKind::DeviceUnavailable)
+        );
+    }
 }

@@ -14,6 +14,7 @@ use aaf_engine::db::Db;
 use aaf_engine::split::{
     MAX_AUTO_PARALLEL, MAX_SPLIT_SUBTASKS, SplitSubtask, apply_split, build_split_prompt,
     compute_auto_parallel, parse_split_plans, propose_and_apply_split, validate_split_plans,
+    validate_split_plans_in_scope,
 };
 use aaf_engine::throttle::Pressure;
 
@@ -590,4 +591,22 @@ fn apply_multi_repo_fair_share_scales_dynamically_without_monopoly() {
     assert_eq!(apply_multi_repo_fair_share(4, 6, 3), 2);
     assert_eq!(apply_multi_repo_fair_share(4, 1, 2), 1);
     assert_eq!(apply_multi_repo_fair_share(4, 0, 2), 4);
+}
+
+#[test]
+fn validate_split_plans_in_scope_rejects_paths_outside_parent_scope() {
+    let parent_scope = vec!["crates/auth".to_string(), "crates/billing/".to_string()];
+    let bad = vec![
+        subtask("a", &["crates/auth/lib.rs"], &[]),
+        subtask("b", &["crates/other/hack.rs"], &[]),
+    ];
+    let err = validate_split_plans_in_scope(bad, MAX_SPLIT_SUBTASKS, &parent_scope).unwrap_err();
+    assert!(err.contains("escapes parent scope"), "{err}");
+
+    let good = vec![
+        subtask("a", &["crates/auth/lib.rs"], &[]),
+        subtask("b", &["crates/billing/invoice.rs"], &[]),
+    ];
+    let ok = validate_split_plans_in_scope(good, MAX_SPLIT_SUBTASKS, &parent_scope).unwrap();
+    assert_eq!(ok.len(), 2);
 }

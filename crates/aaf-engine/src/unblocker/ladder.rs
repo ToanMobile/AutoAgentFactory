@@ -26,7 +26,7 @@ use super::proposer::{SubtaskProposer, validate_plans};
 pub use repo_freeze::{
     DEFAULT_REPO_FREEZE_THRESHOLD, MAX_REPO_PROBE_COUNT, REPO_FREEZE_COOLDOWN_SECS, is_repo_frozen,
     record_repo_root_result, repo_consecutive_fails_key, repo_frozen_key, repo_frozen_until_key,
-    repo_probe_count_key, try_begin_repo_probe, unfreeze_repo,
+    repo_no_change_roots_key, repo_probe_count_key, try_begin_repo_probe, unfreeze_repo,
 };
 
 const NOTE_MAX_CHARS: usize = 300;

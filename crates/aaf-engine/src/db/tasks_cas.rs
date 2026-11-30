@@ -329,6 +329,99 @@ impl Db {
         })
     }
 
+    /// Atomically persists T4-spawned subtasks, dependency edges, creation events,
+    /// and transitions the parent task to `Ready` inside one SQLite transaction.
+    pub fn spawn_subtasks_atomic(
+        &self,
+        parent_id: &str,
+        children: &[Task],
+        deps: &[(String, String)],
+        events: &[FactoryEvent],
+        parent_why: &str,
+        now: i64,
+    ) -> PortResult<()> {
+        let parent_id = parent_id.to_string();
+        let encoded_children: Vec<(EncodedTask, String)> = children
+            .iter()
+            .map(|c| Ok((encode_task(c)?, c.state.as_str().to_string())))
+            .collect::<PortResult<_>>()?;
+        let deps = deps.to_vec();
+        let events = events.to_vec();
+        let parent_state_payload = serde_json::json!({
+            "to": TaskState::Ready.as_str(),
+            "why": parent_why,
+        })
+        .to_string();
+
+        self.write(move |tx| {
+            require_task(tx, &parent_id)?;
+            for (enc, state_str) in &encoded_children {
+                insert_task_row(tx, enc, state_str)?;
+            }
+
+            let mut edges: Vec<(String, String)> = tx
+                .prepare_cached("SELECT task_id, blocked_by FROM task_deps")
+                .and_then(|mut stmt| {
+                    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                        .collect()
+                })
+                .map_err(sql_err)?;
+            for (task_id, blocked_by) in deps {
+                require_task(tx, &task_id)?;
+                require_task(tx, &blocked_by)?;
+                if dag::would_create_cycle(&edges, &task_id, &blocked_by) {
+                    return Err(PortError::Conflict(format!(
+                        "dependency {task_id} -> {blocked_by} would create a cycle"
+                    )));
+                }
+                tx.prepare_cached(
+                    "INSERT OR IGNORE INTO task_deps (task_id, blocked_by) VALUES (?1, ?2)",
+                )
+                .and_then(|mut stmt| stmt.execute(params![task_id, blocked_by]))
+                .map_err(sql_err)?;
+                edges.push((task_id, blocked_by));
+            }
+
+            for event in events {
+                tx.prepare_cached(
+                    "INSERT INTO events (task_id, run_id, kind, payload_json, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )
+                .and_then(|mut stmt| {
+                    stmt.execute(params![
+                        event.task_id,
+                        event.run_id,
+                        event.kind.as_str(),
+                        event.payload_json,
+                        event.created_at,
+                    ])
+                })
+                .map_err(sql_err)?;
+            }
+
+            tx.prepare_cached(
+                "UPDATE tasks SET state = 'ready', blocked_reason = NULL, retry_after = NULL, \
+                 updated_at = ?1 WHERE id = ?2",
+            )
+            .and_then(|mut stmt| stmt.execute(params![now, parent_id]))
+            .map_err(sql_err)?;
+            tx.prepare_cached(
+                "INSERT INTO events (task_id, run_id, kind, payload_json, created_at) \
+                 VALUES (?1, NULL, ?2, ?3, ?4)",
+            )
+            .and_then(|mut stmt| {
+                stmt.execute(params![
+                    parent_id,
+                    EventKind::TaskStateChanged.as_str(),
+                    parent_state_payload,
+                    now,
+                ])
+            })
+            .map_err(sql_err)?;
+            Ok(())
+        })
+    }
+
     /// Atomically inserts `budget` when no row exists for `budget.root_id`,
     /// monotonically raises `token_limit` and `wall_secs_limit` for unfrozen,
     /// non-exhausted rows when `budget` has higher limits (e.g. after spawning

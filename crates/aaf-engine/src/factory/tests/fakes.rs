@@ -94,6 +94,7 @@ pub fn receipt(tree: &Path, status: GateStatus, reasons: Vec<String>) -> Receipt
             approval: None,
         },
         store_compliance: StoreComplianceReport::not_applicable(),
+        strip_compiler_wrappers: false,
         created_at: 0,
     }
 }

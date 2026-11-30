@@ -58,6 +58,7 @@ pub struct RunOverlay {
     pub env_pass: Option<Vec<String>>,
     /// Queue brake override: may only tighten downward to a positive lower cap.
     pub max_open_review: Option<u32>,
+    pub max_turns: Option<u32>,
 }
 
 /// Tier 3 partial `[cross_audit]` section: tighten-only on
@@ -425,6 +426,9 @@ pub(crate) fn apply_overlay(
     }
     if let Some(run_timeout_secs) = run.run_timeout_secs {
         repo.run.run_timeout_secs = run_timeout_secs;
+    }
+    if let Some(max_turns) = run.max_turns {
+        repo.run.max_turns = Some(max_turns);
     }
     let lock_model_effort = origin == OverlayOrigin::Ambient
         && (repo.pipeline.plan_debate || repo.cross_audit.dual_review);

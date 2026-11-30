@@ -435,7 +435,9 @@ pub struct MachineView<'a> {
 /// (ignoring legacy files; used as a non-blocking hint for FIFO yielding).
 pub fn free_slot_count(data_dir: &Path, ceiling: usize) -> usize {
     (0..ceiling.max(1))
-        .filter(|&index| !is_locked(&slot_path(data_dir, index)))
+        .filter(|&index| {
+            !is_locked(&slot_path(data_dir, index)) && !legacy::is_held(data_dir, index)
+        })
         .count()
 }
 

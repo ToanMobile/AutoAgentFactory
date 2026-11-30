@@ -53,6 +53,7 @@ fn base_receipt(repo_root: &str, mode: GateMode, status: GateStatus, cfg_hash: &
             approval: None,
         },
         store_compliance: StoreComplianceReport::not_applicable(),
+        strip_compiler_wrappers: false,
         created_at: 2000,
     }
 }

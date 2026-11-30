@@ -213,12 +213,14 @@ fn scored_audit_sets_json_schema_and_retries_empty_auditor_response() {
     struct SchemaWatcher {
         replies: Mutex<VecDeque<String>>,
         schemas: Mutex<Vec<Option<String>>>,
+        prompts: Mutex<Vec<String>>,
     }
     impl AgentRunner for SchemaWatcher {
         fn run(&self, req: &AgentRequest) -> PortResult<AgentOutcome> {
             if !req.prompt.contains(SPEC_BEGIN) {
                 return Ok(ok_outcome());
             }
+            self.prompts.lock().unwrap().push(req.prompt.clone());
             self.schemas.lock().unwrap().push(req.json_schema.clone());
             let text = self.replies.lock().unwrap().pop_front().unwrap_or_default();
             Ok(AgentOutcome {
@@ -232,6 +234,7 @@ fn scored_audit_sets_json_schema_and_retries_empty_auditor_response() {
     let watcher = Arc::new(SchemaWatcher {
         replies: Mutex::new(VecDeque::from([String::new(), audit_answer(&[])])),
         schemas: Mutex::new(Vec::new()),
+        prompts: Mutex::new(Vec::new()),
     });
     let mut deps = world.deps();
     deps.runner = watcher.clone();
@@ -254,6 +257,12 @@ fn scored_audit_sets_json_schema_and_retries_empty_auditor_response() {
     assert!(
         schemas[1].is_none(),
         "empty-prior repair must disable json_schema so CLI does not repeat empty output"
+    );
+    let prompts = watcher.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        !prompts[1].trim().is_empty() && prompts[1].contains(SPEC_BEGIN),
+        "empty-prior repair must rebuild non-empty audit prompt"
     );
     let sample_input = crate::cross_audit::AuditInput {
         spec: super::fakes::spec(),

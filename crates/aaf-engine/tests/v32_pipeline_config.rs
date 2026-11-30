@@ -35,6 +35,7 @@ fn make_settings(repo: RepoConfig, data_dir: PathBuf, home: &Path, sandboxed: bo
         agent_path: std::ffi::OsString::new(),
         mobile: false,
         data_dir,
+        worktrees_dir: std::path::PathBuf::new(),
         home: home.to_path_buf(),
         owner_github_allowlist: Vec::new(),
     }

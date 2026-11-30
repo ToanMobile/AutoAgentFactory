@@ -488,6 +488,7 @@ fn proof_only_gate_block_without_host_capture_stops_for_human_without_rework_or_
                     approval: None,
                 },
                 store_compliance: aaf_domain::gate::StoreComplianceReport::not_applicable(),
+                strip_compiler_wrappers: false,
                 created_at: 0,
             })
         }
@@ -567,7 +568,7 @@ fn repeated_clean_no_change_skips_proposer_and_does_not_freeze_factory() {
     assert_eq!(
         world
             .db
-            .get_meta(aaf_domain::ports::META_CONSECUTIVE_NO_CHANGE_ROOTS)
+            .get_meta(&crate::unblocker::repo_no_change_roots_key(&repo))
             .unwrap()
             .as_deref(),
         Some("")

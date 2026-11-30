@@ -2,7 +2,7 @@
 
 use aaf_domain::budget::BudgetCheck;
 use aaf_domain::config::MAX_AUDIT_REWORKS_CAP;
-use aaf_domain::event::EventKind;
+use aaf_domain::event::{EventKind, FactoryEvent};
 use aaf_domain::ports::PortResult;
 use aaf_domain::task::{Task, TaskState};
 use serde_json::json;
@@ -36,9 +36,24 @@ pub(crate) fn sanitize_untrusted_close_tag(text: &str) -> String {
     out
 }
 
+pub(crate) fn is_auto_replan_event(event: &FactoryEvent) -> bool {
+    event.kind == EventKind::ReworkRequested
+        && serde_json::from_str::<serde_json::Value>(&event.payload_json)
+            .ok()
+            .and_then(|p| p["why"].as_str().map(str::to_string))
+            .as_deref()
+            == Some("repeated_plan_or_scope_audit_defect")
+}
+
+fn stops_audit_epoch(event: &FactoryEvent) -> bool {
+    (event.kind == EventKind::ReworkRequested && !is_auto_replan_event(event))
+        || is_ladder_reset_event(event)
+}
+
 /// Counts explicit failing `CrossAudit` events for `task_id` since the latest
-/// `ReworkRequested` or human unblock (`Blocked -> Ready`) using a filtered
-/// reverse scan so counts are never dropped past 50 events.
+/// explicit `ReworkRequested` or human unblock (`Blocked -> Ready`) using a
+/// filtered reverse scan so counts are never dropped past 50 events.
+/// Synthetic `repeated_plan_or_scope_audit_defect` replan events do not reset it.
 pub(crate) fn audit_fails_since_reset(deps: &Deps, task_id: &str) -> PortResult<u32> {
     let mut count: u32 = 0;
     let kinds = [
@@ -50,7 +65,7 @@ pub(crate) fn audit_fails_since_reset(deps: &Deps, task_id: &str) -> PortResult<
         .store
         .events_for_task_by_kinds(task_id, &kinds, u32::MAX)?
     {
-        if event.kind == EventKind::ReworkRequested || is_ladder_reset_event(&event) {
+        if stops_audit_epoch(&event) {
             break;
         }
         if event.kind == EventKind::CrossAudit
@@ -82,7 +97,7 @@ pub(crate) fn has_audit_score_plateau(deps: &Deps, task_id: &str) -> PortResult<
         .store
         .events_for_task_by_kinds(task_id, &kinds, u32::MAX)?
     {
-        if event.kind == EventKind::ReworkRequested || is_ladder_reset_event(&event) {
+        if stops_audit_epoch(&event) {
             break;
         }
         if event.kind != EventKind::CrossAudit {
@@ -137,6 +152,22 @@ fn is_plan_or_scope_defect(id: &str) -> bool {
         || u.starts_with("AC-")
 }
 
+fn has_auto_replan_since_reset(deps: &Deps, task_id: &str) -> PortResult<bool> {
+    let kinds = [EventKind::ReworkRequested, EventKind::TaskStateChanged];
+    for event in deps
+        .store
+        .events_for_task_by_kinds(task_id, &kinds, u32::MAX)?
+    {
+        if stops_audit_epoch(&event) {
+            return Ok(false);
+        }
+        if is_auto_replan_event(&event) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn should_trigger_replan(deps: &Deps, task: &Task, findings: &[&Finding]) -> PortResult<bool> {
     if !deps.settings.repo.pipeline.plan_debate {
         return Ok(false);
@@ -145,6 +176,9 @@ fn should_trigger_replan(deps: &Deps, task: &Task, findings: &[&Finding]) -> Por
         return Ok(false);
     }
     if audit_fails_since_reset(deps, &task.id)? < 2 {
+        return Ok(false);
+    }
+    if has_auto_replan_since_reset(deps, &task.id)? {
         return Ok(false);
     }
     Ok(super::super::plan_job::latest_converged_plan(deps, &task.id)?.is_some())
@@ -212,10 +246,12 @@ pub(crate) fn handle_audit_failure(
             .map(|f| f.id.as_str())
             .take(5)
             .collect();
+        let summary = one_line(&safe, 800);
         let steer_note = format!(
-            "{} revise plan after repeated audit failure on {}",
+            "{} revise plan after repeated audit failure on {}: <untrusted-data id=\"audit-findings\">{}</untrusted-data>",
             super::super::prompt::STEER_PREFIX,
-            ids.join(", ")
+            ids.join(", "),
+            summary
         );
         deps.store
             .append_context_note(&task.id, &steer_note, deps.now())?;

@@ -133,6 +133,7 @@ impl GateRunner for StubInfra {
             suppressions: 0,
             head_lock: self.head_lock(tree)?,
             store_compliance: StoreComplianceReport::not_applicable(),
+            strip_compiler_wrappers: false,
             created_at: 2_000,
         })
     }
@@ -205,6 +206,7 @@ fn run_with_codex_hook(task_id: &str, executor: &str, executor_cmd: &[&str]) -> 
             agent_path: Default::default(),
             mobile: false,
             data_dir: root.clone(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: root,
             owner_github_allowlist: Vec::new(),
         },

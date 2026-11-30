@@ -309,6 +309,7 @@ fn tier1_changes_reject_same_account_across_head_lock_cache_and_pr_merge() {
                 approval: Some(same_approval),
             },
             store_compliance: StoreComplianceReport::not_applicable(),
+            strip_compiler_wrappers: false,
             created_at: 100 + idx as i64,
         };
         let common_id = stats_repo_id(&canon);

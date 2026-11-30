@@ -383,5 +383,87 @@ fn refuses_inside_agent_run_and_dry_run_writes_no_state() {
         "1234 /Users/alex/.cargo/bin/aaf status",
         9999
     ));
+    assert!(!is_aaf_run_ps_line(
+        "1234 /Users/alex/.cargo/bin/aaf slot --label x -- cargo run --bin app",
+        9999
+    ));
     let _ = BTreeMap::<String, u32>::new();
+}
+
+#[test]
+fn looping_worker_with_growing_repeats_is_killed_and_stale_reap_kills_orphan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = test_ctx(tmp.path());
+    seed_running_task(&ctx.data_dir, "t-loop", "run-loop", 100);
+    let locks_dir = ctx.data_dir.join("locks");
+    fs::create_dir_all(&locks_dir).unwrap();
+    let repo_lock_path = locks_dir.join(format!(
+        "{}.run.lock",
+        aaf_fp::repo_id(Path::new("/tmp/repo-watchdog-test"))
+    ));
+    let repo_lock = File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&repo_lock_path)
+        .unwrap();
+    repo_lock.try_lock().unwrap();
+    write_looping_stream(&ctx.data_dir, "run-loop", 1000, None);
+
+    let kills = Mutex::new(Vec::<String>::new());
+    let env = ReconcileEnv {
+        now: 1000,
+        dry_run: false,
+        ui_installed: &|_| false,
+        probe_ui: &|| true,
+        probe_gap: Duration::ZERO,
+        any_run_active: &|_| true,
+        kickstart_ui: &|_| Ok(false),
+        kill_worker: &|_, rid| {
+            kills.lock().unwrap().push(rid.to_string());
+            Ok(())
+        },
+        notify_fn: &|_, _| Ok(false),
+    };
+    run_once_with(&ctx, &env).unwrap();
+    assert!(kills.lock().unwrap().is_empty());
+
+    // Stream grows with MORE identical looping calls -> killed on Tick 2.
+    write_looping_stream(
+        &ctx.data_dir,
+        "run-loop",
+        1005,
+        Some(
+            "{\"type\":\"tool_use\",\"ts\":1005,\"tool\":\"Bash\",\"target\":\"cargo test\"}\n{\"type\":\"tool_use\",\"ts\":1005,\"tool\":\"Bash\",\"target\":\"cargo test\"}",
+        ),
+    );
+    run_once_with(&ctx, &env).unwrap();
+    assert_eq!(kills.lock().unwrap().as_slice(), ["run-loop"]);
+
+    // Now drop the repo lock and verify stale-run reaping invokes kill_worker + recovers usage.
+    drop(repo_lock);
+    seed_running_task(&ctx.data_dir, "t-stale", "run-stale", 100);
+    fs::write(
+        ctx.data_dir.join("streams").join("run-stale.jsonl"),
+        "{\"type\":\"usage\",\"ts\":200,\"target\":\"tokens_in=150 tokens_out=50\"}\n",
+    )
+    .unwrap();
+    let stale_env = ReconcileEnv {
+        now: 10_000,
+        any_run_active: &|_| false,
+        ..env
+    };
+    let out = run_once_with(&ctx, &stale_env).unwrap();
+    assert!(kills.lock().unwrap().iter().any(|id| id == "run-stale"));
+    assert!(out.fields.contains_key("actions_taken"));
+    let db = Db::open_read_only(&ctx.data_dir.join("aaf.db")).unwrap();
+    let run = db
+        .runs_for_task("t-stale")
+        .unwrap()
+        .into_iter()
+        .find(|r| r.id == "run-stale")
+        .unwrap();
+    assert_eq!(run.status, RunStatus::Killed);
+    assert_eq!((run.tokens_in, run.tokens_out), (150, 50));
 }

@@ -144,6 +144,7 @@ fn valid_png_records_verifies_and_embeds_into_pr_body() {
             approval: None,
         },
         store_compliance: StoreComplianceReport::not_applicable(),
+        strip_compiler_wrappers: false,
         created_at: 100,
     };
     let req = PrRequest {

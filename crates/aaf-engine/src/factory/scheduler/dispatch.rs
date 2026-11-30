@@ -232,9 +232,17 @@ impl<'a> Scheduler<'a> {
         // job was just deferred waiting for an account, cap concurrent new coding
         // turns to 1 (or 0 once a coding turn is already active) so Ready coding
         // tasks cannot steal every free account and starve tasks 1 step from Done.
+        let repo_root = &self.deps.settings.repo_root;
+        let probe_state = self
+            .deps
+            .store
+            .get_meta(&crate::unblocker::ladder::repo_frozen_key(repo_root))?;
+        let in_half_open_probe = probe_state.as_deref() == Some("probe")
+            || (probe_state.as_deref() == Some("1")
+                && !crate::unblocker::ladder::is_repo_frozen(&*self.deps.store, repo_root, now)?);
         let eff_coding_limit = if has_deferred_audit {
             0
-        } else if self.state.in_gate > 0 {
+        } else if in_half_open_probe || self.state.in_gate > 0 {
             coding_limit.min(1)
         } else {
             coding_limit
@@ -269,6 +277,16 @@ impl<'a> Scheduler<'a> {
                         self.summary.waiting_for_review_cap.saturating_add(1);
                     break;
                 }
+            }
+            if in_half_open_probe
+                && probe_state.as_deref() == Some("1")
+                && !crate::unblocker::ladder::try_begin_repo_probe(
+                    &*self.deps.store,
+                    repo_root,
+                    now,
+                )?
+            {
+                break;
             }
             if !self.try_start_board_candidate(scope, board, &mut exhausted_work)? {
                 break;

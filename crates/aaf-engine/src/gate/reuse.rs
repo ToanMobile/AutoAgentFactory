@@ -120,6 +120,7 @@ pub(crate) struct Asked<'a> {
     /// Optional alternate config hash (with `require_different_provider = true`)
     /// so cross-worktree callers match receipts produced under tier-1 hardening.
     pub alt_config_hash: Option<&'a str>,
+    pub strip_compiler_wrappers: bool,
     pub mode: GateMode,
 }
 
@@ -144,6 +145,7 @@ pub(crate) fn receipt_matches(stored: &Receipt, asked: &Asked<'_>, check_repo_ro
         && stored.base_sha.as_deref() == asked.base_sha
         && config_ok
         && approval_ok
+        && (!asked.strip_compiler_wrappers || stored.strip_compiler_wrappers)
         && mode_rank(stored.mode) >= mode_rank(asked.mode)
         && (!asked.strict_hidden || !has_work_tree_warning(stored))
 }
@@ -218,6 +220,10 @@ pub(crate) fn probe_common_receipt(
         base_sha: Some(base_sha),
         config_hash: &cfg_hash,
         alt_config_hash: alt_hash.as_deref(),
+        // OPT 11.2: accept both stripped (`pr_merge` dry-run) and clean
+        // unstripped (`aaf run` / `aaf gate` worktree) common receipts via the
+        // monotonic `strip_compiler_wrappers` check in `receipt_matches`.
+        strip_compiler_wrappers: false,
         mode,
     };
     let stored = aaf_fp::read_common_receipt(data_dir, &key, &common_repo_id, tree_fp).ok()?;

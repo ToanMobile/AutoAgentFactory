@@ -17,7 +17,8 @@ pub const PLAN_CONTRACT_HASH_TAG: &str = "plan_contract_hash=";
 pub const MAX_CONSECUTIVE_TURN_FAILS: u32 = 2;
 
 pub use prompt::{
-    build_author_prompt, build_challenger_prompt, build_plan_format_repair_prompt,
+    build_author_prompt, build_author_prompt_with_failed_checks, build_challenger_prompt,
+    build_challenger_prompt_with_failed_checks, build_plan_format_repair_prompt,
     build_plan_format_repair_prompt_with_prior, format_plan_for_implementer,
 };
 pub use schema::{

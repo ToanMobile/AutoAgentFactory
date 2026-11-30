@@ -112,6 +112,7 @@ fn build_cost_deps(
             agent_path: Default::default(),
             mobile: false,
             data_dir,
+            worktrees_dir: std::path::PathBuf::new(),
             home: PathBuf::from("/fake/home"),
             owner_github_allowlist: Vec::new(),
         },

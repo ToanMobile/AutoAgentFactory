@@ -276,3 +276,127 @@ fn sandbox_policy_for_fails_closed_on_none_and_other_providers_and_exempts_antig
             .contains(&gemini_acct.config_dir)
     );
 }
+
+#[test]
+fn auto_replan_fires_once_and_does_not_reset_audit_rework_cap() {
+    use aaf_domain::event::{EventKind, FactoryEvent};
+    use aaf_domain::task::TaskState;
+
+    use crate::cross_audit::Finding;
+    use crate::factory::unblock::{
+        audit_fails_since_reset, handle_audit_failure, is_auto_replan_event,
+    };
+
+    let world = World::new();
+    world.add("t1");
+    let mut deps = world.deps();
+    deps.settings.repo.pipeline.plan_debate = true;
+    deps.settings.repo.pipeline.max_audit_reworks = 3;
+    let now = deps.now();
+    deps.store
+        .emit(
+            &FactoryEvent::new(
+                EventKind::PlanConverged,
+                serde_json::json!({
+                    "plan_contract_hash": "h1",
+                    "plan_contract": aaf_domain::pipeline::PlanContract {
+                        summary: "s".to_string(),
+                        tier_assessment: "S".to_string(),
+                        tier_reasons: vec![],
+                        files_to_change: vec![aaf_domain::pipeline::PlanFileChange {
+                            path: "src/lib.rs".to_string(),
+                            responsibility: "edit".to_string(),
+                            risk: String::new(),
+                            optional: false,
+                        }],
+                        invariants_and_edge_cases: vec![],
+                        red_green_tests: vec![aaf_domain::pipeline::RedGreenTestPlan {
+                            ac_ref: "AC-1".to_string(),
+                            test_path: "tests/t.rs".to_string(),
+                            red_condition: "red".to_string(),
+                            green_condition: "green".to_string(),
+                            existing_unchanged: false,
+                        }],
+                        dispositions: vec![],
+                        open_questions: vec![],
+                    }
+                })
+                .to_string(),
+                now,
+            )
+            .for_task("t1"),
+        )
+        .unwrap();
+
+    let task = world.task("t1");
+    let findings = vec![Finding {
+        id: "AC-1".to_string(),
+        question: "Requirement not met".to_string(),
+        evidence: "src/lib.rs:10".to_string(),
+    }];
+    let mut score = 70u64;
+    let mut emit_fail = || {
+        deps.store
+            .set_state("t1", TaskState::Running, None, now)
+            .unwrap();
+        deps.store
+            .set_state("t1", TaskState::Gating, None, now)
+            .unwrap();
+        deps.emit(
+            EventKind::CrossAudit,
+            "t1",
+            serde_json::json!({ "phase": "post_gate", "verdict": "fail", "effective_score": score }),
+        )
+        .unwrap();
+        score += 5;
+    };
+
+    emit_fail();
+    assert!(
+        handle_audit_failure(&deps, &task, &findings)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(audit_fails_since_reset(&deps, "t1").unwrap(), 1);
+
+    emit_fail();
+    assert!(
+        handle_audit_failure(&deps, &task, &findings)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(audit_fails_since_reset(&deps, "t1").unwrap(), 2);
+    let updated = world.task("t1");
+    assert!(
+        updated
+            .context_notes
+            .iter()
+            .any(|n| n.starts_with("steer:") && n.contains("src/lib.rs:10")),
+        "{:?}",
+        updated.context_notes
+    );
+
+    emit_fail();
+    assert!(
+        handle_audit_failure(&deps, &task, &findings)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(audit_fails_since_reset(&deps, "t1").unwrap(), 3);
+    let replans = deps
+        .store
+        .events_for_task_by_kinds("t1", &[EventKind::ReworkRequested], 20)
+        .unwrap()
+        .into_iter()
+        .filter(is_auto_replan_event)
+        .count();
+    assert_eq!(replans, 1);
+
+    // 4th fail: fails_since_reset - 1 == 3 >= max_audit_reworks -> stops cleanly.
+    emit_fail();
+    assert!(
+        handle_audit_failure(&deps, &task, &findings)
+            .unwrap()
+            .is_none()
+    );
+}

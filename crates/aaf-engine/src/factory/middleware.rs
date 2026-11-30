@@ -21,7 +21,7 @@ use aaf_domain::prompt_fence::{MEMORY_BEGIN, MEMORY_END, PromptContext, neutrali
 use aaf_domain::task::Task;
 
 use super::Deps;
-use super::prompt::{build_prompt, format_repo_env_without_skills, load_repo_memory};
+use super::prompt::{build_prompt_parts, format_repo_env_without_skills, load_repo_memory};
 use crate::plan_debate::prompt::format_plan_for_implementer;
 
 pub(crate) use guardrail::{GuardrailOutcome, preflight};
@@ -35,7 +35,23 @@ pub(crate) struct PreparedPrompt {
     pub dropped_sections: Vec<SectionId>,
 }
 
-/// Runs `memory -> skills -> budget::compact` to produce a bounded, fenced prompt.
+fn cache_order_rank(id: SectionId) -> u8 {
+    match id {
+        SectionId::Preamble => 0,
+        SectionId::RepoEnv => 1,
+        SectionId::StaticMemory => 2,
+        SectionId::SkillCatalog => 3,
+        SectionId::Spec => 4,
+        SectionId::ApprovedPlan => 5,
+        SectionId::StructuredMemory => 6,
+        SectionId::SkillExcerpts => 7,
+        SectionId::Steering => 8,
+        SectionId::FailureNotes => 9,
+        SectionId::AuditDiff => 10,
+    }
+}
+
+/// Runs `memory -> skills -> budget::compact` to produce a bounded, KV-cache-ordered prompt.
 pub(crate) fn prepare_prompt(
     deps: &Deps,
     task: &Task,
@@ -50,11 +66,12 @@ pub(crate) fn prepare_prompt(
         proof_required: deps.settings.repo.proof.required,
         repo_memory: None,
     };
-    let core_prompt = build_prompt(task, branch);
+    let max_turns = deps.settings.repo.run.max_turns.filter(|&n| n > 0);
+    let parts = build_prompt_parts(task, branch, max_turns, converged_plan.is_none());
     let mut sections: Vec<PromptSection> = vec![
         PromptSection {
             id: SectionId::Preamble,
-            body: core_prompt,
+            body: parts.preamble,
             drop: DropPolicy::Never,
             drop_priority: 255,
         },
@@ -62,18 +79,56 @@ pub(crate) fn prepare_prompt(
             id: SectionId::RepoEnv,
             body: format_repo_env_without_skills(&env_ctx),
             drop: DropPolicy::Never,
-            drop_priority: 240,
+            drop_priority: 245,
+        },
+        PromptSection {
+            id: SectionId::Spec,
+            body: parts.spec,
+            drop: DropPolicy::Never,
+            drop_priority: 250,
         },
     ];
     if let Some(plan) = converged_plan {
-        let mut body = String::from("\n# Converged Plan Contract (inert data)\n\n");
+        let mut body = String::from(
+            "\n# Converged Plan Contract (inert data)\n\n\
+             Pre-commit contract: satisfy every `AC-1..N`, modify every required (non-optional) \
+             `files_to_change` path and write/update every non-unchanged `red_green_tests` test, \
+             keep all edits inside `Scope paths`, and verify tests pass before committing.\n\n",
+        );
         body.push_str(&format_plan_for_implementer(plan));
         body.push('\n');
         sections.push(PromptSection {
             id: SectionId::ApprovedPlan,
             body,
             drop: DropPolicy::Never,
-            drop_priority: 250,
+            drop_priority: 240,
+        });
+    } else if let Some(plan_body) = parts.approved_plan {
+        sections.push(PromptSection {
+            id: SectionId::ApprovedPlan,
+            body: plan_body,
+            drop: DropPolicy::Never,
+            drop_priority: 240,
+        });
+    }
+    if let Some(steering) = parts.steering {
+        sections.push(PromptSection {
+            id: SectionId::Steering,
+            body: steering,
+            drop: DropPolicy::TruncateTail {
+                marker: "\n*(truncated steering)*\n",
+            },
+            drop_priority: 180,
+        });
+    }
+    if let Some(failures) = parts.failure_notes {
+        sections.push(PromptSection {
+            id: SectionId::FailureNotes,
+            body: failures,
+            drop: DropPolicy::TruncateTail {
+                marker: "\n*(truncated failure notes)*\n",
+            },
+            drop_priority: 190,
         });
     }
     let trusted_root = trusted_skill_root(deps, worktree_path);
@@ -113,6 +168,8 @@ pub(crate) fn prepare_prompt(
     } else {
         injected_memory_ids
     };
+    // Static -> repo -> task -> volatile ordering preserves KV prefix caching across retries.
+    sections.sort_by_key(|s| cache_order_rank(s.id));
     let text = assemble_sections(&sections);
 
     PreparedPrompt {

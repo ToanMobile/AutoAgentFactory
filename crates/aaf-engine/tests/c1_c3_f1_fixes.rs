@@ -97,6 +97,7 @@ impl GateRunner for StubDeps {
             suppressions: 0,
             head_lock: self.head_lock(tree)?,
             store_compliance: StoreComplianceReport::not_applicable(),
+            strip_compiler_wrappers: false,
             created_at: 0,
         })
     }
@@ -333,6 +334,7 @@ fn seed_and_run(
             agent_path: std::ffi::OsString::new(),
             mobile: false,
             data_dir: data.to_path_buf(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: data.to_path_buf(),
             owner_github_allowlist: Vec::new(),
         },

@@ -96,6 +96,7 @@ impl GateRunner for HeadLockGate {
             suppressions: 0,
             head_lock: self.head_lock(tree)?,
             store_compliance,
+            strip_compiler_wrappers: false,
             created_at: 2000,
         })
     }

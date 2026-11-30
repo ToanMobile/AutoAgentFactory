@@ -249,6 +249,7 @@ impl StubGate {
                 approval: None,
             },
             store_compliance: StoreComplianceReport::not_applicable(),
+            strip_compiler_wrappers: false,
             created_at: 0,
         }
     }
@@ -419,6 +420,7 @@ fn restarts_reset_after_healthy_turn_in_auto_mode_allows_future_switches() {
             agent_path: Default::default(),
             mobile: false,
             data_dir,
+            worktrees_dir: std::path::PathBuf::new(),
             home: PathBuf::from("/fake/home"),
             owner_github_allowlist: Vec::new(),
         },
@@ -473,6 +475,7 @@ fn expire_waits_clears_restarts_when_cooldown_elapses() {
             agent_path: Default::default(),
             mobile: false,
             data_dir,
+            worktrees_dir: std::path::PathBuf::new(),
             home: PathBuf::from("/fake/home"),
             owner_github_allowlist: Vec::new(),
         },

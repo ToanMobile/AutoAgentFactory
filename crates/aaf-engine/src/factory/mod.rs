@@ -129,6 +129,39 @@ pub trait Store:
         self.append_context_note(parent_id, parent_note, now)
     }
 
+    /// Atomically persists T4-spawned subtasks, dependency edges, creation
+    /// events, and transitions `parent_id` back to `Ready`.
+    fn spawn_subtasks_atomic(
+        &self,
+        parent_id: &str,
+        children: &[aaf_domain::task::Task],
+        deps: &[(String, String)],
+        events: &[FactoryEvent],
+        parent_why: &str,
+        now: i64,
+    ) -> PortResult<()> {
+        for child in children {
+            self.insert_task(child)?;
+        }
+        for (task_id, blocked_by) in deps {
+            self.add_dep(task_id, blocked_by)?;
+        }
+        for ev in events {
+            self.emit(ev)?;
+        }
+        self.set_state(parent_id, TaskState::Ready, None, now)?;
+        self.emit(
+            &FactoryEvent::new(
+                EventKind::TaskStateChanged,
+                serde_json::json!({ "to": TaskState::Ready.as_str(), "why": parent_why })
+                    .to_string(),
+                now,
+            )
+            .for_task(parent_id),
+        )?;
+        Ok(())
+    }
+
     /// Atomically transitions a `Review` task to `Done`, emitting
     /// `TaskStateChanged` (and optional `MergeResult`), recording any closed
     /// fingerprint, and resetting `consecutive_root_fails` for root tasks.
@@ -289,6 +322,20 @@ impl Store for crate::db::Db {
         )
     }
 
+    fn spawn_subtasks_atomic(
+        &self,
+        parent_id: &str,
+        children: &[aaf_domain::task::Task],
+        deps: &[(String, String)],
+        events: &[FactoryEvent],
+        parent_why: &str,
+        now: i64,
+    ) -> PortResult<()> {
+        crate::db::Db::spawn_subtasks_atomic(
+            self, parent_id, children, deps, events, parent_why, now,
+        )
+    }
+
     fn complete_review_task(
         &self,
         task_id: &str,
@@ -359,6 +406,7 @@ pub struct Settings {
     /// Adds the store-policy items to the cross-audit checklist.
     pub mobile: bool,
     pub data_dir: PathBuf,
+    pub worktrees_dir: PathBuf,
     pub home: PathBuf,
     /// Trusted GitHub logins from Tier-1 `[safety].owner_github_allowlist`
     /// allowed to trigger PR feedback rework via review threads.

@@ -197,12 +197,17 @@ pub(super) fn has_invisible_or_control_char(s: &str) -> bool {
     s.chars().any(is_invisible_or_control)
 }
 
-pub(super) fn is_allowlisted_lockfile_or_root_generated(norm_path: &str) -> bool {
+pub(super) fn is_allowlisted_lockfile_only(norm_path: &str) -> bool {
     let lower = norm_path.to_ascii_lowercase();
     let file_name = lower.rsplit('/').next().unwrap_or(&lower);
-    if ALLOWLISTED_LOCKFILES.contains(&file_name) {
+    ALLOWLISTED_LOCKFILES.contains(&file_name)
+}
+
+pub(super) fn is_allowlisted_lockfile_or_root_generated(norm_path: &str) -> bool {
+    if is_allowlisted_lockfile_only(norm_path) {
         return true;
     }
+    let lower = norm_path.to_ascii_lowercase();
     lower
         .split_once('/')
         .is_some_and(|(first, _)| ROOT_GENERATED_DIRS.contains(&first))

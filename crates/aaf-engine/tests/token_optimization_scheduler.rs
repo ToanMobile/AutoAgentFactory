@@ -160,6 +160,7 @@ impl GateRunner for StubInfra {
             suppressions: 0,
             head_lock: self.head_lock(tree)?,
             store_compliance: StoreComplianceReport::not_applicable(),
+            strip_compiler_wrappers: false,
             created_at: 2_000,
         })
     }
@@ -345,6 +346,7 @@ fn plan_debate_scheduler_enforces_stage_max_turns_and_repair_prior() {
             agent_path: Default::default(),
             mobile: false,
             data_dir: tmp.path().to_path_buf(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: tmp.path().to_path_buf(),
             owner_github_allowlist: Vec::new(),
         },
@@ -358,7 +360,7 @@ fn plan_debate_scheduler_enforces_stage_max_turns_and_repair_prior() {
     let author_reqs = author.reqs();
     assert_eq!(
         author_reqs.iter().map(|r| r.max_turns).collect::<Vec<_>>(),
-        vec![Some(22), Some(8), Some(12)]
+        vec![Some(22), Some(2), Some(12)]
     );
     assert!(author_reqs[0].prompt.contains(plan_contract_json_schema()));
     assert!(author_reqs[1].prompt.contains(PRIOR_BEGIN));
@@ -500,6 +502,7 @@ fn dual_review_scheduler_enforces_max_turns_and_preserves_tail_scores_on_repair(
             agent_path: Default::default(),
             mobile: false,
             data_dir: tmp.path().to_path_buf(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: tmp.path().to_path_buf(),
             owner_github_allowlist: Vec::new(),
         },

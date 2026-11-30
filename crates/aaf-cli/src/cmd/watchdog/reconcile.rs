@@ -12,7 +12,7 @@ use aaf_domain::ports::{Clock, RunStore};
 use aaf_domain::run::{RunRecord, RunStatus};
 use aaf_engine::db::{Db, DbError, private};
 use aaf_engine::executors::reaper::{RunMarks, reap_in, validate_run_id};
-use aaf_engine::gc::reap_stale_runs_all;
+use aaf_engine::gc::reap_stale_runs_all_with;
 use aaf_engine::throttle::slots::reap_dead_system_slots;
 use aaf_engine::web_ui::DEFAULT_PORT;
 use serde_json::{Value, json};
@@ -103,7 +103,10 @@ fn probe_ui_http() -> bool {
     };
     let head = String::from_utf8_lossy(&buf[..n]);
     let first_line = head.lines().next().unwrap_or("");
-    first_line.starts_with("HTTP/1.1 200") || first_line.starts_with("HTTP/1.0 200")
+    first_line.starts_with("HTTP/1.1 200")
+        || first_line.starts_with("HTTP/1.0 200")
+        || first_line.starts_with("HTTP/1.1 503")
+        || first_line.starts_with("HTTP/1.0 503")
 }
 
 pub(super) fn any_repo_run_active(data_dir: &Path) -> bool {
@@ -161,7 +164,7 @@ pub(super) fn is_aaf_run_ps_line(line: &str, self_pid: u32) -> bool {
     if base != "aaf" {
         return false;
     }
-    parts.any(|arg| arg == "run")
+    parts.find(|arg| !arg.starts_with('-')) == Some("run")
 }
 
 fn kill_worker_via_reaper(data_dir: &Path, run_id: &str) -> Result<(), String> {
@@ -394,20 +397,42 @@ pub(super) fn run_once_with(ctx: &Ctx, env: &ReconcileEnv<'_>) -> CmdResult {
         for r in running {
             by_task.entry(r.task_id.clone()).or_default().push(r);
         }
+        const MIN_STALL_SUSPECT_CONFIRM_SECS: i64 = 300;
         let probe = detect_worker_issues(Some(&ctx.data_dir), &by_task, env.now);
         let probe_json = json!({
             "stalled_workers": probe.stalled_workers,
             "looping_workers": probe.looping_workers,
         });
+        let loop_repeats_by_run: BTreeMap<String, u64> = probe
+            .looping_workers
+            .iter()
+            .filter_map(|item| {
+                Some((
+                    item.get("run_id")?.as_str()?.to_string(),
+                    item.get("repeat_count")?.as_u64()?,
+                ))
+            })
+            .collect();
         let suspects = collect_worker_suspects(&probe_json);
         let mut next_suspects = BTreeMap::new();
 
         for (run_id, (task_id, reason)) in suspects {
             let (stream_len, tail_hash) = stream_fingerprint(&ctx.data_dir, &run_id);
-            let unchanged = state.pending_worker_suspects.get(&run_id).is_some_and(|p| {
-                p.stream_len == stream_len && p.tail_hash == tail_hash && p.task_id == task_id
+            let loop_repeats = loop_repeats_by_run.get(&run_id).copied().unwrap_or(0);
+            let confirmed = state.pending_worker_suspects.get(&run_id).is_some_and(|p| {
+                if p.task_id != task_id {
+                    return false;
+                }
+                if reason == "looping" {
+                    (p.stream_len == stream_len && p.tail_hash == tail_hash)
+                        || (p.reason == "looping" && loop_repeats > p.loop_repeats)
+                } else {
+                    p.stream_len == stream_len
+                        && p.tail_hash == tail_hash
+                        && env.now.saturating_sub(p.first_seen_at) >= MIN_STALL_SUSPECT_CONFIRM_SECS
+                }
             });
-            if !unchanged {
+            if !confirmed {
                 next_suspects.insert(
                     run_id,
                     WorkerSuspect {
@@ -416,6 +441,7 @@ pub(super) fn run_once_with(ctx: &Ctx, env: &ReconcileEnv<'_>) -> CmdResult {
                         tail_hash,
                         reason,
                         first_seen_at: env.now,
+                        loop_repeats,
                     },
                 );
                 continue;
@@ -474,12 +500,13 @@ pub(super) fn run_once_with(ctx: &Ctx, env: &ReconcileEnv<'_>) -> CmdResult {
         issues.insert("heavy_slot_drain_deadlock".to_string());
     }
     let now_sys = UNIX_EPOCH + Duration::from_secs(u64::try_from(env.now.max(0)).unwrap_or(0));
-    if let Ok(stale) = reap_stale_runs_all(
+    if let Ok(stale) = reap_stale_runs_all_with(
         &ctx.data_dir,
         env.dry_run,
         &killed_this_tick,
         STALE_RUN_MIN_AGE_SECS,
         now_sys,
+        &|run_id| (env.kill_worker)(&ctx.data_dir, run_id),
     ) {
         if !stale.reaped_runs.is_empty() || !stale.recovered_tasks.is_empty() {
             let tag = if env.dry_run {
@@ -504,11 +531,17 @@ pub(super) fn run_once_with(ctx: &Ctx, env: &ReconcileEnv<'_>) -> CmdResult {
             actions.push(format!("would_wal_checkpoint:{wal_bytes}"));
             issues.insert("sqlite_wal_bloat".to_string());
         } else {
+            let busy_runs = (env.any_run_active)(&ctx.data_dir);
             drop(ro_db);
             match Db::open(&db_path)
                 .map_err(|e| e.to_string())
-                .and_then(|db| db.wal_checkpoint_truncate().map_err(|e| e.to_string()))
-            {
+                .and_then(|db| {
+                    if busy_runs {
+                        db.wal_checkpoint_passive().map_err(|e| e.to_string())
+                    } else {
+                        db.wal_checkpoint_truncate().map_err(|e| e.to_string())
+                    }
+                }) {
                 Ok((busy, _, _)) => {
                     let after = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
                     actions.push(format!("wal_checkpoint:{wal_bytes}->{after}"));

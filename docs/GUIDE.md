@@ -120,20 +120,19 @@ Coding agents are fast. Left alone in a real repository, they also cause the sam
 | **GitHub Projects v2 sync and issue import** | `aaf board import-issues` takes issues only from allow-listed authors. `aaf board sync-github` sets Projects v2 `Status` columns, or `status:*` labels as a fallback. | **`v3`** |
 | **Proof** | `aaf proof record/verify/show` validates a device screenshot and stores it as an HMAC-signed proof bound to the tree fingerprint. With `[proof].required = true`, `aaf gate` blocks when there is no valid proof. | **`v3`** |
 | **Skills** | 15 bundled `SKILL.md` packs, chosen by project profile: `aaf skills list/sync` and `aaf init --with-skills`. | **`v3`** |
-| **Observability** | `aaf status` (tasks, runs, tokens, estimated USD for `billing = "api"` Claude accounts, accounts, throttle), the read-only `aaf watch` dashboard and `aaf board trace`. | **`v3`** |
+| **Observability** | `aaf status` (tasks, runs, tokens, estimated USD for `billing = "api"` Claude accounts, accounts, throttle), `aaf ui` and `aaf board trace`. | **`v3`** |
 | **Planning and scale-out** | `aaf plan` (read-only planning prompt), `aaf board split`, `aaf run --auto-split` and `--max-parallel auto`. | **`v3`** |
 | **Cross-provider cross-audit** | The auditor that reviews head-locked changes can use a different provider or model (`[cross_audit]`). | **`v3`** |
 | **Outage handling and rework** | Structured HTTP 5xx/`overloaded` self-healing (`RetryAfter` + jittered backoff) does not burn unblock cycles. `aaf board rework` sends a task in review back. | **`v3` / `v3.2`** |
 | **DAG, scopes and 4-stage pipeline** | `aaf board dep`/`graph` with critical-path tie-breaker and `blocked_upstream`, APFS scope-keyed locks (`--scope`), read-only `plan_stage` + `board approve-plan`, `audit_rework:`, `[run].max_open_review` queue brake, verified squash-merge, `aaf gc`, and DB migration `v3 -> v4` (read-only compatible with v3/v4). | **`v3.2`** |
 | **7 Golden Standards and handover** | 3-tier monotonic `[cross_audit]`, `G1..G7` + `MechanicalScore` with non-deadlocking solo-dev badge, post-gate HMAC `"audit\0"` verdicts, `aaf handover` (read-only Markdown/CSP HTML/JSON, verified PNG `<= 4 MiB`), and sanitized PR body (`< 60 KB`). | **`v3.2`** |
-| **Live streams, snapshots and TTY cockpit** | Sanitized `2 MiB` live stream logs (`streams/<run_id>.jsonl`), protected pre-turn snapshots (`refs/aaf/snapshots/*` + `turn_snapshots`), `board undo`/`steer`, and synchronous interactive TTY `aaf cockpit` (0 ports, 0 new crates, ANSI/OSC sanitized). | **`v3.2`** |
+| **Live streams and snapshots** | Sanitized `2 MiB` live stream logs (`streams/<run_id>.jsonl`), protected pre-turn snapshots (`refs/aaf/snapshots/*` + `turn_snapshots`), and `board undo`/`steer`. | **`v3.2`** |
 | **Remote Telegram companion (`aaf telegram`)** | Zero-port outbound Telegram Bot API long-polling (Tier-1 config only, fail-closed `allowed_chat_ids`, env-only token) for read-only `/status`, `/board`, `/show`, `/handover` and opt-in two-step `/confirm <code>` approvals/mutations. | **`v3.4`** |
 | **Multi-host hook adapters** | `aaf-hook --host <auto\|claude\|codex\|gemini\|antigravity\|opencode>` and `aaf init --hook-host <claude\|codex\|gemini\|antigravity\|opencode\|all>` (`all` = claude, codex, gemini, opencode; `--hook-host antigravity` replaces the gemini entry in `.gemini/settings.json` and covers Gemini tools too) extend the full guard suite to Codex CLI (including `apply_patch` path checks), Gemini CLI / Antigravity (`BeforeTool`), and OpenCode (`PreToolUse`). | **`v3.4`** |
 | **Packaging, `[secret NAME]` masking & Linux `bwrap`** | Streaming chunk-boundary `[secret NAME]` masking, GitHub Release workflow + SHA-256 verified `scripts/install.sh` + Homebrew formula + hardened Docker runner, and the Linux bubblewrap (`bwrap`) policy builder / container detection (not yet used by `aaf run`; Linux needs `--unsandboxed`). | **`v3.4`** |
-| **Declarative SOP workflows (`aaf sop`)** | TOML SOP pipelines (`Agent`, `Script`, `Gate`, `HumanGate`) with DAG validation, bounded `on_fail_goto` rework edges, 5 built-in blueprints (`backend`, `frontend`, `mobile-android`, `unity-game`, `bugfix`), and crash-safe checkpoint resume (`approve`, `send-back`). | **`v3.5`** |
 | **6-CLI executor registry, roles & MCP audit (`aaf executors`)** | Unified descriptors and PATH inventory for 6 built-in coding CLIs (`claude`, `codex`, `gemini`, `opencode`, `antigravity`, `grok`), ordered fallback routing with audit trail, `.autofactory/roles/*.toml`, and read-only `.mcp.json` inline-secret scanning. | **`v3.5`** |
 | **Web & Mobile Cockpit (`aaf ui`)** | Zero-dependency embedded warm-paper/dark SPA over `std::net::TcpListener` + SSE live stream, Needs Review approval inbox, scannable terminal QR pairing (`#token=` fragment), strict CSP, Bearer auth, Origin/Host CSRF protection, and fail-closed LAN bind enforcement. | **`v3.5`** |
-| **Cross-OS self-updater & onboarding (`aaf upgrade`, `aaf completions`)** | Fail-closed SHA-256 self-updater across 5 targets (macOS/Linux/Windows), Windows PowerShell `scripts/install.ps1`, shell completions (`bash`/`zsh`/`fish`/`powershell`), and [`docs/QUICKSTART.md`](QUICKSTART.md). | **`v3.5`** |
+| **Onboarding & shell completions (`aaf setup`, `aaf completions`)** | One-step repo setup (`aaf setup`), SHA-256 verified installer `scripts/install.sh`, shell completions (`bash`/`zsh`/`fish`), and [`docs/QUICKSTART.md`](QUICKSTART.md). | **`v3.5`** |
 
 ---
 
@@ -452,6 +451,7 @@ executor = "claude"         # claude, codex, antigravity, opencode or custom
 executor_cmd = []           # command template for non-Claude executors; {prompt} is substituted
 auto_merge = true           # default: merge when the gate is Clear; false = open a PR and wait for a person
 max_parallel = 0            # default 0 = automatic (accounts, CPUs, memory pressure); N = fixed
+max_turns = 45              # default 45 agent turns per worker run (0 disables turn cap)
 run_timeout_secs = 3600
 model = ""                  # Claude only: `claude --model`; empty = the CLI's own default
 effort = ""                 # Claude only: `claude --effort`; empty = the CLI's own default
@@ -606,7 +606,6 @@ How `[cross_audit]` merges:
 | **`v3`** `aaf board sync-github` | Map board states to Projects v2 Status columns or `status:*` labels | `--dry-run` |
 | `aaf board adopt <N>` | Hand an open PR from a chat session to the adopt lane (gate, two reviewers, merge at the pinned head; runs only under `aaf run --auto`, which the Cockpit Auto-Run supervisor starts while the repo has adopting tasks; refused inside an agent run) | `--author-executor <name>` |
 | **`v3`** `aaf status` | Read-only overview: task counts, blocked reasons, runs, tokens (and estimated USD for `billing = "api"` Claude accounts), accounts, throttle | `--all` |
-| **`v3`** `aaf watch` | Live read-only terminal dashboard | `--repo <path>`, `--all`, `--interval <SECS>` (default 2), `--once` |
 | **`v3`** `aaf plan "<goal>"` | Build a read-only planning prompt (no agent is launched) | `--file <path>` (repeatable), `--dry-run` |
 | **`v3`** `aaf proof record` / `verify` / `show` | Record, verify or print a signed device-screenshot proof | `record`: `--image`, `--device`, `--tool` (default `mobile-mcp:mobile_save_screenshot`), `--task-id`; `verify`/`show`: `--tree-fp` |
 | **`v3`** `aaf skills list` / `sync` | List or sync the bundled skill pack | `list`: `--profile`; `sync`: `--host`, `--dir`, `--profile`, `--all`, `--only` (repeatable), `--force` |
@@ -614,18 +613,16 @@ How `[cross_audit]` merges:
 | **`v3.2`** `aaf board graph` | Show topological order, critical path, and cascade-blocked tasks | `--all` |
 | **`v3.2`** `aaf board approve-plan <ID>` | Approve a `plan_stage` plan and move the task back to Ready (**human only**) | — |
 | **`v3.2`** `aaf board undo <ID>` | Roll back a task worktree to its latest verified `refs/aaf/snapshots/*` commit (**human only**) | `--dry-run` |
-| **`v3.2`** `aaf board steer <ID>` | Append a sanitized `steer:` note without editing `ImmutableSpec` (**human only**) | `--note "…"` |
+| **`v3.2`** `aaf board steer <ID> "<NOTE>"` | Append a sanitized `steer:` note without editing `ImmutableSpec` (**human only**) | positional `<note>` |
 | **`v3.2`** `aaf gc` | Clean orphaned worktrees, finished task refs/snapshots, expired streams/reports, and (opt-in) merged non-`aaf/*` branches | `--dry-run`, `--merged-branches`, `--base <ref>` |
 | **`v3.2`** `aaf handover <ID>` | Read-only DevKit-style acceptance handover report (3-line B10 header, 5 sections with `Nguyên nhân:`, `[tự chạy]` Automated QA Suite, 7 Golden Standards, `md`/CSP `html` with verified PNG `<= 4 MiB`/`json`) | `--format <md\|html\|json>`, `--out <path>`, `--open` (TTY + macOS) |
-| **`v3.2`** `aaf cockpit` | Synchronous interactive TTY cockpit (0 ports, 0 new crates, ANSI/OSC sanitized, **human TTY only**) | `--repo <path>`, `--all` |
 | **`v3.4`** `aaf telegram` | Zero-port outbound Telegram companion for status, handover, and opt-in two-step `/confirm` approvals (**human only**) | `--once`, `--all`, `--repo <path>`, `--send-test` |
 | `aaf notify` | Push "needs you" moments (factory frozen incl. token spike, cost cap paused/resumed, factory halted, task blocked, ready for review) or a one-shot `--message` to webhook / Telegram (**human only**) | `--once`, `--all`, `--repo <path>`, `--interval <s>`, `--dry-run`, `--message <text>` |
-| **`v3.5`** `aaf sop` | Declarative TOML SOP workflows (list, show, init, validate, runs, run/resume, approve, send-back) | `list`, `show`, `init`, `validate`, `runs`, `run`, `approve`, `send-back` |
-| **`v3.5`** `aaf executors` | 10-CLI inventory, fallback resolution preview, reusable role profiles, and read-only `.mcp.json` secret audit | `list`, `resolve`, `roles`, `mcp` |
+| **`v3.5`** `aaf executors` | CLI inventory, fallback resolution preview, and read-only `.mcp.json` secret audit | `list`, `resolve`, `mcp` |
 | **`v3.5`** `aaf ui` | Zero-dependency authenticated local/LAN Web & Mobile Cockpit with SSE live stream and QR pairing, plus the `/studio` metrics page (default `http://127.0.0.1:4317/studio`) (**human only**) | `--host`, `--port`, `--key`, `--read-only`, `--qr`, `--open`, `--all` |
 | `aaf setup` | One-step setup: detect installed agents, register hooks, write config (kept if present), sync skills, run doctor; safe to re-run | `--hook-host <hosts>`, `--no-skills` |
-| `aaf report` | Period report: tasks done, lead time, time per lifecycle stage (p50/p90), tokens per executor (estimated USD only for `billing = "api"` Claude accounts), blocked reasons, autonomy | `--since <hours>`, `--all` |
-| **`v3.5`** `aaf upgrade` / `completions` | SHA-256 verified self-updater (**human only**) and shell completions (`bash`, `zsh`, `fish`, `powershell`) | `upgrade`: `--check`, `--version`, `--dry-run`; `completions <shell>` |
+| `aaf report` | Period report: tasks done, lead time, time per lifecycle stage (p50/p90), tokens per executor (estimated USD only for `billing = "api"` Claude accounts), blocked reasons, autonomy | `--since <hours>`, `--all`, `--lessons` |
+| **`v3.5`** `aaf completions` | Shell completions (`bash`, `zsh`, `fish`) | `completions <shell>` |
 
 `aaf-hook` is not a command you type. Your coding-agent host runs it (with optional `--host <auto|claude|codex|gemini|antigravity|opencode>`, defaulting to `auto`): it reads the Claude Code / Codex CLI / OpenCode `PreToolUse` or Gemini CLI / Antigravity `BeforeTool` JSON payload on stdin and exits `0` to allow or `2` to block. A block message has the form `<rule>: <reason> — fix: <action>`.
 
@@ -746,14 +743,11 @@ aaf approve --reviewer "alex"
 
 This signs an approval for the current head-lock fingerprint. It is refused when stdin is not a terminal, when `AAF_RUN_ID` is set, or when no locked file changed (`nothing_to_approve`). The hook also blocks agents from calling it.
 
-### `aaf status` and `aaf watch` (`v3`)
+### `aaf status` (`v3`)
 
 ```sh
 aaf status            # scope = current repo
 aaf status --all
-aaf watch             # live dashboard; press q to quit
-aaf watch --once      # one snapshot, then exit 0
-aaf watch --all --interval 5
 ```
 
 `aaf status` reports:
@@ -764,7 +758,7 @@ aaf watch --all --interval 5
 - account status;
 - live throttle slots and the drain lock.
 
-`aaf watch` shows tasks, heavy slots, the account pool and the latest signed receipt. It opens no network ports, takes no exclusive locks, never changes the database, and never creates `receipt.key` or any other file in the data directory.
+For live streaming task dashboards, heavy-slot gauges, and approval controls, use `aaf ui`.
 
 ### `aaf plan` (`v3`)
 
@@ -818,15 +812,13 @@ aaf init --with-skills              # sync during init without overwriting exist
 
 **What sync writes.** Files you edited are reported as `skipped_modified` and are not overwritten unless you pass `--force`. Sync refuses symlinked paths, and it is refused inside an agent run.
 
-### `aaf handover`, `aaf cockpit` and `aaf gc` (`v3.2`)
+### `aaf handover` and `aaf gc` (`v3.2`)
 
 ```sh
 aaf handover t-1a2b3c4d                      # Markdown handover report (strictly read-only)
 aaf handover t-1a2b3c4d --format html --open # CSP HTML + verified PNG (<= 4 MiB), opens on macOS TTY
-aaf cockpit                                  # synchronous interactive TTY cockpit (Enter/r refresh, q quit)
-aaf cockpit --all                            # inspect tasks across every repository
 aaf board undo t-1a2b3c4d                    # roll back worktree to latest verified turn snapshot
-aaf board steer t-1a2b3c4d --note "use X"    # append sanitized steer: note (ImmutableSpec untouched)
+aaf board steer t-1a2b3c4d "use X"           # append sanitized steer: note (ImmutableSpec untouched)
 aaf gc --dry-run                             # preview orphan worktrees, finished refs, expired logs
 aaf gc --merged-branches --dry-run           # opt-in preview of merged audit/*, fix/*, lane/* worktrees & branches
 aaf gc --merged-branches --base main         # opt-in cleanup against explicit base ref (never forces dirty worktrees)
@@ -835,7 +827,6 @@ aaf gc --merged-branches --base main         # opt-in cleanup against explicit b
 - **`aaf gc --merged-branches [--base <ref>] [--dry-run]`** is opt-in (off by default) and fail-closed: it only scans `audit/*`, `fix/*`, and `lane/*` (ignoring `aaf/*` and other prefixes), never applies `--force` to dirty worktrees (keeping both worktree and branch when dirty/locked/in-rebase/containing `cwd`), protects `main`/`master`/`develop`/`development`/`trunk`/`head`/`release/*`/`public-*`/non-ASCII/`base.branch`/main `HEAD` (case-insensitive ASCII), refuses 0-commit branches (including renamed branches via `git branch -m`), and never runs `git fetch` during `--dry-run`.
 
 - **`aaf handover`** never creates `receipt.key` or writes to the database. It follows the DevKit acceptance handover template: a 3-line B10 header (`XONG`/`CHƯA XONG`, user outcome, gate status + proof + next step), 5 sections tagged `[tự chạy]`/`[agent báo]` with a dedicated `Nguyên nhân:` line, an `[tự chạy]` Automated QA Suite table from the signed gate receipt, 7 Golden Standards (`G1..G7`, `/100`), Dual-Review verdict (when present), and strict-CSP HTML (`Content-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline';`) embedding std-base64 re-verified PNG proof (`<= 4 MiB`). `aaf run` (including `--auto` as each task finishes) and `aaf merge` automatically export `<data_dir>/reports/handover-<task_id>.{html,md}` (`0600`, expired files cleaned by `aaf gc --older-than-days N`). PR bodies are secret-scrubbed and bounded under `60 KB`.
-- **`aaf cockpit`** opens zero network ports, adds zero crate dependencies, uses zero `unsafe`, refuses non-TTY stdin and `AAF_RUN_ID` (exit 2), strips all ANSI/OSC/DCS/APC/PM/SOS and C0/C1 controls, and never auto-refreshes in the background while waiting for input. Short read-only commands (`d`, `t`, `h`, `g`, `tail <id>`) run immediately; every mutating command (`approve`, `rework`, `steer`, `undo`, `unblock`, `unfreeze`) previews its target (`locked_changes` or `commit_oid`) and requires explicit `y/N` confirmation (defaulting to NO).
 
 ---
 
@@ -1218,7 +1209,7 @@ Tool directories on `PATH` that sit inside writable caches are write-protected, 
 |---|---|---|
 | `0` | Success; gate `CLEAR`; hook allows | all commands, `aaf-hook` |
 | `1` | Runtime, configuration or I/O error (for example an unknown config key, an unreadable file, a gate that could not run) | all commands |
-| `2` | Blocked, unverified, refused by policy, or a usage error | `aaf gate` (`BLOCKED`/`UNVERIFIED`); `aaf doctor` (a required check failed); `aaf run` (`blocked`, `halted`, `frozen`, `refused`); `aaf approve`, `aaf board unblock`/`unfreeze` refusals; `aaf accounts next` with no usable account; `aaf-hook` (block); **`v3`** `aaf proof verify` `BLOCKED`, `aaf plan`/`aaf board split`/`import-issues`/`sync-github`/`rework`/`skills sync` refusals; **`v3.2`** `aaf cockpit` non-TTY/`AAF_RUN_ID` refusal, `aaf handover --out`/`--open` policy refusal, `aaf board approve-plan`/`undo`/`steer` refusals |
+| `2` | Blocked, unverified, refused by policy, or a usage error | `aaf gate` (`BLOCKED`/`UNVERIFIED`); `aaf doctor` (a required check failed); `aaf run` (`blocked`, `halted`, `frozen`, `refused`); `aaf approve`, `aaf board unblock`/`unfreeze` refusals; `aaf accounts next` with no usable account; `aaf-hook` (block); **`v3`** `aaf proof verify` `BLOCKED`, `aaf plan`/`aaf board split`/`import-issues`/`sync-github`/`rework`/`skills sync` refusals; **`v3.2`** `aaf handover --out`/`--open` policy refusal, `aaf board approve-plan`/`undo`/`steer` refusals |
 | *command's code* | `aaf slot` passes on the exit code of the command it ran | `aaf slot` |
 | `128 + N` | The command run by `aaf slot` was killed by signal `N` | `aaf slot` |
 | `75` | `--timeout` expired while waiting for a slot; the command never started | `aaf slot` |

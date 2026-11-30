@@ -120,6 +120,7 @@ fn clear_receipt(tree: &Path) -> Receipt {
             approval: None,
         },
         store_compliance: StoreComplianceReport::not_applicable(),
+        strip_compiler_wrappers: false,
         created_at: 1000,
     }
 }
@@ -280,6 +281,7 @@ fn make_deps(
             agent_path: Default::default(),
             mobile: false,
             data_dir: tmp.path().to_path_buf(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: tmp.path().join("home"),
             owner_github_allowlist: Vec::new(),
         },

@@ -53,7 +53,7 @@ pub use periodic::{
     clean_repo_offline_unlocked, clean_repo_offline_unlocked_with_heads, lightweight_sweep,
 };
 pub use proofs::{GcProofStats, clean_expired_proofs, collect_protected_tree_fps};
-pub use stale_runs::{StaleReapSummary, reap_stale_runs_all};
+pub use stale_runs::{StaleReapSummary, reap_stale_runs_all, reap_stale_runs_all_with};
 /// Default retention window for stream `.jsonl` and report `.html` artifacts.
 pub const DEFAULT_OLDER_THAN_DAYS: u64 = 14;
 /// Prune grace window preventing races with concurrent `git worktree add`.

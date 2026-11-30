@@ -8,7 +8,7 @@ use std::process::Command;
 
 use aaf_domain::blocked::BlockedReason;
 use aaf_domain::ports::TaskStore;
-use aaf_domain::task::TaskState;
+use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
 use serde_json::json;
 use support::{Fixture, init_repo};
 
@@ -259,4 +259,43 @@ fn board_graph_works_read_only_on_empty_db_and_renders_json_and_ascii() {
         stdout.contains("critical path:"),
         "missing critical path footer:\n{stdout}"
     );
+}
+
+#[test]
+fn board_dep_add_rejects_adopting_or_cancelled_blockers() {
+    let fx = Fixture::new();
+    let target = fx.add("Blocked consumer");
+    let cancelled = fx.add("Cancelled blocker");
+    let db = fx.db();
+    db.set_state(&cancelled, TaskState::Cancelled, None, 10)
+        .unwrap();
+
+    let mut adopting = Task::new_root(
+        "t-adopt",
+        fx.repo.to_string_lossy().into_owned(),
+        "Adopting blocker",
+        ImmutableSpec {
+            description: "adopted".into(),
+            acceptance: vec!["ok".into()],
+        },
+        Priority::P1,
+        10,
+    );
+    adopting.state = TaskState::Adopting;
+    db.insert_task(&adopting).unwrap();
+
+    for (blocker_id, expected_state) in [(cancelled.as_str(), "cancelled"), ("t-adopt", "adopting")]
+    {
+        let out = fx.aaf(&["board", "dep", "add", &target, "--blocked-by", blocker_id]);
+        assert_eq!(
+            out.code, 1,
+            "expected error for {blocker_id}: {}",
+            out.stderr
+        );
+        assert!(
+            out.stderr.contains(expected_state),
+            "expected {expected_state} in error, got: {}",
+            out.stderr
+        );
+    }
 }

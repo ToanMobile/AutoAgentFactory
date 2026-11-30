@@ -450,11 +450,19 @@ fn agent(
         run.request.timeout_secs = clamped_timeout;
     }
     run.request.max_turns = deps.settings.repo.run.max_turns.filter(|&n| n > 0);
-    middleware::after_begin_run(deps, &run.request.run_id, &task.id, &prepared);
     if let Err(err) = snapshot_turn(deps, &task.id, &worktree, &run.request.run_id) {
         let _ = fail_run(deps, &task, &run);
         return Err(err);
     }
+    middleware::after_begin_run(deps, &run.request.run_id, &task.id, &prepared);
+    let pre_clean_tree = if is_pending_audit_rework(&task)
+        && deps.git.has_changes(&worktree)?
+        && !deps.git.is_dirty(&worktree)?
+    {
+        deps.git.worktree_tree_oid(&worktree)?
+    } else {
+        None
+    };
     run.request.prompt = prepared.text;
     let mut outcome = invoke_runner_with(deps, runner, &task, &run)?;
     if let Some(hit) = &outcome.limit_hit {
@@ -496,7 +504,15 @@ fn agent(
         if guards::block_if_cross_branch_contaminated(deps, &task, &worktree)? {
             return Ok(Next::Blocked);
         }
-        if deps.git.has_changes(&worktree)? {
+        let rework_unchanged = pre_clean_tree.as_deref().is_some_and(|pre| {
+            deps.git
+                .worktree_tree_oid(&worktree)
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some(pre)
+        });
+        if deps.git.has_changes(&worktree)? && !rework_unchanged {
             match deps.gate.run_autofix(&worktree.path) {
                 Ok(crate::gate::autofix::AutofixOutcome::Formatted { .. }) => {
                     if let Some(problem) = hook_problem_any(deps, &worktree.path, hook_req, &hook) {
@@ -539,6 +555,30 @@ fn agent(
     let mut signal = FailureSignal::empty();
     signal.outcome = Some(outcome);
     unblock::handle_with(deps, task_id, Some(&worktree), signal, grant, routed)
+}
+
+fn is_pending_audit_rework(task: &Task) -> bool {
+    task.context_notes
+        .iter()
+        .rev()
+        .find(|n| {
+            n.starts_with("post_audit_findings:")
+                || n.starts_with("post-gate rejected")
+                || n.starts_with("post-gate cross-audit rejected")
+                || n.starts_with("audit_rework:")
+                || n.starts_with("rework:")
+                || n.starts_with("dual-review")
+                || n.starts_with("unblock[")
+                || n.starts_with("gate_diagnostic:")
+        })
+        .is_some_and(|n| {
+            n.starts_with("post_audit_findings:")
+                || n.starts_with("post-gate rejected")
+                || n.starts_with("post-gate cross-audit rejected")
+                || n.starts_with("audit_rework:")
+                || n.starts_with("rework:")
+                || n.starts_with("dual-review")
+        })
 }
 
 fn snapshot_turn(deps: &Deps, task_id: &str, wt: &TaskWorktree, run_id: &str) -> PortResult<()> {

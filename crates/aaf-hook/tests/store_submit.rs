@@ -83,6 +83,7 @@ impl Project {
                 unresolved: Vec::new(),
                 findings: Vec::new(),
             },
+            strip_compiler_wrappers: false,
             created_at: 1_700_000_000,
         }
     }

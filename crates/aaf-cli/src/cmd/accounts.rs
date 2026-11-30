@@ -266,6 +266,11 @@ fn next(ctx: &Ctx) -> CmdResult {
 }
 
 fn cooldown(ctx: &Ctx, wanted: &str, until: Option<i64>, clear: bool) -> CmdResult {
+    if let Some(refused) =
+        super::board::store::refuse_inside_agent_run(ctx, "aaf accounts cooldown")
+    {
+        return Ok(refused);
+    }
     let pool = open(ctx)?;
     let clock = SystemClock;
     // Syncing first makes a freshly discovered account addressable.

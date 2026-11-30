@@ -99,6 +99,7 @@ impl World {
                 agent_path: Default::default(),
                 mobile: false,
                 data_dir: self.tmp.path().to_path_buf(),
+                worktrees_dir: std::path::PathBuf::new(),
                 home: PathBuf::from("/fake/home"),
                 owner_github_allowlist: self.owner_github_allowlist.clone(),
             },

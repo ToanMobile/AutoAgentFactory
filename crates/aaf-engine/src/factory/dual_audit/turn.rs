@@ -292,7 +292,7 @@ pub(crate) fn run_reviewer_turn(
                 cfg.min_average_score,
                 cfg.min_criterion_score,
                 mech,
-                &task.spec.acceptance,
+                &spec.acceptance,
                 cfg.max_diff_bytes,
             );
             if attempt == 1 && saw_named_blocker && matches!(res, DualReviewerOutcome::Pass { .. })

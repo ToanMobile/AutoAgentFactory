@@ -123,7 +123,7 @@ _aaf_completions() {{
 
     case "$cmd" in
         init)
-            COMPREPLY=( $(compgen -W "--force --with-skills --hook-host --host --json --help" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--force --with-skills --hook-host --host --commit --json --help" -- "$cur") )
             ;;
         gate)
             COMPREPLY=( $(compgen -W "--scoped --full --release --when-idle --idle-wait-secs --json --help" -- "$cur") )
@@ -135,7 +135,7 @@ _aaf_completions() {{
             COMPREPLY=( $(compgen -W "--all --approval --json --help" -- "$cur") )
             ;;
         board)
-            COMPREPLY=( $(compgen -W "add list show unblock unfreeze rework trace split dep graph approve-plan undo steer import-issues sync-github --json --help" -- "$cur") )
+            COMPREPLY=( $(compgen -W "add adopt list show ready unblock unfreeze rework cancel done trace import-issues sync-github split dep graph approve-plan undo steer --json --help" -- "$cur") )
             ;;
         accounts)
             COMPREPLY=( $(compgen -W "list next cooldown --json --help" -- "$cur") )
@@ -162,7 +162,19 @@ _aaf_completions() {{
             COMPREPLY=( $(compgen -W "bash zsh fish --json --help" -- "$cur") )
             ;;
         run)
-            COMPREPLY=( $(compgen -W "--auto --auto-merge --auto-split --max-parallel --unsandboxed --json --help" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--auto --once --auto-merge --land --max-parallel --auto-split --unsandboxed --detach --stop --accept --priority --scope --json --help" -- "$cur") )
+            ;;
+        setup)
+            COMPREPLY=( $(compgen -W "--hook-host --no-skills --json --help" -- "$cur") )
+            ;;
+        repro)
+            COMPREPLY=( $(compgen -W "--runs --json --help" -- "$cur") )
+            ;;
+        report)
+            COMPREPLY=( $(compgen -W "--since --all --lessons --json --help" -- "$cur") )
+            ;;
+        watchdog)
+            COMPREPLY=( $(compgen -W "--once --dry-run --interval --install-service --uninstall-service --status --json --help" -- "$cur") )
             ;;
         *)
             COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
@@ -203,7 +215,7 @@ _aaf() {{
         args)
             case "${{words[1]}}" in
                 init)
-                    _arguments '--force' '--with-skills' '--hook-host[Hook host]:host:(claude codex gemini antigravity opencode all)' '--json'
+                    _arguments '--force' '--with-skills' '--hook-host[Hook host]:host:(claude codex gemini antigravity opencode all)' '--host[Skill host]:host:(claude agents all)' '--commit' '--json' '--help'
                     ;;
                 gate)
                     _arguments '--scoped' '--full' '--release' '--when-idle' '--idle-wait-secs[Idle wait seconds]:secs:' '--json' '--help'
@@ -215,7 +227,7 @@ _aaf() {{
                     _arguments '--all' '--approval' '--json' '--help'
                     ;;
                 board)
-                    _values 'board subcommand' add list show unblock unfreeze rework trace split dep graph approve-plan undo steer import-issues sync-github
+                    _values 'board subcommand' add adopt list show ready unblock unfreeze rework cancel done trace import-issues sync-github split dep graph approve-plan undo steer
                     ;;
                 accounts)
                     _values 'accounts subcommand' list next cooldown
@@ -240,6 +252,21 @@ _aaf() {{
                     ;;
                 completions)
                     _values 'shell' bash zsh fish
+                    ;;
+                run)
+                    _arguments '--auto' '--once' '--auto-merge' '--land[Landing mode]:mode:(branch pr pr-merge auto)' '--max-parallel[Concurrency]:value:' '--auto-split' '--unsandboxed' '--detach' '--stop' '--accept[Acceptance criterion]:text:' '--priority[Priority]:prio:(P0 P1 P2 P3)' '--scope[Owned path prefix]:path:' '--json' '--help'
+                    ;;
+                setup)
+                    _arguments '--hook-host[Hook hosts]:hosts:' '--no-skills' '--json' '--help'
+                    ;;
+                repro)
+                    _arguments '--runs[Run count]:count:' '--json' '--help'
+                    ;;
+                report)
+                    _arguments '--since[Hours lookback]:hours:' '--all' '--lessons' '--json' '--help'
+                    ;;
+                watchdog)
+                    _arguments '--once' '--dry-run' '--interval[LaunchAgent interval]:secs:' '--install-service' '--uninstall-service' '--status' '--json' '--help'
                     ;;
                 *)
                     _arguments '--json' '--help'
@@ -276,6 +303,8 @@ fn render_fish() -> String {
         r#"complete -c aaf -n '__fish_seen_subcommand_from init' -l force -d 'Overwrite existing config'
 complete -c aaf -n '__fish_seen_subcommand_from init' -l with-skills -d 'Sync bundled skills'
 complete -c aaf -n '__fish_seen_subcommand_from init' -l hook-host -xa 'claude codex gemini antigravity opencode all' -d 'Hook host adapter'
+complete -c aaf -n '__fish_seen_subcommand_from init' -l host -xa 'claude agents all' -d 'Skill host layout'
+complete -c aaf -n '__fish_seen_subcommand_from init' -l commit -d 'Commit init files'
 complete -c aaf -n '__fish_seen_subcommand_from gate' -l scoped -d 'Run scoped gate'
 complete -c aaf -n '__fish_seen_subcommand_from gate' -l full -d 'Run full gate'
 complete -c aaf -n '__fish_seen_subcommand_from gate' -l release -d 'Run release gate'
@@ -286,7 +315,7 @@ complete -c aaf -n '__fish_seen_subcommand_from slot' -l timeout -r -d 'Admissio
 complete -c aaf -n '__fish_seen_subcommand_from slot' -l exec-timeout -r -d 'Execution timeout seconds'
 complete -c aaf -n '__fish_seen_subcommand_from status' -l all -d 'Summarize across all repos'
 complete -c aaf -n '__fish_seen_subcommand_from status' -l approval -d 'Inspect head-lock approval state'
-complete -c aaf -n '__fish_seen_subcommand_from board' -a 'add list show unblock unfreeze rework trace split dep graph approve-plan undo steer import-issues sync-github'
+complete -c aaf -n '__fish_seen_subcommand_from board' -a 'add adopt list show ready unblock unfreeze rework cancel done trace import-issues sync-github split dep graph approve-plan undo steer'
 complete -c aaf -n '__fish_seen_subcommand_from accounts' -a 'list next cooldown'
 complete -c aaf -n '__fish_seen_subcommand_from proof' -a 'record verify show'
 complete -c aaf -n '__fish_seen_subcommand_from skills' -a 'list sync match'
@@ -302,6 +331,30 @@ complete -c aaf -n '__fish_seen_subcommand_from ui' -l all -d 'Aggregate all rep
 complete -c aaf -n '__fish_seen_subcommand_from ui' -l repo -r -d 'Repository path'
 complete -c aaf -n '__fish_seen_subcommand_from telegram' -l once -d 'Run one poll cycle'
 complete -c aaf -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish' -d 'Shell kind'
+complete -c aaf -n '__fish_seen_subcommand_from run' -l auto -d 'Keep running Ready tasks'
+complete -c aaf -n '__fish_seen_subcommand_from run' -l once -d 'Single-pass mode'
+complete -c aaf -n '__fish_seen_subcommand_from run' -l auto-merge -d 'Land clear tasks via merge queue'
+complete -c aaf -n '__fish_seen_subcommand_from run' -l land -xa 'branch pr pr-merge auto' -d 'Landing strategy'
+complete -c aaf -n '__fish_seen_subcommand_from run' -l max-parallel -r -d 'Concurrent runs or auto'
+complete -c aaf -n '__fish_seen_subcommand_from run' -l auto-split -d 'Auto-split Ready root tasks'
+complete -c aaf -n '__fish_seen_subcommand_from run' -l unsandboxed -d 'Run without OS sandbox'
+complete -c aaf -n '__fish_seen_subcommand_from run' -l detach -d 'Run in background'
+complete -c aaf -n '__fish_seen_subcommand_from run' -l stop -d 'Drain and stop running factory'
+complete -c aaf -n '__fish_seen_subcommand_from run' -l accept -r -d 'Inline GOAL acceptance criterion'
+complete -c aaf -n '__fish_seen_subcommand_from run' -l priority -xa 'P0 P1 P2 P3' -d 'Inline GOAL priority'
+complete -c aaf -n '__fish_seen_subcommand_from run' -l scope -r -d 'Inline GOAL scope prefix'
+complete -c aaf -n '__fish_seen_subcommand_from setup' -l hook-host -r -d 'Hook hosts to register'
+complete -c aaf -n '__fish_seen_subcommand_from setup' -l no-skills -d 'Skip bundled skills sync'
+complete -c aaf -n '__fish_seen_subcommand_from repro' -l runs -r -d 'Confirmation run count'
+complete -c aaf -n '__fish_seen_subcommand_from report' -l since -r -d 'Hours lookback'
+complete -c aaf -n '__fish_seen_subcommand_from report' -l all -d 'Aggregate all repositories'
+complete -c aaf -n '__fish_seen_subcommand_from report' -l lessons -d 'Suggest memory rules'
+complete -c aaf -n '__fish_seen_subcommand_from watchdog' -l once -d 'Run one check pass'
+complete -c aaf -n '__fish_seen_subcommand_from watchdog' -l dry-run -d 'Report without mutating'
+complete -c aaf -n '__fish_seen_subcommand_from watchdog' -l interval -r -d 'LaunchAgent interval seconds'
+complete -c aaf -n '__fish_seen_subcommand_from watchdog' -l install-service -d 'Install LaunchAgent'
+complete -c aaf -n '__fish_seen_subcommand_from watchdog' -l uninstall-service -d 'Uninstall LaunchAgent'
+complete -c aaf -n '__fish_seen_subcommand_from watchdog' -l status -d 'Show LaunchAgent status'
 "#,
     );
     out
@@ -365,5 +418,27 @@ mod tests {
             "duplicate in SUBCOMMANDS"
         );
         assert_eq!(comp_cmds, clap_cmds);
+    }
+
+    #[test]
+    fn all_shells_include_every_board_subcommand_from_clap() {
+        use clap::CommandFactory;
+
+        let root = crate::Cli::command();
+        let board = root
+            .get_subcommands()
+            .find(|c| c.get_name() == "board")
+            .expect("board subcommand");
+        let board_subs: Vec<&str> = board.get_subcommands().map(|c| c.get_name()).collect();
+        assert!(!board_subs.is_empty());
+        for shell in [ShellKind::Bash, ShellKind::Zsh, ShellKind::Fish] {
+            let script = render_script(shell);
+            for sub in &board_subs {
+                assert!(
+                    script.contains(sub),
+                    "{shell:?} completions missing `board {sub}`"
+                );
+            }
+        }
     }
 }

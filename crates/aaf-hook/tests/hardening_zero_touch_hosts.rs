@@ -154,6 +154,7 @@ fn clear_release_receipt(repo: &Path) -> Receipt {
             unresolved: Vec::new(),
             findings: Vec::new(),
         },
+        strip_compiler_wrappers: false,
         created_at: 1_700_000_000,
     }
 }

@@ -297,3 +297,24 @@ fn tier_two_itself_may_set_any_gate_value() {
     assert!(cfg.repo.gate.head_lock_globs.is_empty());
     assert!(cfg.warnings.is_empty());
 }
+
+#[test]
+fn run_overlay_max_turns_applies_across_local_and_cli() {
+    let local_cfg = run(
+        "[run]\nmax_turns = 45\n",
+        Some("[run]\nmax_turns = 20\n"),
+        &[],
+        ConfigOverlay::default(),
+    );
+    assert_eq!(local_cfg.repo.run.max_turns, Some(20));
+
+    let mut cli = ConfigOverlay::default();
+    cli.run.max_turns = Some(0);
+    let cli_cfg = run(
+        "[run]\nmax_turns = 45\n",
+        Some("[run]\nmax_turns = 20\n"),
+        &[],
+        cli,
+    );
+    assert_eq!(cli_cfg.repo.run.max_turns, Some(0));
+}

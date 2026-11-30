@@ -54,6 +54,7 @@ fn detect_container_recognizes_docker_podman_kubernetes_containerd_and_none() {
         None
     );
     assert_eq!(detect_container(false, None, Some("   ")), None);
+    assert_eq!(detect_container(false, None, Some("bogus-env")), None);
 }
 
 #[test]

@@ -193,10 +193,10 @@ Scan the `--qr` code from your Mac, tap **Share → Add to Home Screen** on iPho
 | Run agents 100% autonomously | `aaf run --auto` · `aaf run --auto --auto-merge --auto-split` |
 | Open Desktop Cockpit & Studio | `aaf ui --open` |
 | Pair iPhone PWA over Tailscale HTTPS | `aaf ui --install-service --allow-actions --tailscale --qr` |
-| Watch live in terminal | `aaf watch` · `aaf cockpit` |
+| Check live factory status | `aaf status` · `aaf ui` |
 | Run the signed gate myself | `aaf gate` |
 | See metrics, Factory Score & lessons | `aaf report --since 168` · `aaf report --lessons` · `aaf status` |
-| Steer or rework a task | `aaf board steer <id> --note "…"` · `aaf board rework <id>` |
+| Steer or rework a task | `aaf board steer <id> "…"` · `aaf board rework <id>` |
 | Hand a PR opened from chat to the factory | `aaf board adopt <N>` |
 | Unblock a task | `aaf board unblock <id>` |
 | Approve a head-locked change | `aaf approve --reviewer <name>` |
@@ -212,12 +212,11 @@ Add `--json` to any command for machine-readable output
 |---|---|---|
 | 👥 | Multi-account scheduling with rate-limit cooldowns | `aaf accounts` |
 | 📸 | Signed device-screenshot proofs | `aaf proof` |
-| 🧭 | Declarative SOP workflows with crash-safe checkpoints | `aaf sop` |
-| 🔌 | 10 agent CLIs with fallback routing | `aaf executors` |
+| 🔌 | Agent CLIs with fallback routing & MCP audit | `aaf executors` |
 | 📝 | DevKit acceptance handover report (auto-exported to `reports/` on completion) | `aaf handover` |
 | 📱 | Telegram companion & deep-linked "needs you" alerts | `aaf telegram` · `aaf notify` |
 | 🧹 | Clean up old worktrees, snapshots, and merged `aaf/*` branches | `aaf gc` |
-| ⬆️ | Self-update | `aaf upgrade` |
+| ⬆️ | Install / update binary from release script | `scripts/install.sh` |
 
 </details>
 
@@ -228,7 +227,7 @@ What a repository gets when its `.autofactory/config.toml` leaves a key out. The
 | # | Key | What it does | Default |
 |---|---|---|---|
 | 1 | `cross_audit.executor` | Who audits changes to head-locked files. `auto` = the first other provider installed (gemini, codex, claude, opencode); `""` = the agent's own executor, which needs `aaf approve` | `"auto"` |
-| 2 | `run.auto_merge`, `run.max_parallel` | Gate-clear tasks land on their own; parallel agents sized to accounts, CPUs and memory (`0` = automatic) | `true`, `0` |
+| 2 | `run.auto_merge`, `run.max_parallel`, `run.max_turns` | Gate-clear tasks land on their own; parallel agents sized to accounts, CPUs and memory (`0` = automatic); default agent turn cap (`0` = unlimited) | `true`, `0`, `45` |
 | 3 | `aaf run --auto-split` (flag) | Split root tasks into 2–4 parallel subtasks | off |
 | 4 | `pipeline.plan_stage`, `pipeline.plan_debate` | Write a plan before coding; two models debate it | `true`, `true` |
 | 5 | `pipeline.require_plan_approval` | A person approves the plan first | `false` |

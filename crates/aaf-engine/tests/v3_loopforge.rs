@@ -337,6 +337,7 @@ fn pr_body_with_proof_sanitizes_markdown_and_prompt_includes_repo_env() {
                 approval: None,
             },
             store_compliance: StoreComplianceReport::not_applicable(),
+            strip_compiler_wrappers: false,
             created_at: 0,
         },
     };

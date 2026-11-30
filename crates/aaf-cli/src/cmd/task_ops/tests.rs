@@ -279,3 +279,35 @@ fn unblock_and_rework_do_not_touch_an_adopting_task() {
     assert_eq!(db.get_task("t-ad").unwrap(), before);
     assert!(db.events_for_task("t-ad", 10).unwrap().is_empty());
 }
+
+#[test]
+fn unblock_with_steer_after_plan_approval_refuses_auto_approve() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Db::open(&tmp.path().join("aaf.db")).unwrap();
+    let mut task = Task::new_root(
+        "t-steer-plan",
+        "/repo",
+        "Task needing replan after steer",
+        ImmutableSpec {
+            description: "desc".into(),
+            acceptance: vec!["ok".into()],
+        },
+        Priority::P1,
+        10,
+    );
+    task.state = TaskState::Blocked;
+    task.blocked_reason = Some(BlockedReason::NeedsHuman {
+        why: format!("{PLAN_APPROVAL_PREFIX} old plan summary"),
+    });
+    task.context_notes = vec![
+        "plan_approved: old plan summary [plan_contract_hash=abc]".into(),
+        "steer: change architecture to module B".into(),
+    ];
+    db.insert_task(&task).unwrap();
+
+    let out = unblock_task(&db, "t-steer-plan", "aaf board unblock", "human", 20).unwrap();
+    assert!(
+        !out.plan_approved,
+        "unblocking after human steer must force re-planning instead of reusing stale plan"
+    );
+}

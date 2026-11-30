@@ -60,6 +60,7 @@ fn receipt_with_durations(durations: &[u64]) -> Receipt {
             approval: None,
         },
         store_compliance: StoreComplianceReport::not_applicable(),
+        strip_compiler_wrappers: false,
         created_at: 0,
     }
 }
@@ -263,6 +264,7 @@ fn settle_blocks_offline_emulator_without_rework_or_strike_but_reworks_app_prose
             agent_path: Default::default(),
             mobile: false,
             data_dir: tmp.path().to_path_buf(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: tmp.path().to_path_buf(),
             owner_github_allowlist: Vec::new(),
         },
@@ -368,6 +370,7 @@ fn settle_retries_transient_slot_starvation_without_rework_or_strike() {
             agent_path: Default::default(),
             mobile: false,
             data_dir: tmp.path().to_path_buf(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: tmp.path().to_path_buf(),
             owner_github_allowlist: Vec::new(),
         },

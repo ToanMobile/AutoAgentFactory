@@ -73,11 +73,6 @@ eval "$(aaf completions bash)"
 aaf completions fish | source
 ```
 
-```powershell
-# PowerShell ($PROFILE)
-aaf completions powershell | Out-String | Invoke-Expression
-```
-
 ---
 
 ## 3. Set Up Your Repository (one command)
@@ -115,16 +110,9 @@ aaf doctor
 
 ---
 
-## 5. Run Built-In SOP Workflows
+## 5. Queue and Run Tasks
 
-Inspect and run repeatable Standard Operating Procedures (SOPs):
-
-```sh
-aaf sop list
-aaf sop run <sop-name>
-```
-
-Or queue and run individual tasks directly:
+Queue and run tasks directly on the board:
 
 ```sh
 aaf board add \
@@ -170,22 +158,16 @@ Configure `allowed_chat_ids` in `~/.config/autofactory/config.toml` (Tier 1 mach
 
 ---
 
-## 8. Keep `aaf` Up to Date (Fail-Closed Self-Upgrade)
+## 8. Keep `aaf` Up to Date
 
-`aaf upgrade` is **human-only** (refused inside agent runs when `AAF_RUN_ID` is set) and verifies SHA-256 checksums before replacing `aaf` and `aaf-hook` atomically:
+Update `aaf` and `aaf-hook` atomically from the latest release installer or a locked local source build:
 
 ```sh
-# Check whether a newer version exists (read-only)
-aaf upgrade --check
+# Re-run the SHA-256 verified release installer (macOS / Linux)
+curl -fsSL https://raw.githubusercontent.com/hohiep102/AutoAgentFactory/main/scripts/install.sh | sh
 
-# Download and verify SHA-256 without overwriting binaries
-aaf upgrade --dry-run
-
-# Upgrade to the latest verified release
-aaf upgrade
-
-# Pin or roll back to a specific tag
-aaf upgrade --version v0.1.0
+# Or build and install from a checked-out repo
+cargo build --release --locked
 ```
 
 ---

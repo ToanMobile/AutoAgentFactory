@@ -23,7 +23,7 @@ use crate::webhook::WebhookEvent;
 mod audit_rework;
 mod proposer;
 #[cfg(test)]
-pub(crate) use audit_rework::audit_fails_since_reset;
+pub(crate) use audit_rework::{audit_fails_since_reset, is_auto_replan_event};
 pub(crate) use audit_rework::{
     format_sanitized_audit_findings, handle_audit_failure, sanitize_untrusted_close_tag,
 };
@@ -123,7 +123,9 @@ fn prior_same(deps: &Deps, task_id: &str, digest: &str) -> PortResult<u32> {
         .store
         .events_for_task_by_kinds(task_id, &kinds, u32::MAX)?
     {
-        if event.kind == EventKind::ReworkRequested || is_ladder_reset_event(&event) {
+        if (event.kind == EventKind::ReworkRequested && !audit_rework::is_auto_replan_event(&event))
+            || is_ladder_reset_event(&event)
+        {
             break;
         }
         if event.kind != EventKind::UnblockStep {
@@ -164,7 +166,10 @@ fn has_unrecorded_human_unblock(deps: &Deps, task: &Task) -> PortResult<bool> {
         if is_ladder_reset_event(&event) {
             return Ok(true);
         }
-        if event.kind == EventKind::UnblockStep || event.kind == EventKind::ReworkRequested {
+        if event.kind == EventKind::UnblockStep
+            || (event.kind == EventKind::ReworkRequested
+                && !audit_rework::is_auto_replan_event(&event))
+        {
             return Ok(false);
         }
     }
@@ -346,10 +351,7 @@ pub(crate) fn handle_with_opt(
                 signal.merge_conflict_files = files;
             }
             UnblockAction::SpawnSubtasks { plans } => {
-                spawn_subtasks(deps, &task, plans)?;
-                // The new dependencies hold the parent back until every
-                // subtask is done.
-                deps.move_to(task_id, TaskState::Ready, None, &why)?;
+                spawn_subtasks(deps, &task, plans, &why)?;
                 return Ok(Next::Ready);
             }
             UnblockAction::EscalateHuman { why } => {
@@ -402,6 +404,21 @@ fn regate(
     }))
 }
 
+fn strip_line_col_suffix(mut token: &str) -> &str {
+    for _ in 0..2 {
+        if let Some((head, tail)) = token.rsplit_once(':')
+            && !head.is_empty()
+            && !tail.is_empty()
+            && tail.bytes().all(|b| b.is_ascii_digit())
+        {
+            token = head;
+        } else {
+            break;
+        }
+    }
+    token
+}
+
 fn extract_plan_paths(plan: &SubtaskPlan) -> Vec<String> {
     let mut paths = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -409,13 +426,14 @@ fn extract_plan_paths(plan: &SubtaskPlan) -> Vec<String> {
         .title
         .split_whitespace()
         .chain(plan.description.split_whitespace())
+        .chain(plan.acceptance.iter().flat_map(|s| s.split_whitespace()))
     {
-        let trimmed = token.trim_matches(|c: char| {
+        let trimmed = strip_line_col_suffix(token.trim_matches(|c: char| {
             matches!(
                 c,
                 '`' | '\'' | '"' | ',' | ';' | ':' | '(' | ')' | '[' | ']' | '.'
             )
-        });
+        }));
         if trimmed.contains('/')
             && trimmed.contains('.')
             && !trimmed.starts_with("http")
@@ -469,12 +487,21 @@ fn can_narrow_subtask_scopes(
         && per_plan_paths.iter().all(|p| !p.is_empty())
 }
 
-fn spawn_subtasks(deps: &Deps, parent: &Task, plans: Vec<SubtaskPlan>) -> PortResult<()> {
+fn spawn_subtasks(
+    deps: &Deps,
+    parent: &Task,
+    plans: Vec<SubtaskPlan>,
+    parent_why: &str,
+) -> PortResult<()> {
     let existing = deps.store.children_of(&parent.id)?.len();
     let per_plan_paths: Vec<Vec<String>> = plans.iter().map(extract_plan_paths).collect();
     let chain_sequentially = plans_share_files(parent, &per_plan_paths);
     let can_narrow_scopes = can_narrow_subtask_scopes(parent, &per_plan_paths, chain_sequentially);
+    let mut children = Vec::with_capacity(plans.len());
+    let mut dep_edges = Vec::new();
+    let mut events = Vec::with_capacity(plans.len());
     let mut prev_id: Option<String> = None;
+    let now = deps.now();
     for (index, plan) in plans.into_iter().enumerate() {
         let mut id = format!("{}-s{}", parent.id, existing + index + 1);
         if validate_task_id(&id).is_err() {
@@ -485,23 +512,28 @@ fn spawn_subtasks(deps: &Deps, parent: &Task, plans: Vec<SubtaskPlan>) -> PortRe
             description: plan.description,
             acceptance: plan.acceptance,
         };
-        let mut child = Task::new_subtask(id, parent, plan.title, spec, deps.now())
+        let mut child = Task::new_subtask(id, parent, plan.title, spec, now)
             .map_err(|e| aaf_domain::ports::PortError::Invalid(e.to_string()))?;
         if can_narrow_scopes {
             child.scope_paths = per_plan_paths[index].clone();
         }
-        deps.store.insert_task(&child)?;
-        deps.store.add_dep(&parent.id, &child.id)?;
+        dep_edges.push((parent.id.clone(), child.id.clone()));
         if chain_sequentially && let Some(ref prev) = prev_id {
-            deps.store.add_dep(&child.id, prev)?;
+            dep_edges.push((child.id.clone(), prev.clone()));
         }
         prev_id = Some(child.id.clone());
-        deps.emit(
-            EventKind::TaskCreated,
-            &child.id,
-            json!({ "parent": parent.id, "title": child.title }),
-        )?;
+        events.push(
+            FactoryEvent::new(
+                EventKind::TaskCreated,
+                json!({ "parent": parent.id, "title": child.title }).to_string(),
+                now,
+            )
+            .for_task(&child.id),
+        );
+        children.push(child);
     }
+    deps.store
+        .spawn_subtasks_atomic(&parent.id, &children, &dep_edges, &events, parent_why, now)?;
     let _ = ensure_budget(deps, &parent.root_id)?;
     Ok(())
 }
@@ -572,11 +604,10 @@ fn block_clean_no_change(
     reason: &BlockedReason,
     why: &str,
 ) -> PortResult<()> {
-    use aaf_domain::ports::META_CONSECUTIVE_NO_CHANGE_ROOTS;
-
+    let key = crate::unblocker::repo_no_change_roots_key(&deps.settings.repo_root);
     let mut roots: Vec<String> = deps
         .store
-        .get_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS)?
+        .get_meta(&key)?
         .unwrap_or_default()
         .split(',')
         .map(str::trim)
@@ -596,8 +627,7 @@ fn block_clean_no_change(
         if roots.len() > threshold_usize {
             roots.drain(0..roots.len() - threshold_usize);
         }
-        deps.store
-            .set_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS, &roots.join(","))?;
+        deps.store.set_meta(&key, &roots.join(","))?;
     }
     let already_frozen = ladder(deps).is_repo_frozen(&deps.settings.repo_root)?;
     let trips_freeze = !already_frozen && roots.len() >= threshold_usize;
@@ -612,6 +642,7 @@ fn block_clean_no_change(
                 break;
             }
         }
+        deps.store.set_meta(&key, "")?;
     }
     Ok(())
 }
@@ -723,5 +754,96 @@ mod tests {
         .collect();
         assert!(!plans_share_files(&parent, &inside_paths));
         assert!(can_narrow_subtask_scopes(&parent, &inside_paths, false));
+    }
+
+    #[test]
+    fn extract_plan_paths_scans_acceptance_and_strips_line_col_suffixes() {
+        let plan = SubtaskPlan {
+            title: "Fix src/parser.rs:12:4 error".to_string(),
+            description: "Refactor crates/core/lib.rs:88 and keep clean".to_string(),
+            acceptance: vec!["Add regression test in tests/parser_tests.rs:42".to_string()],
+        };
+        assert_eq!(
+            extract_plan_paths(&plan),
+            vec![
+                "src/parser.rs".to_string(),
+                "crates/core/lib.rs".to_string(),
+                "tests/parser_tests.rs".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn spawn_subtasks_atomic_rolls_back_on_cycle_and_commits_atomically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&tmp.path().join("aaf.db")).unwrap();
+        let mut parent = Task::new_root(
+            "p1",
+            "/repo",
+            "Parent",
+            ImmutableSpec {
+                description: "p".into(),
+                acceptance: vec!["ok".into()],
+            },
+            Priority::P1,
+            1,
+        );
+        parent.state = TaskState::Gating;
+        aaf_domain::ports::TaskStore::insert_task(&db, &parent).unwrap();
+        let child = Task::new_subtask(
+            "p1-s1",
+            &parent,
+            "Child 1",
+            ImmutableSpec {
+                description: "c".into(),
+                acceptance: vec!["ok".into()],
+            },
+            2,
+        )
+        .unwrap();
+        let cyclic_deps = vec![
+            ("p1".to_string(), "p1-s1".to_string()),
+            ("p1-s1".to_string(), "p1".to_string()),
+        ];
+        let err = aaf_domain::ports::TaskStore::get_task(&db, "p1").unwrap();
+        assert_eq!(err.state, TaskState::Gating);
+        assert!(
+            db.spawn_subtasks_atomic(
+                "p1",
+                std::slice::from_ref(&child),
+                &cyclic_deps,
+                &[],
+                "t4",
+                3
+            )
+            .is_err()
+        );
+        assert!(
+            aaf_domain::ports::TaskStore::children_of(&db, "p1")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            aaf_domain::ports::TaskStore::get_task(&db, "p1")
+                .unwrap()
+                .state,
+            TaskState::Gating
+        );
+
+        let ok_deps = vec![("p1".to_string(), "p1-s1".to_string())];
+        db.spawn_subtasks_atomic("p1", &[child], &ok_deps, &[], "t4 split", 4)
+            .unwrap();
+        assert_eq!(
+            aaf_domain::ports::TaskStore::children_of(&db, "p1")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            aaf_domain::ports::TaskStore::get_task(&db, "p1")
+                .unwrap()
+                .state,
+            TaskState::Ready
+        );
     }
 }

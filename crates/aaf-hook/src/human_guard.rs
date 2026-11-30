@@ -133,10 +133,11 @@ pub fn names_action_in(tokens: &[&str], in_factory_run: bool) -> bool {
             || (first == "proof" && !matches!(second, "verify" | "show" | "list"))
             || (first == "skills" && is_dynamic_word(second))
             || (first == "memory" && is_dynamic_word(second))
+            || (first == "accounts" && is_dynamic_word(second))
             || (first == "board"
                 && (matches!(
                     second,
-                    "unblock" | "unfreeze" | "approve-plan" | "undo" | "steer"
+                    "unblock" | "unfreeze" | "approve-plan" | "undo" | "steer" | "done"
                 ) || is_dynamic_word(second)))
     });
     if has_tier_a_pair {
@@ -186,9 +187,14 @@ pub fn names_action_in(tokens: &[&str], in_factory_run: bool) -> bool {
     // Tier-B subcommand pairs: refused only inside factory worker runs.
     non_flags.windows(2).any(|pair| {
         let (first, second) = (pair[0], pair[1]);
-        (fold_name(first) == "aaf" && matches!(second, "run" | "init" | "plan" | "gc" | "watchdog"))
+        (fold_name(first) == "aaf"
+            && matches!(
+                second,
+                "run" | "init" | "plan" | "gc" | "watchdog" | "setup" | "repro"
+            ))
             || (first == "sop" && matches!(second, "run" | "init"))
             || (first == "skills" && second == "sync")
+            || (first == "accounts" && second == "cooldown")
             || (first == "memory" && matches!(second, "add" | "prune"))
             || (first == "board"
                 && matches!(
@@ -196,6 +202,7 @@ pub fn names_action_in(tokens: &[&str], in_factory_run: bool) -> bool {
                     "add"
                         | "ready"
                         | "rework"
+                        | "cancel"
                         | "adopt"
                         | "import-issues"
                         | "sync-github"
@@ -386,6 +393,8 @@ fn action(args: &[String], certain: bool, in_factory_run: bool) -> Option<&'stat
             }
         }
         "plan" => in_factory_run.then_some("plan"),
+        "setup" => in_factory_run.then_some("setup"),
+        "repro" => in_factory_run.then_some("repro"),
         "gc" => {
             if in_factory_run {
                 Some("gc")
@@ -468,6 +477,14 @@ fn action(args: &[String], certain: bool, in_factory_run: bool) -> Option<&'stat
                 _ => None,
             }
         }
+        "accounts" => {
+            let (sub2, _) = first_positional(rest)?;
+            match sub2 {
+                "cooldown" => in_factory_run.then_some("accounts cooldown"),
+                sub2 if unknown(sub2) => Some("accounts <action chosen at run time>"),
+                _ => None,
+            }
+        }
         "board" => {
             let (sub2, rest2) = first_positional(rest)?;
             match sub2 {
@@ -477,6 +494,7 @@ fn action(args: &[String], certain: bool, in_factory_run: bool) -> Option<&'stat
                 "approve-plan" => Some("board approve-plan"),
                 "undo" => Some("board undo"),
                 "steer" => Some("board steer"),
+                "done" => Some("board done"),
                 // Tier-B board actions: refused inside factory runs; `add` also
                 // blocks `--repro-cmd` / `--repro-arg` interactively.
                 "add" => {
@@ -490,6 +508,7 @@ fn action(args: &[String], certain: bool, in_factory_run: bool) -> Option<&'stat
                 }
                 "ready" => in_factory_run.then_some("board ready"),
                 "rework" => in_factory_run.then_some("board rework"),
+                "cancel" => in_factory_run.then_some("board cancel"),
                 "adopt" => in_factory_run.then_some("board adopt"),
                 "import-issues" => in_factory_run.then_some("board import-issues"),
                 "sync-github" => in_factory_run.then_some("board sync-github"),

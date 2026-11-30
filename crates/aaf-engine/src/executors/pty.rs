@@ -317,18 +317,18 @@ fn drain(
     let mut repeat_count: usize = 0;
     loop {
         let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             // macOS reports the closed slave as EIO rather than a clean EOF;
             // either way there is nothing more to read.
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
+            Err(_) => break,
         };
         let chunk = &buf[..n];
         tail.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(chunk);
-        if let Ok(mut guard) = last_activity.lock() {
-            *guard = Instant::now();
-        }
+        *last_activity.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
         for &byte in chunk {
             if byte == b'\n' {
                 if !line_overflowed {

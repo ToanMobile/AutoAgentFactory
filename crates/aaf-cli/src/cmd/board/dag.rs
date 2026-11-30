@@ -59,6 +59,12 @@ pub fn dep_add(task_id: &str, blocked_by: &str, ctx: &Ctx) -> CmdResult {
     let db = open_db(ctx)?;
     let task = db.get_task(task_id).map_err(port)?;
     let blocker = db.get_task(blocked_by).map_err(port)?;
+    if matches!(blocker.state, TaskState::Adopting | TaskState::Cancelled) {
+        return Err(CmdError::new(format!(
+            "cannot add dependency on {} task {blocked_by}",
+            blocker.state.as_str()
+        )));
+    }
     if task.repo_root != blocker.repo_root {
         return Err(CmdError::new(format!(
             "cannot add cross-repo dependency: {task_id} belongs to {} but {blocked_by} belongs to {}",

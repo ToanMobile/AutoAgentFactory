@@ -33,6 +33,7 @@ fn receipt(repo_root: &Path) -> Receipt {
             approval: None,
         },
         store_compliance: StoreComplianceReport::from_findings(Vec::new(), Vec::new()),
+        strip_compiler_wrappers: false,
         created_at: 1,
     }
 }

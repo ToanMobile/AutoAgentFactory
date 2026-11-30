@@ -7,12 +7,14 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const CACHE_DOMAIN: &str = "oracle_control_pass\0";
 const CACHE_TTL_SECS: i64 = 6 * 3600;
+static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Serialize, Deserialize)]
 struct ControlCacheEntry {
@@ -35,15 +37,17 @@ fn feed_field(hasher: &mut Sha256, bytes: &[u8]) {
 pub(super) fn compute_key(
     repo_id: &str,
     base_sha: &str,
+    gate_mode: &str,
     command: &str,
     env_remove: &[&str],
     control_changed: &BTreeSet<String>,
     control_files: &BTreeSet<String>,
 ) -> String {
     let mut hasher = Sha256::new();
-    feed_field(&mut hasher, b"oracle_control_v1");
+    feed_field(&mut hasher, b"oracle_control_v2");
     feed_field(&mut hasher, repo_id.as_bytes());
     feed_field(&mut hasher, base_sha.as_bytes());
+    feed_field(&mut hasher, gate_mode.as_bytes());
     feed_field(&mut hasher, command.as_bytes());
     let mut sorted_env: Vec<&str> = env_remove.to_vec();
     sorted_env.sort_unstable();
@@ -108,7 +112,8 @@ pub(super) fn write_pass(data_dir: &Path, key_hex: &str, now: i64) {
     {
         return;
     }
-    let tmp = dest.with_extension(format!("tmp.{}", std::process::id()));
+    let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dest.with_extension(format!("tmp.{}.{seq}", std::process::id()));
     let Ok(mut file) = aaf_fp::fs_private::open_file(&tmp) else {
         return;
     };
@@ -174,9 +179,11 @@ mod tests {
         let dir = tempdir().unwrap();
         let changed = BTreeSet::from(["src/lib.rs".to_string()]);
         let files = BTreeSet::from(["tests/t.sh".to_string()]);
-        let k1 = compute_key("r1", "sha1", "cargo test", &[], &changed, &files);
-        let k2 = compute_key("r1", "sha2", "cargo test", &[], &changed, &files);
+        let k1 = compute_key("r1", "sha1", "scoped", "cargo test", &[], &changed, &files);
+        let k2 = compute_key("r1", "sha2", "scoped", "cargo test", &[], &changed, &files);
+        let k3 = compute_key("r1", "sha1", "full", "cargo test", &[], &changed, &files);
         assert_ne!(k1, k2);
+        assert_ne!(k1, k3);
         assert!(!is_fresh_pass(dir.path(), &k1, 1_000));
 
         write_pass(dir.path(), &k1, 1_000);

@@ -14,8 +14,8 @@ use aaf_domain::prompt_fence::normalize_repo_path;
 use super::SCOPE_HARD_PREFIX;
 use super::conformance_rules::{
     control_plane_globset, custom_hard_lock_globset, has_invisible_or_control_char,
-    is_allowlisted_lockfile_or_root_generated, is_hard_security_path, is_in_dedicated_test_dir,
-    is_invisible_or_control, path_in_scope,
+    is_allowlisted_lockfile_only, is_allowlisted_lockfile_or_root_generated, is_hard_security_path,
+    is_in_dedicated_test_dir, is_invisible_or_control, path_in_scope,
 };
 use crate::cross_audit::diff_hunks::parse_diff_hunks;
 use crate::cross_audit::prompt::neutralise;
@@ -120,6 +120,15 @@ pub fn analyze_plan_conformance(
         .iter()
         .filter_map(|p| parent_dir(p).map(str::to_string))
         .collect();
+    let planned_mod_stems: BTreeSet<String> = planned_lower
+        .iter()
+        .filter_map(|p| {
+            p.strip_suffix("/mod.rs")
+                .or_else(|| p.strip_suffix(".rs"))
+                .filter(|s| !s.is_empty() && *s != "src")
+                .map(str::to_string)
+        })
+        .collect();
     let diff_lower: BTreeSet<String> = diff_files
         .iter()
         .filter(|(_, (_, inv))| !*inv)
@@ -150,8 +159,17 @@ pub fn analyze_plan_conformance(
         let locked_or_agent_config = invalid_path
             || control_plane_globset().is_none_or(|set| set.is_match(&path))
             || matches_custom;
+        let path_lower = path.to_ascii_lowercase();
         let same_dir_as_planned = !invalid_path
-            && parent_dir(&path.to_ascii_lowercase()).is_some_and(|dir| planned_dirs.contains(dir));
+            && (parent_dir(&path_lower).is_some_and(|dir| planned_dirs.contains(dir))
+                || (path_lower.ends_with(".rs")
+                    && (planned_mod_stems.iter().any(|stem| {
+                        path_lower
+                            .strip_prefix(stem.as_str())
+                            .is_some_and(|rest| rest.starts_with('/'))
+                    }) || path_lower
+                        .strip_suffix(".rs")
+                        .is_some_and(|stem| planned_dirs.contains(stem)))));
         let check_filename_only = same_dir_as_planned && !out_of_task_scope;
         let high_risk = locked_or_agent_config
             || (!is_lockfile_or_generated && is_hard_security_path(&path, check_filename_only));
@@ -268,12 +286,14 @@ pub fn deterministic_scope_violations(conf: &PlanConformance) -> Vec<ReviewIssue
         } else if f.locked_or_agent_config {
             reasons.push("matches agent-config, runner-config, or security control-plane path");
         }
-        if !f.invalid_path && !f.is_doc && !f.is_lockfile_or_generated {
+        if !f.invalid_path && !f.is_doc {
+            let allowlisted_lockfile = is_allowlisted_lockfile_only(&f.path);
             let dedicated_test = f.is_test && is_in_dedicated_test_dir(&f.path);
-            if f.out_of_task_scope && !dedicated_test {
+            if !allowlisted_lockfile && f.out_of_task_scope && !dedicated_test {
                 reasons.push("outside task scope_paths");
             }
-            if !f.is_test && f.high_risk && !f.locked_or_agent_config {
+            if !f.is_lockfile_or_generated && !f.is_test && f.high_risk && !f.locked_or_agent_config
+            {
                 reasons.push("touches unplanned high-risk security/sandbox code");
             }
         }

@@ -348,7 +348,7 @@ pub fn merge_pr_with_check(
             fetch_base_and_pr(&req.repo_root, &req.remote, &pr, &req.expect_head)?;
         let trusted_cfg =
             load_trusted_base_config(&req.repo_root, &base_sha, req.global_config.as_ref())?;
-        let (receipt, mut pending_lock) = match verify_merged_tree(
+        let (receipt, pending_lock) = match verify_merged_tree(
             req,
             &common_id,
             &base_sha,
@@ -412,21 +412,11 @@ pub fn merge_pr_with_check(
             pr = pr_now;
             continue;
         } else {
-            let cfg_now =
-                load_trusted_base_config(&req.repo_root, &base_now, req.global_config.as_ref())?;
-            match verify_merged_tree(
-                req, &common_id, &base_now, &head_now, &cfg_now, clock, &throttle,
-            )? {
-                VerifyOutcome::Clear(r) => {
-                    pending_lock = false;
-                    (*r, cfg_now)
-                }
-                VerifyOutcome::PendingHeadLock(r) => {
-                    pending_lock = true;
-                    (*r, cfg_now)
-                }
-                VerifyOutcome::Blocked(outcome) => return Ok((outcome, None)),
-            }
+            let reason = format!(
+                "base branch `{}` kept advancing during merge verification ({MAX_OPTIMISTIC_RETRIES} retries exhausted)",
+                pr_now.base_ref_name
+            );
+            return Ok((blocked("base_moved", reason, None), None));
         };
         if pending_lock {
             // Only `dry_run` can get here (see `verify_merged_tree`).

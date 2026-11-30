@@ -20,8 +20,16 @@ fn ro_cache_safe_subdirs(path: &Path, canon: &Path) -> Option<&'static [&'static
         .or_else(|| canon.file_name())
         .and_then(|n| n.to_str())?;
     match name {
-        ".gradle" => Some(&["caches", "wrapper", "daemon"]),
-        ".cargo" => Some(&["registry", "git"]),
+        ".gradle" => Some(&[
+            "caches",
+            "wrapper",
+            "daemon",
+            "native",
+            "notifications",
+            "jdks",
+            "kotlin-dsl",
+        ]),
+        ".cargo" => Some(&["registry", "git", ".package-cache", ".package-cache-mutate"]),
         ".m2" => Some(&["repository"]),
         ".pub-cache" => Some(&["hosted", "git"]),
         ".android" => Some(&["cache", "build-cache"]),

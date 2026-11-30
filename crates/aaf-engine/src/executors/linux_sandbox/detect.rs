@@ -48,15 +48,15 @@ pub fn detect_container(
         return Some("docker");
     }
     if let Some(trimmed) = env_container.map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(match trimmed.to_ascii_lowercase().as_str() {
-            "podman" => "podman",
-            "docker" => "docker",
-            "oci" => "oci",
-            "lxc" | "lxd" => "lxc",
-            "kubepods" | "kubernetes" => "kubernetes",
-            "containerd" => "containerd",
-            _ => "container",
-        });
+        match trimmed.to_ascii_lowercase().as_str() {
+            "podman" => return Some("podman"),
+            "docker" => return Some("docker"),
+            "oci" => return Some("oci"),
+            "lxc" | "lxd" => return Some("lxc"),
+            "kubepods" | "kubernetes" => return Some("kubernetes"),
+            "containerd" => return Some("containerd"),
+            _ => {}
+        }
     }
     if let Some(lower) = cgroup_text.map(str::to_ascii_lowercase) {
         const MARKERS: [(&str, &str); 6] = [
@@ -162,19 +162,25 @@ pub fn probe_bwrap(bwrap_bin: &Path) -> Result<(), String> {
 }
 
 fn read_host_container() -> Option<&'static str> {
+    let has_dockerenv = Path::new("/.dockerenv").exists();
+    let has_containerenv = Path::new("/run/.containerenv").exists();
     let cgroup_text = std::fs::read_to_string("/proc/1/cgroup")
         .or_else(|_| std::fs::read_to_string("/proc/self/cgroup"))
         .ok();
-    let env_container = std::env::var("container")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| {
-            Path::new("/run/.containerenv")
-                .exists()
-                .then(|| "podman".into())
-        });
+    // Only honor `container` env when running alongside real Linux runtime markers
+    // so setting `container=docker` on an unconfined desktop/server host cannot
+    // silently bypass Bubblewrap confinement.
+    let has_cgroup_markers = cgroup_text.is_some();
+    let env_container = if has_dockerenv || has_containerenv || has_cgroup_markers {
+        std::env::var("container")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| has_containerenv.then(|| "podman".into()))
+    } else {
+        None
+    };
     detect_container(
-        Path::new("/.dockerenv").exists(),
+        has_dockerenv,
         cgroup_text.as_deref(),
         env_container.as_deref(),
     )

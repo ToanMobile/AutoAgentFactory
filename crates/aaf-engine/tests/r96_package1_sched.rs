@@ -322,6 +322,7 @@ impl World {
             agent_path: Default::default(),
             mobile: false,
             data_dir: dir.clone(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: dir,
             owner_github_allowlist: Vec::new(),
         };

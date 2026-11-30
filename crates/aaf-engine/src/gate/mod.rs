@@ -202,23 +202,10 @@ pub fn run_gate_with_options(
         base_sha: base.sha.as_deref(),
         config_hash: &cfg_hash,
         alt_config_hash: alt_config_hash.as_deref(),
+        strip_compiler_wrappers: opts.strip_compiler_wrappers,
         mode,
     };
-    // A file behind an index flag does not move the fingerprint, so an
-    // earlier `Clear` receipt for this tree proves nothing about it.
-    // Adopt runs (either flag) never answer from, or publish, a stored receipt.
     let no_reuse = opts.no_receipt_reuse || opts.run_commands_despite_head_lock;
-    if hidden.is_empty()
-        && pre_proof_err.is_none()
-        && !no_reuse
-        && let Some(receipt) = reuse::reusable_receipt(data_dir, &key, &asked)
-    {
-        return Ok(GateRun {
-            receipt,
-            reused: true,
-            unconfined: None,
-        });
-    }
     let head_sha = base.head_sha;
     let require_independent =
         cfg.cross_audit.require_different_provider || opts.require_independent_approval;
@@ -274,12 +261,12 @@ pub fn run_gate_with_options(
         store = crate::store_compliance::scope_to_diff(store, &changed_paths);
     }
     let proof_needed = crate::proof::proof_triggered(&cfg.proof, &changed_paths);
-    if !proof_needed
-        && pre_proof_err.is_some()
-        && hidden.is_empty()
+    if hidden.is_empty()
+        && (!proof_needed || pre_proof_err.is_none())
         && head_lock.status != aaf_domain::gate::LockStatus::Blocked
         && !no_reuse
         && let Some(receipt) = reuse::reusable_receipt(data_dir, &key, &asked)
+        && receipt.head_lock.lock_fp == head_lock.lock_fp
     {
         return Ok(GateRun {
             receipt,
@@ -505,6 +492,7 @@ pub fn run_gate_with_options(
         suppressions: statics.suppressions,
         head_lock,
         store_compliance: store,
+        strip_compiler_wrappers: opts.strip_compiler_wrappers,
         created_at: clock.now(),
     };
     let write_common = !no_reuse

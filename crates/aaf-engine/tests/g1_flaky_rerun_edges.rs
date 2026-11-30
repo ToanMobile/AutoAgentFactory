@@ -60,6 +60,7 @@ fn base_test_receipt() -> Receipt {
             approval: None,
         },
         store_compliance: StoreComplianceReport::not_applicable(),
+        strip_compiler_wrappers: false,
         created_at: 1,
     }
 }
@@ -337,6 +338,7 @@ fn run_once_with_gate(
             agent_path: Default::default(),
             mobile: false,
             data_dir: tmp.path().to_path_buf(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: tmp.path().to_path_buf(),
             owner_github_allowlist: Vec::new(),
         },

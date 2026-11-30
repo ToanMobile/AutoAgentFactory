@@ -427,6 +427,7 @@ impl GateRunner for TimedGate {
                 approval: None,
             },
             store_compliance: StoreComplianceReport::not_applicable(),
+            strip_compiler_wrappers: false,
             created_at: 1_000,
         })
     }
@@ -490,6 +491,7 @@ fn finish_gate_payload_records_total_command_duration_ms() {
         settings: Settings {
             repo_root: repo_str,
             data_dir: data_dir.clone(),
+            worktrees_dir: std::path::PathBuf::new(),
             home: dir.path().to_path_buf(),
             repo: repo_cfg,
             max_parallel: 1,

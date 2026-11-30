@@ -182,6 +182,7 @@ fn devkit_html_and_markdown_render_b10_root_cause_qa_suite_golden_csp_xss_and_pr
             approval: None,
         },
         store_compliance: StoreComplianceReport::not_applicable(),
+        strip_compiler_wrappers: false,
         created_at: 1_700_000_600,
     };
 

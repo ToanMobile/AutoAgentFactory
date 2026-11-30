@@ -44,6 +44,7 @@ fn exhausted_switch_parks_with_deadline_and_unparks_while_busy() {
             agent_path: Default::default(),
             mobile: false,
             data_dir,
+            worktrees_dir: std::path::PathBuf::new(),
             home: PathBuf::from("/fake/home"),
             owner_github_allowlist: Vec::new(),
         },

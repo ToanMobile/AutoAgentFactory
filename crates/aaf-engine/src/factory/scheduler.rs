@@ -378,7 +378,15 @@ impl<'a> Scheduler<'a> {
                 .deps
                 .store
                 .wake_due_blocked_tasks(&self.deps.settings.repo_root, self.deps.now())?;
-            self.sweep_review(false)?;
+            if self
+                .state
+                .last_review_sweep
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(30))
+            {
+                self.sweep_review(false)?;
+                self.state.last_review_sweep = Some(Instant::now());
+                self.state.last_review_sweep_now = Some(self.deps.now());
+            }
             let cpus = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
             let _ = crate::throttle::slots::reap_dead_system_slots(
                 &self.deps.settings.data_dir,
@@ -392,7 +400,11 @@ impl<'a> Scheduler<'a> {
                 && !self.deps.settings.data_dir.as_os_str().is_empty()
                 && self.deps.settings.data_dir.join("aaf.db").is_file()
             {
-                let worktrees_dir = self.deps.settings.data_dir.join("worktrees");
+                let worktrees_dir = if self.deps.settings.worktrees_dir.as_os_str().is_empty() {
+                    self.deps.settings.data_dir.join("worktrees")
+                } else {
+                    self.deps.settings.worktrees_dir.clone()
+                };
                 let _ = crate::gc::active_disk_guard_sweep(
                     std::path::Path::new(&self.deps.settings.repo_root),
                     &self.deps.settings.data_dir,
@@ -401,8 +413,6 @@ impl<'a> Scheduler<'a> {
                 );
                 self.state.last_disk_sweep = Some(Instant::now());
             }
-            self.state.last_review_sweep = Some(Instant::now());
-            self.state.last_review_sweep_now = Some(self.deps.now());
         }
     }
 
