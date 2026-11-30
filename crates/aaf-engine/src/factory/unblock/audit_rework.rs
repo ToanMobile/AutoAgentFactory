@@ -179,7 +179,9 @@ fn has_repeated_ac_finding(deps: &Deps, task_id: &str, findings: &[&Finding]) ->
         let Ok(p) = serde_json::from_str::<serde_json::Value>(&event.payload_json) else {
             continue;
         };
-        if p.get("reused_from").is_some_and(|v| !v.is_null()) {
+        if p["phase"].as_str() != Some("post_gate")
+            || p.get("reused_from").is_some_and(|v| !v.is_null())
+        {
             continue;
         }
         let is_fail = p["verdict"]
@@ -209,10 +211,21 @@ fn has_repeated_ac_finding(deps: &Deps, task_id: &str, findings: &[&Finding]) ->
         for note in &fresh.context_notes[start..] {
             if note.starts_with("audit_rework:") {
                 let upper = note.to_ascii_uppercase();
-                if current_acs
-                    .iter()
-                    .any(|ac| upper.contains(&format!("{ac}:")))
-                {
+                let bytes = upper.as_bytes();
+                if current_acs.iter().any(|ac| {
+                    let needle = format!("{ac}:");
+                    let mut pos = 0;
+                    while let Some(idx) = upper[pos..].find(&needle) {
+                        let abs = pos + idx;
+                        let before_ok = abs == 0
+                            || (!bytes[abs - 1].is_ascii_alphanumeric() && bytes[abs - 1] != b'_');
+                        if before_ok {
+                            return true;
+                        }
+                        pos = abs + 1;
+                    }
+                    false
+                }) {
                     return Ok(true);
                 }
             }

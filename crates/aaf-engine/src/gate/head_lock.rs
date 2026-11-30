@@ -108,6 +108,22 @@ pub fn is_locked_control_plane_path(norm_path: &str, head_lock_globs: &[String])
     build_control_plane_set(&custom).is_none_or(|set| set.is_match(norm_path))
 }
 
+/// True when `explicit_scope` directly authorizes a locked control-plane path `norm_path`:
+/// either an exact file match (`norm_path == s`) or a locked directory prefix
+/// (`norm_path` starts with `"{s}/"` AND `s` itself is a locked control-plane directory,
+/// e.g. `.github/workflows` or `.claude`, never a broad ancestor like `crates/foo`).
+pub fn is_locked_path_authorized_by_scope(
+    norm_path: &str,
+    explicit_scope: &[String],
+    head_lock_globs: &[String],
+) -> bool {
+    explicit_scope.iter().any(|s| {
+        norm_path == s
+            || (norm_path.starts_with(&format!("{s}/"))
+                && is_locked_control_plane_path(&format!("{s}/__probe__"), head_lock_globs))
+    })
+}
+
 fn glob_set(globs: &[String], case_insensitive: bool) -> Result<GlobSet, GateError> {
     let mut builder = GlobSetBuilder::new();
     for glob in globs {

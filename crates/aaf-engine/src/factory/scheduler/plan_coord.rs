@@ -129,9 +129,18 @@ impl<'a> Scheduler<'a> {
             }
         }
         // All participating challengers already persisted valid partial critiques:
-        // finalize immediately with 0 extra LLM turns.
+        // transition Ready -> Running first (R3-CONC-2) so finalization's Running -> Ready/Blocked
+        // move is always legal, then finalize immediately with 0 extra LLM turns.
         if missing.is_empty() {
             let task = board.candidates.remove(idx);
+            self.deps.move_to(
+                &task.id,
+                TaskState::Running,
+                None,
+                &format!("plan debate parallel challengers finalize round {round}"),
+            )?;
+            self.parked.remove(&task.id);
+            self.summary.requeued.retain(|id| id != &task.id);
             self.finish_parallel_plan_round(&task.id, round, &plan, &plan_hash, &critiques, &[]);
             return Ok(true);
         }

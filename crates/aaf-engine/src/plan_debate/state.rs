@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::MAX_CONSECUTIVE_TURN_FAILS;
+pub use super::merge::merge_critiques;
+use super::merge::{merge_duplicate_issue, namespaced_issue_id};
 use super::schema::{canonical_plan_hash, normalize_repo_path};
 use crate::gate::changes::Change;
 use crate::gate::docs_fast;
@@ -95,7 +97,13 @@ pub fn is_human_unblock_event(event: &FactoryEvent) -> bool {
     {
         return false;
     }
-    if p["from"].as_str().is_some_and(|from| from != "blocked") {
+    if p["from"].as_str().is_some_and(|from| from != "blocked")
+        || p["by"].as_str().is_some_and(|b| {
+            b.eq_ignore_ascii_case("factory")
+                || b.eq_ignore_ascii_case("system")
+                || b.eq_ignore_ascii_case("auto")
+        })
+    {
         return false;
     }
     let why_is_unblock = p["why"].as_str().is_some_and(|w| {
@@ -409,19 +417,30 @@ fn check_plan_structure(
         .iter()
         .filter_map(|p| normalize_repo_path(p).ok())
         .collect();
-    for change in &plan.files_to_change {
-        if let Ok(norm) = normalize_repo_path(&change.path)
-            && !explicit_scope
+    let planned_mutable = plan
+        .files_to_change
+        .iter()
+        .map(|c| ("files_to_change", c.path.as_str()))
+        .chain(
+            plan.red_green_tests
                 .iter()
-                .any(|s| norm == *s || norm.starts_with(&format!("{s}/")))
+                .filter(|t| !t.existing_unchanged)
+                .map(|t| ("red_green_tests", t.test_path.as_str())),
+        );
+    for (field, raw_path) in planned_mutable {
+        if let Ok(norm) = normalize_repo_path(raw_path)
+            && !crate::gate::head_lock::is_locked_path_authorized_by_scope(
+                &norm,
+                &explicit_scope,
+                &cfg.gate.head_lock_globs,
+            )
             && crate::gate::head_lock::is_locked_control_plane_path(
                 &norm,
                 &cfg.gate.head_lock_globs,
             )
         {
             failed.push(format!(
-                "files_to_change path {:?} is head-locked agent/control-plane config and cannot be edited by the implementer; remove it from files_to_change",
-                norm
+                "{field} path {norm:?} is head-locked agent/control-plane config and cannot be edited by the implementer; remove it from {field}"
             ));
         }
     }
@@ -454,41 +473,6 @@ fn check_plan_structure(
                 "red_green_tests test_path {:?} is documentation, not an executable test",
                 test.test_path
             ));
-        }
-    }
-}
-
-fn namespaced_issue_id(cid: &str, raw_id: &str, multi: bool) -> String {
-    let trimmed = raw_id.trim();
-    if !multi || trimmed.is_empty() {
-        return trimmed.to_string();
-    }
-    let prefix = format!("{cid}:");
-    if trimmed.starts_with(&prefix) {
-        trimmed.to_string()
-    } else {
-        format!("{prefix}{trimmed}")
-    }
-}
-
-fn merge_duplicate_issue(existing: &mut ReviewIssue, incoming: &ReviewIssue, cid: &str) {
-    if incoming.severity < existing.severity {
-        existing.severity = incoming.severity;
-    }
-    let inc_desc = incoming.description.trim();
-    if !inc_desc.is_empty() && !existing.description.contains(inc_desc) {
-        if existing.description.trim().is_empty() {
-            existing.description = format!("[{cid}] {inc_desc}");
-        } else {
-            existing.description = format!("{} | [{cid}] {inc_desc}", existing.description.trim());
-        }
-    }
-    let inc_fix = incoming.proposed_fix.trim();
-    if !inc_fix.is_empty() && !existing.proposed_fix.contains(inc_fix) {
-        if existing.proposed_fix.trim().is_empty() {
-            existing.proposed_fix = inc_fix.to_string();
-        } else {
-            existing.proposed_fix = format!("{} | {inc_fix}", existing.proposed_fix.trim());
         }
     }
 }
@@ -702,64 +686,6 @@ pub fn evaluate_critiques(
         issue_set,
         dropped_locations,
         failed_checks,
-    }
-}
-
-/// Combines multiple parallel Challengers' critiques into one compact
-/// [`PlanCritique`] for persistence and Author delta revision.
-pub fn merge_critiques(
-    critiques: &[(&str, &PlanCritique)],
-    dedup_issues: &[ReviewIssue],
-) -> PlanCritique {
-    if let [(_, single)] = critiques {
-        return (*single).clone();
-    }
-    let mut checklist = Vec::new();
-    let mut resolved = Vec::new();
-    for (cid, critique) in critiques {
-        for item in &critique.checklist {
-            let mut c = item.clone();
-            if !c.pass {
-                c.evidence = format!("[{cid}] {}", c.evidence.trim());
-            }
-            checklist.push(c);
-        }
-        for res in &critique.resolved_from_previous {
-            let mut r = res.clone();
-            if r.status == ResolvedStatus::Upheld {
-                r.reason = format!("[{cid}] {}", r.reason.trim());
-            }
-            resolved.push(r);
-        }
-    }
-    let verdict = if critiques
-        .iter()
-        .any(|(_, c)| c.verdict == PlanCritiqueVerdict::NeedsHuman)
-    {
-        PlanCritiqueVerdict::NeedsHuman
-    } else if !critiques.is_empty()
-        && critiques
-            .iter()
-            .all(|(_, c)| c.verdict == PlanCritiqueVerdict::Converged)
-    {
-        PlanCritiqueVerdict::Converged
-    } else {
-        PlanCritiqueVerdict::Revise
-    };
-    let issues = if dedup_issues.is_empty() {
-        critiques
-            .iter()
-            .flat_map(|(_, c)| c.issues.iter().cloned())
-            .take(5)
-            .collect()
-    } else {
-        dedup_issues.to_vec()
-    };
-    PlanCritique {
-        checklist,
-        resolved_from_previous: resolved,
-        issues,
-        verdict,
     }
 }
 

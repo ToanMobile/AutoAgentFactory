@@ -1,6 +1,7 @@
 //! Dual-Frontier Adversarial Plan Debate state machine, schema validation,
 //! and prompt framing (`docs/PLAN_DUAL_FRONTIER.md` §D.2).
 
+mod merge;
 pub mod prompt;
 pub mod schema;
 pub mod state;

@@ -538,7 +538,7 @@ impl Deps {
         self.emit(
             EventKind::TaskStateChanged,
             task_id,
-            serde_json::json!({ "to": state.as_str(), "why": why }),
+            serde_json::json!({ "to": state.as_str(), "why": why, "by": "factory" }),
         )
     }
 }

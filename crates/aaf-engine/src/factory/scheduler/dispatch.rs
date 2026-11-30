@@ -330,8 +330,12 @@ impl<'a> Scheduler<'a> {
             {
                 break;
             }
+            let coding_before = self.state.coding_active;
             if !self.try_start_board_candidate(scope, board, &mut exhausted_work)? {
                 break;
+            }
+            if self.state.coding_active == coding_before {
+                board_slot = None;
             }
         }
         while let Some(job) = deferred.pop_back() {

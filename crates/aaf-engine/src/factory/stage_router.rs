@@ -342,6 +342,19 @@ impl StageRouter {
         plan: Option<&PlanContract>,
         cfg: &RepoConfig,
     ) -> PortResult<Vec<(&str, &StageTarget)>> {
+        self.resolve_plan_challengers_with_open(task, plan, cfg, false)
+    }
+
+    /// Like [`resolve_plan_challengers`], but when `has_open_issues` is `true`
+    /// keeps the full multi-challenger panel so a revised plan shrinking into
+    /// Tier S cannot drop a challenger whose P0/P1 issues are still open.
+    pub fn resolve_plan_challengers_with_open(
+        &self,
+        task: &Task,
+        plan: Option<&PlanContract>,
+        cfg: &RepoConfig,
+        has_open_issues: bool,
+    ) -> PortResult<Vec<(&str, &StageTarget)>> {
         let author = self
             .plan_author
             .as_ref()
@@ -354,7 +367,10 @@ impl StageRouter {
                     cfg.cross_audit.require_different_provider,
                 )?;
             }
-            if self.plan_challengers.len() > 1 && is_tier_s_lightweight_plan(task, plan, cfg) {
+            if !has_open_issues
+                && self.plan_challengers.len() > 1
+                && is_tier_s_lightweight_plan(task, plan, cfg)
+            {
                 let (id, target) = &self.plan_challengers[0];
                 return Ok(vec![(id.as_str(), target)]);
             }
