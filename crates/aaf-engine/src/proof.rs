@@ -17,7 +17,8 @@ pub use capture::{
     proof_triggered,
 };
 pub use env::{
-    PROOF_ENV_EXIT_CODE, ProofBlockKind, classify_proof_env_block, proof_only_block_message,
+    PROOF_ENV_EXIT_CODE, PROOF_SLOT_BUSY_EXIT_CODE, ProofBlockKind, classify_proof_env_block,
+    is_proof_slot_starvation_reason, proof_only_block_message,
 };
 pub use flows::{
     load_base_flows, run_flows_and_record_proof_with_env, run_single_flow_with_timeout,

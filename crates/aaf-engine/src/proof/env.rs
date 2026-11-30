@@ -4,6 +4,9 @@
 /// Standard BSD `EX_TEMPFAIL` exit code that trusted host proof scripts may
 /// return to signal a temporary host device/emulator/simulator unavailability.
 pub const PROOF_ENV_EXIT_CODE: i32 = 75;
+/// Distinct exit code used by host proof scripts to report `aaf slot` starvation
+/// without colliding with [`PROOF_ENV_EXIT_CODE`] (`DeviceUnavailable`).
+pub const PROOF_SLOT_BUSY_EXIT_CODE: i32 = 76;
 
 const PROOF_PREFIX: &str = "proof required:";
 const DEVICE_DENIED_PREFIX: &str = "proof required: device denied:";
@@ -18,6 +21,9 @@ pub enum ProofBlockKind {
 }
 
 fn has_structured_tempfail_exit(reason: &str) -> bool {
+    if is_proof_slot_starvation_reason(reason) {
+        return false;
+    }
     let needle = format!(" failed (exit Some({PROOF_ENV_EXIT_CODE}))");
     let Some(pos) = reason.find(&needle) else {
         return false;
@@ -25,6 +31,31 @@ fn has_structured_tempfail_exit(reason: &str) -> bool {
     let head = &reason[..pos];
     head.starts_with("proof required: proof verification failed: proof flow ")
         && !head.contains('\n')
+}
+
+/// True when a `proof required:` reason indicates nested `aaf slot` contention
+/// (exit 76 or anchored `aaf slot:` wait/timeout diagnostics), rather than code
+/// or device failure.
+pub fn is_proof_slot_starvation_reason(reason: &str) -> bool {
+    if !reason.starts_with(PROOF_PREFIX) {
+        return false;
+    }
+    let slot_busy_needle = format!(" failed (exit Some({PROOF_SLOT_BUSY_EXIT_CODE}))");
+    if reason.contains(&slot_busy_needle) {
+        return true;
+    }
+    proof_detail_lines(reason).lines().any(|line| {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        lower.starts_with("proof: aaf slot busy")
+            || trimmed.strip_prefix("aaf slot: ").is_some_and(|rest| {
+                rest.contains(": no heavy slot within ")
+                    || rest.contains(": waiting for a heavy slot (")
+                    || rest.contains(": waiting for memory pressure to ease (")
+                    || rest.contains(": waiting for CPU load ")
+                    || rest.contains(": waiting for CPU busy ")
+            })
+    })
 }
 
 /// Extracts the scrubbed output tail emitted after `failed (exit Some(N)): `
@@ -46,11 +77,21 @@ fn is_anchored_policy_line(line: &str) -> bool {
 
 fn is_anchored_device_unavailable_line(line: &str) -> bool {
     let lower = line.trim().to_ascii_lowercase();
-    // Trusted host proof scripts (`proof: emulator <serial> is not online (state=...)`)
+    // Trusted host proof scripts (`proof: emulator ...`, `proof: avd mismatch ...`,
+    // `INSTALL_FAILED_SHARED_USER_INCOMPATIBLE`)
+    if lower.contains("install_failed_shared_user_incompatible")
+        || lower.starts_with("proof: avd mismatch on ")
+        || lower.starts_with("proof: emulator binary not found")
+        || lower.starts_with("proof: timed out waiting for ")
+    {
+        return true;
+    }
     if lower.starts_with("proof: emulator ")
         && (lower.ends_with(" is not online (state=offline)")
             || lower.ends_with(" is not online (state=unauthorized)")
-            || lower.ends_with(" is not online (state=unknown)"))
+            || lower.ends_with(" is not online (state=unknown)")
+            || lower.contains(" exited early")
+            || lower.contains(" failed to finish booting within "))
     {
         return true;
     }

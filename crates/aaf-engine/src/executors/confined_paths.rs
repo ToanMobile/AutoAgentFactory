@@ -222,7 +222,10 @@ pub(super) fn build_sandbox_paths(
         (env.home.as_deref(), CACHE_WRITE_DENIED.as_slice()),
         (cargo_home.as_deref(), CARGO_WRITE_DENIED.as_slice()),
         (gradle_user_home.as_deref(), GRADLE_WRITE_DENIED.as_slice()),
-        (android_user_home.as_deref(), ANDROID_WRITE_DENIED.as_slice()),
+        (
+            android_user_home.as_deref(),
+            ANDROID_WRITE_DENIED.as_slice(),
+        ),
     ] {
         if let Some(base) = base {
             push_denied_entries(base, entries, &mut write_denied, &mut write_denied_prefix);

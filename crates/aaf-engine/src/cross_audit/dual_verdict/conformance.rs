@@ -285,3 +285,49 @@ pub fn deterministic_scope_violations(conf: &PlanConformance) -> Vec<ReviewIssue
     }
     out
 }
+
+fn is_plan_omission_only(id: &str, cat: &str) -> bool {
+    let any_plan = [id, cat].iter().any(|s| {
+        let u = s.trim().to_ascii_uppercase();
+        u == super::PLAN_DRIFT_ID || u == super::PLAN_OMISSION_ID
+    });
+    let any_ac_or_stub = [id, cat].iter().any(|s| {
+        let u = s.trim().to_ascii_uppercase();
+        u == crate::cross_audit::checklist::ID_STUB || u.starts_with("AC-")
+    });
+    any_plan && !any_ac_or_stub
+}
+
+fn doc_mentioned_in_ac(
+    norm_path: &str,
+    checklist: &[super::ChecklistItem],
+    acceptance: &[String],
+) -> bool {
+    let path_lower = norm_path.trim().to_ascii_lowercase();
+    let base_lower = path_lower.rsplit('/').next().unwrap_or(&path_lower);
+    let generic_doc = matches!(
+        base_lower,
+        "memory.md" | "readme.md" | "changelog.md" | "notes.md" | "todo.md"
+    );
+    let mentions_doc = |text: &str| {
+        let q = text.to_ascii_lowercase();
+        q.contains(&path_lower) || (!generic_doc && q.contains(base_lower))
+    };
+    checklist
+        .iter()
+        .filter(|it| it.id.trim().to_ascii_uppercase().starts_with("AC-"))
+        .any(|it| mentions_doc(&it.question))
+        || acceptance.iter().any(|ac| mentions_doc(ac))
+}
+
+pub(super) fn should_downgrade_doc_omission(
+    id: &str,
+    cat: &str,
+    norm_path: &str,
+    checklist: &[super::ChecklistItem],
+    acceptance: &[String],
+) -> bool {
+    is_plan_omission_only(id, cat)
+        && is_doc_path(norm_path)
+        && !doc_mentioned_in_ac(norm_path, checklist, acceptance)
+}

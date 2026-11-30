@@ -527,7 +527,12 @@ fn dual_review_pre_gate_audit_does_not_bypass_second_reviewer_and_budget_race_sa
         Some(BlockedReason::BudgetExceeded { .. })
     );
     assert!(is_budget);
-    let fails = w2.db.get_meta(META_CONSECUTIVE_ROOT_FAILS).unwrap();
+    let fails = w2
+        .db
+        .get_meta(&aaf_engine::unblocker::ladder::repo_consecutive_fails_key(
+            &tb.repo_root,
+        ))
+        .unwrap();
     assert_eq!(fails.as_deref(), Some("1"));
 }
 

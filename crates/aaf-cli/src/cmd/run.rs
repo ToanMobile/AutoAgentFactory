@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use aaf_domain::account::ProviderKind;
 use aaf_domain::config::LandMode;
-use aaf_domain::ports::TaskStore;
+use aaf_domain::ports::{Clock, TaskStore};
 use aaf_domain::task::TaskState;
 use aaf_engine::config::{self, ConfigInputs, ConfigOverlay, EffectiveConfig, RunOverlay};
 use aaf_engine::db::{Db, private};
@@ -35,7 +35,7 @@ use aaf_engine::factory::{
 use serde_json::json;
 
 use super::board::store::{err, open_db, refuse_inside_agent_run, repo_root};
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, SystemClock};
 use crate::output::{CmdError, CmdOutput, CmdResult};
 use deps::build_deps;
 pub(crate) use deps::run_executor_is_claude;
@@ -343,7 +343,8 @@ pub fn run(args: &RunArgs, ctx: &Ctx) -> CmdResult {
             .field("frozen", json!(false)));
     }
     let db = open_db(ctx)?;
-    if factory::is_frozen(&db).map_err(|e| err("store", e))? {
+    let repo_str = repo.to_string_lossy().into_owned();
+    if factory::is_repo_frozen(&db, &repo_str, SystemClock.now()).map_err(|e| err("store", e))? {
         let text = "factory is frozen after repeated failures: aaf board unfreeze";
         return Ok(CmdOutput::policy("frozen", text).field("frozen", json!(true)));
     }

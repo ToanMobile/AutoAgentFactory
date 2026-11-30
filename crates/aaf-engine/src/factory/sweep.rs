@@ -387,7 +387,11 @@ impl<'a> Scheduler<'a> {
             if already_tried == 0 {
                 let can_dispatch = !self.is_stopping()
                     && self.summary.halted.is_none()
-                    && !super::is_frozen(&*self.deps.store)?
+                    && !super::is_repo_frozen(
+                        &*self.deps.store,
+                        &self.deps.settings.repo_root,
+                        self.deps.now(),
+                    )?
                     && self.cost_gate()? == CostGate::Allow;
                 if can_dispatch {
                     self.state.oauth_retries.insert(task_id.clone(), 1);

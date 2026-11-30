@@ -102,6 +102,7 @@ re-introduces a module cycle fails `module_layers::no_cycles_in_engine_module_gr
 **Remaining acyclic cross-layer edges (ratcheted in `ALLOWED`):**
 
 - `gate -> proof, store_compliance` (quality gate verifies proof receipts and runs store-compliance checks)
+- `proof -> throttle` (proof flow scripts validate inherited heavy-slot tokens before forwarding `AAF_HEAVY_SLOT`)
 - `gc -> gate, telemetry` (garbage collection checks gate receipts/locks and reads telemetry snapshots)
 - `hook_settings -> gate` (hook configuration references gate policies)
 - `executors -> process` (agent runners manage subprocesses and process groups)

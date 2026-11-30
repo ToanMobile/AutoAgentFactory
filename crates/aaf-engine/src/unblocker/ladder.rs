@@ -13,9 +13,7 @@ use aaf_domain::budget::{BudgetCheck, RootBudget, can_spawn_subtask};
 use aaf_domain::config::UnblockerConfig;
 use aaf_domain::event::{EventKind, FactoryEvent};
 use aaf_domain::ports::{
-    BudgetStore, Clock, EventSink, KvStore, META_CONSECUTIVE_NO_CHANGE_ROOTS,
-    META_CONSECUTIVE_ROOT_FAILS, META_FACTORY_FROZEN, META_FACTORY_UNFROZEN_AT, PortError,
-    PortResult, TaskStore,
+    BudgetStore, Clock, EventSink, KvStore, META_FACTORY_FROZEN, PortError, PortResult, TaskStore,
 };
 use aaf_domain::task::Task;
 
@@ -66,13 +64,6 @@ struct StepPayload<'a> {
     action: &'a UnblockAction,
     digest: &'a str,
     cycle: u32,
-}
-
-#[derive(Serialize)]
-struct FreezePayload<'a> {
-    root_id: &'a str,
-    consecutive_fails: u32,
-    threshold: u32,
 }
 
 enum WalkOutcome {
@@ -502,41 +493,14 @@ impl<'a> Ladder<'a> {
 
     /// Tracks consecutive failed roots; returns whether the factory is frozen.
     pub fn record_root_result(&self, root_id: &str, success: bool) -> Result<bool, PortError> {
-        if success {
-            self.kv.set_meta(META_CONSECUTIVE_ROOT_FAILS, "0")?;
-            self.kv.set_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS, "")?;
-            return self.is_frozen();
-        }
-        let fails = self.consecutive_fails()?.saturating_add(1);
-        self.kv
-            .set_meta(META_CONSECUTIVE_ROOT_FAILS, &fails.to_string())?;
-        // A threshold of 0 would freeze before anything failed; treat it as 1.
-        let threshold = self.cfg.global_freeze_consecutive_fails.max(1);
-        if fails >= threshold && !self.is_frozen()? {
-            self.kv.set_meta(META_FACTORY_FROZEN, "1")?;
-            let payload = to_json(&FreezePayload {
-                root_id,
-                consecutive_fails: fails,
-                threshold,
-            })?;
-            self.events.emit(
-                &FactoryEvent::new(EventKind::FactoryFrozen, payload, self.clock.now())
-                    .for_task(root_id),
-            )?;
-        }
-        self.is_frozen()
-    }
-
-    fn consecutive_fails(&self) -> PortResult<u32> {
-        match self.kv.get_meta(META_CONSECUTIVE_ROOT_FAILS)? {
-            None => Ok(0),
-            // A corrupt counter must not silently reset the freeze guard.
-            Some(raw) => raw.trim().parse().map_err(|_| {
-                PortError::Invalid(format!(
-                    "{META_CONSECUTIVE_ROOT_FAILS} is not a number: {raw}"
-                ))
-            }),
-        }
+        repo_freeze::record_global_root_result(
+            self.kv,
+            self.events,
+            root_id,
+            success,
+            self.cfg.global_freeze_consecutive_fails,
+            self.clock.now(),
+        )
     }
 
     pub fn is_frozen(&self) -> Result<bool, PortError> {
@@ -544,15 +508,7 @@ impl<'a> Ladder<'a> {
     }
 
     pub fn unfreeze(&self) -> Result<(), PortError> {
-        let now = self.clock.now();
-        self.kv.set_meta(META_FACTORY_FROZEN, "0")?;
-        self.kv.set_meta(META_CONSECUTIVE_ROOT_FAILS, "0")?;
-        self.kv.set_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS, "")?;
-        self.kv
-            .set_meta(META_FACTORY_UNFROZEN_AT, &now.to_string())?;
-        self.events
-            .emit(&FactoryEvent::new(EventKind::FactoryUnfrozen, "{}", now))?;
-        Ok(())
+        repo_freeze::unfreeze_global(self.kv, self.events, self.clock.now())
     }
 
     pub fn is_repo_frozen(&self, repo_root: &str) -> Result<bool, PortError> {
@@ -566,33 +522,42 @@ impl<'a> Ladder<'a> {
         success: bool,
     ) -> Result<bool, PortError> {
         let now = self.clock.now();
-        let was_frozen = is_repo_frozen(self.kv, repo_root, now)?;
-        let threshold = self.cfg.global_freeze_consecutive_fails.max(1);
-        let frozen = repo_freeze::record_repo_root_result_with_threshold(
-            self.kv, repo_root, root_id, success, threshold, now,
-        )?;
-        if frozen && !was_frozen {
-            let fails =
-                repo_freeze::parse_u32_meta(self.kv, &repo_consecutive_fails_key(repo_root))?;
-            let payload = to_json(&FreezePayload {
-                root_id,
-                consecutive_fails: fails,
-                threshold,
-            })?;
-            self.events.emit(
-                &FactoryEvent::new(EventKind::FactoryFrozen, payload, now).for_task(root_id),
-            )?;
-        }
-        Ok(frozen)
+        let t = self.cfg.global_freeze_consecutive_fails;
+        repo_freeze::record_repo_root_with_event(
+            self.kv,
+            self.events,
+            repo_root,
+            root_id,
+            success,
+            false,
+            t,
+            now,
+        )
+    }
+
+    pub fn record_distinct_repo_root_result(
+        &self,
+        repo_root: &str,
+        root_id: &str,
+        success: bool,
+    ) -> Result<bool, PortError> {
+        let now = self.clock.now();
+        let t = self.cfg.global_freeze_consecutive_fails;
+        repo_freeze::record_repo_root_with_event(
+            self.kv,
+            self.events,
+            repo_root,
+            root_id,
+            success,
+            true,
+            t,
+            now,
+        )
     }
 
     pub fn unfreeze_repo(&self, repo_root: &str) -> Result<(), PortError> {
         unfreeze_repo(self.kv, repo_root)?;
-        self.events.emit(&FactoryEvent::new(
-            EventKind::FactoryUnfrozen,
-            "{}",
-            self.clock.now(),
-        ))?;
-        Ok(())
+        let ev = FactoryEvent::new(EventKind::FactoryUnfrozen, "{}", self.clock.now());
+        self.events.emit(&ev).map(|_| ())
     }
 }

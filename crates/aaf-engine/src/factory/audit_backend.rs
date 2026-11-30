@@ -372,12 +372,19 @@ pub(crate) fn execute_audit(
         let note = format!("cross-audit rejected the changes to locked files ({reason})");
         deps.store
             .append_context_note(&task.id, &unblock::one_line(&note, 400), deps.now())?;
-        let signal_tail = if reason.contains("diff was truncated") {
+        let truncated = reason.contains("diff was truncated");
+        let signal_tail = if truncated {
             format!("audit_diff_truncated: {reason}")
         } else {
             "cross-audit rejected the changes to locked files".to_string()
         };
-        let signal = audit_rejection_signal(&signal_tail);
+        let mut signal = audit_rejection_signal(&signal_tail);
+        if !truncated && deps.settings.repo.pipeline.max_audit_reworks > 0 {
+            signal.audit_rejected = Some(format!(
+                "cross_audit_short_circuit: {}",
+                unblock::one_line(&reason, 120)
+            ));
+        }
         return Ok(Next::Unblock {
             task_id: task.id,
             worktree: job.worktree,
@@ -514,7 +521,13 @@ pub(crate) fn execute_audit(
     let note = format!("cross-audit rejected the changes to locked files ({summary})");
     deps.store
         .append_context_note(&task.id, &unblock::one_line(&note, 400), deps.now())?;
-    let signal = audit_rejection_signal("cross-audit rejected the changes to locked files");
+    let mut signal = audit_rejection_signal("cross-audit rejected the changes to locked files");
+    if deps.settings.repo.pipeline.max_audit_reworks > 0 {
+        signal.audit_rejected = Some(format!(
+            "cross_audit_rejected: {}",
+            unblock::one_line(&summary, 160)
+        ));
+    }
     Ok(Next::Unblock {
         task_id: task.id,
         worktree: job.worktree,

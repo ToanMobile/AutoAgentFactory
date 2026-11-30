@@ -24,6 +24,7 @@ mod conformance_rules;
 mod prompt;
 mod repair_check;
 pub use adjudicate::evaluate_adjudication;
+use conformance::should_downgrade_doc_omission;
 pub use conformance::{
     CONFORMANCE_BEGIN, CONFORMANCE_END, PlanConformance, UnplannedFile, analyze_plan_conformance,
     deterministic_scope_violations, format_conformance_summary,
@@ -226,11 +227,14 @@ fn find_omission(
     planned: &BTreeSet<String>,
     in_diff: &BTreeSet<String>,
 ) -> Option<String> {
-    const W: &[char] = &['`', '"', '\'', '(', ')', '[', ']', '<', '>', ',', ';', '.'];
+    const W: &[char] = &['`', '"', '\'', '(', ')', '[', ']', '<', '>', ',', ';'];
+    fn clean(s: &str) -> &str {
+        s.trim().trim_matches(W).trim_end_matches('.')
+    }
     let check = |raw: &str| {
-        let t = raw.trim().trim_matches(W);
+        let t = clean(raw);
         let t = t.split_once("#L").map_or(t, |(p, _)| p);
-        let t = t.split_once(':').map_or(t, |(p, _)| p).trim_matches(W);
+        let t = clean(t.split_once(':').map_or(t, |(p, _)| p));
         let t = t
             .strip_prefix("a/")
             .or_else(|| t.strip_prefix("b/"))
@@ -282,6 +286,34 @@ pub fn parse_and_validate_dual_review_with_limit(
     min_avg: u8,
     min_crit: u8,
     mechanical_score: u8,
+    max_diff_bytes: usize,
+) -> DualReviewerOutcome {
+    parse_and_validate_dual_review_with_spec(
+        raw,
+        checklist,
+        diff,
+        plan,
+        score_gate,
+        min_avg,
+        min_crit,
+        mechanical_score,
+        &[],
+        max_diff_bytes,
+    )
+}
+
+/// Like [`parse_and_validate_dual_review_with_limit`] with task acceptance criteria.
+#[allow(clippy::too_many_arguments)]
+pub fn parse_and_validate_dual_review_with_spec(
+    raw: &str,
+    checklist: &[ChecklistItem],
+    diff: &str,
+    plan: Option<&PlanContract>,
+    score_gate: bool,
+    min_avg: u8,
+    min_crit: u8,
+    mechanical_score: u8,
+    acceptance: &[String],
     max_diff_bytes: usize,
 ) -> DualReviewerOutcome {
     let run = || -> Result<DualReviewerOutcome, String> {
@@ -374,6 +406,7 @@ pub fn parse_and_validate_dual_review_with_limit(
         };
         let reported = blocking.len();
         let mut valid = Vec::new();
+        let mut downgraded_doc_omissions = 0usize;
         let mut rejected_locations: Vec<String> = Vec::new();
         let mut path_hints: BTreeSet<String> = BTreeSet::new();
         for mut iss in blocking {
@@ -390,21 +423,45 @@ pub fn parse_and_validate_dual_review_with_limit(
                 .get(&iss.id.to_ascii_uppercase())
                 .or_else(|| yes_ev.get(&iss.category.to_ascii_uppercase()))
                 .map_or("", String::as_str);
-            if let Some(c) = find_verified_citation(&iss.location, &hunks) {
+            let verified = find_verified_citation(&iss.location, &hunks).or_else(|| {
+                (!linked.is_empty())
+                    .then(|| find_verified_citation(linked, &hunks))
+                    .flatten()
+            });
+            if let Some(c) = verified {
                 iss.location = format_citation(&c);
-                valid.push(iss);
-            } else if !linked.is_empty()
-                && let Some(c) = find_verified_citation(linked, &hunks)
-            {
-                iss.location = format_citation(&c);
-                valid.push(iss);
+                if should_downgrade_doc_omission(
+                    &iss.id,
+                    &iss.category,
+                    &c.path,
+                    checklist,
+                    acceptance,
+                ) {
+                    iss.severity = IssueSeverity::P2;
+                    p2.push(iss);
+                    downgraded_doc_omissions += 1;
+                } else {
+                    valid.push(iss);
+                }
             } else if plan.is_some() && is_omission(&iss.id, &iss.category) {
                 let hit = find_omission(&iss.location, &planned, &dp)
                     .or_else(|| find_omission(linked, &planned, &dp))
                     .or_else(|| find_omission(&iss.description, &planned, &dp));
                 if let Some(norm) = hit {
                     iss.location = format!("{norm}:1");
-                    valid.push(iss);
+                    if should_downgrade_doc_omission(
+                        &iss.id,
+                        &iss.category,
+                        &norm,
+                        checklist,
+                        acceptance,
+                    ) {
+                        iss.severity = IssueSeverity::P2;
+                        p2.push(iss);
+                        downgraded_doc_omissions += 1;
+                    } else {
+                        valid.push(iss);
+                    }
                 } else {
                     rejected_locations.push(format_rejected(&iss.id, &iss.location));
                 }
@@ -420,7 +477,7 @@ pub fn parse_and_validate_dual_review_with_limit(
                 rejected_locations.push(format_rejected(&iss.id, &iss.location));
             }
         }
-        if reported > 0 && valid.is_empty() {
+        if reported > downgraded_doc_omissions && valid.is_empty() {
             if trunc {
                 return Err("diff was truncated: unseen changes cannot be approved".into());
             }

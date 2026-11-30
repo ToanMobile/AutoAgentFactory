@@ -2,6 +2,8 @@
 //! governing-reviewer projection, 6-branch deterministic matrix, and turn
 //! execution helpers (`docs/PLAN_DUAL_FRONTIER.md` §D.4).
 
+use std::collections::BTreeSet;
+
 use aaf_domain::event::EventKind;
 use aaf_domain::gate::{PostGateAuditRecord, Receipt};
 use aaf_domain::pipeline::{ReviewIssue, ReviewerConfig};
@@ -11,6 +13,7 @@ use aaf_fp::{PartialAuditKey, PartialAuditRecord};
 use serde_json::json;
 mod matrix;
 mod review_inputs;
+mod score_split;
 mod turn;
 
 pub(crate) use matrix::is_inconclusive_partial;
@@ -21,6 +24,7 @@ pub use matrix::{
 };
 #[allow(unused_imports)]
 pub(crate) use review_inputs::{ReviewInputs, ReviewPolicy};
+pub use score_split::{SCORE_ADJUDICATE_FLOOR, build_adjudicated_record};
 pub(crate) use turn::{run_adjudicate_turn, run_reviewer_turn};
 
 use super::audit_backend::audit_rejection_signal;
@@ -132,6 +136,31 @@ pub(crate) fn missing_reviewers(
     Ok((missing, cached))
 }
 
+fn stable_dual_rejection_key(reason: &str, findings: &[crate::cross_audit::Finding]) -> String {
+    let ids: BTreeSet<&str> = findings
+        .iter()
+        .map(|f| f.id.trim())
+        .filter(|id| !id.is_empty())
+        .collect();
+    if !ids.is_empty() {
+        let joined = ids.into_iter().collect::<Vec<_>>().join(", ");
+        return unblock::one_line(&format!("dual_review_rejected: {joined}"), 200);
+    }
+    if reason.contains("score") {
+        "dual_review_rejected: score_gate".to_string()
+    } else {
+        "dual_review_rejected".to_string()
+    }
+}
+
+fn dual_fail_effective_score(partials: &[PartialAuditRecord], mech: u8) -> Option<u8> {
+    partials
+        .iter()
+        .filter(|p| !is_inconclusive_partial(p))
+        .filter_map(|p| p.llm_average.map(|avg| mech.min(avg)))
+        .min()
+}
+
 fn reject_dual_audit(
     deps: &Deps,
     task_id: String,
@@ -149,12 +178,16 @@ fn reject_dual_audit(
         );
         deps.store.append_context_note(&task_id, &f_note, now)?;
     }
-    let signal_tail = if reason.contains("diff was truncated") {
+    let truncated = reason.contains("diff was truncated");
+    let signal_tail = if truncated {
         format!("audit_diff_truncated: {reason}")
     } else {
         "post-gate cross-audit rejected the changes".to_string()
     };
-    let signal = audit_rejection_signal(&signal_tail);
+    let mut signal = audit_rejection_signal(&signal_tail);
+    if !truncated && !reason.starts_with("inconclusive:") {
+        signal.audit_rejected = Some(stable_dual_rejection_key(reason, findings));
+    }
     Ok(Next::Unblock {
         task_id,
         worktree,
@@ -190,26 +223,103 @@ fn sign_and_emit_pass(
     }))
 }
 
+const PRIOR_AUDIT_SCAN_LIMIT: u32 = 80;
+
+fn prior_post_gate_fail_event_id(
+    deps: &Deps,
+    task_id: &str,
+    receipt: &Receipt,
+) -> PortResult<Option<i64>> {
+    if receipt.tree_fp.trim().is_empty() {
+        return Ok(None);
+    }
+    for event in deps.store.events_for_task_by_kinds(
+        task_id,
+        &[EventKind::CrossAudit],
+        PRIOR_AUDIT_SCAN_LIMIT,
+    )? {
+        let Ok(p) = serde_json::from_str::<serde_json::Value>(&event.payload_json) else {
+            continue;
+        };
+        if p["phase"].as_str() != Some("post_gate")
+            || p.get("reused_from").is_some_and(|v| !v.is_null())
+            || p.get("short_circuited")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            || p.get("retry").and_then(serde_json::Value::as_bool) == Some(true)
+        {
+            continue;
+        }
+        if p["tree_fp"].as_str() != Some(receipt.tree_fp.as_str())
+            || p["config_hash"].as_str() != Some(receipt.config_hash.as_str())
+        {
+            continue;
+        }
+        if p["verdict"]
+            .as_str()
+            .is_some_and(|v| v == "fail" || v.starts_with("fail:"))
+        {
+            return Ok(event.id);
+        }
+    }
+    Ok(None)
+}
+
 #[allow(clippy::too_many_arguments)]
-fn emit_fail_and_rework(
+pub(super) fn emit_adjudicate_fail(
     deps: &Deps,
     task: &Task,
     job: &GateJob,
     receipt: &Receipt,
     mech: u8,
-    adjudicated: bool,
+    partials: &[PartialAuditRecord],
     findings: &[ReviewIssue],
     summary: &str,
 ) -> PortResult<Next> {
-    deps.emit(
-        EventKind::CrossAudit,
-        &task.id,
-        json!({
-            "phase": "post_gate", "verdict": format!("fail: {summary}"),
-            "dual_consensus": false, "adjudicated": adjudicated, "mechanical_score": mech,
-            "tree_fp": receipt.tree_fp, "config_hash": receipt.config_hash,
-        }),
-    )?;
+    emit_fail_and_rework_with(
+        deps,
+        task,
+        job,
+        receipt,
+        mech,
+        dual_fail_effective_score(partials, mech),
+        true,
+        false,
+        findings,
+        summary,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_fail_and_rework_with(
+    deps: &Deps,
+    task: &Task,
+    job: &GateJob,
+    receipt: &Receipt,
+    mech: u8,
+    effective_score: Option<u8>,
+    adjudicated: bool,
+    cached_replay: bool,
+    findings: &[ReviewIssue],
+    summary: &str,
+) -> PortResult<Next> {
+    let reused_from = if cached_replay {
+        prior_post_gate_fail_event_id(deps, &task.id, receipt)?
+    } else {
+        None
+    };
+    let mut payload = json!({
+        "phase": "post_gate", "verdict": format!("fail: {summary}"),
+        "dual_consensus": false, "adjudicated": adjudicated, "mechanical_score": mech,
+        "tree_fp": receipt.tree_fp, "config_hash": receipt.config_hash,
+    });
+    if let (Some(eff), Some(obj)) = (effective_score, payload.as_object_mut()) {
+        obj.insert("effective_score".to_string(), json!(eff));
+    }
+    if let (Some(prior_id), Some(obj)) = (reused_from, payload.as_object_mut()) {
+        obj.insert("reused_from".to_string(), json!(prior_id));
+    }
+    deps.emit(EventKind::CrossAudit, &task.id, payload)?;
     let converted = issues_to_findings(findings);
     if let Some(next) = unblock::handle_audit_failure(deps, task, &converted)? {
         return Ok(next);
@@ -282,15 +392,31 @@ fn hard_plan_scope_violations(
 
 /// Aggregates all completed partials via [`decide_dual_matrix`], enforcing
 /// deterministic hard scope violations and emitting 1 `CrossAudit` per round.
+#[cfg(test)]
 pub(crate) fn finalize_dual_review(
     deps: &Deps,
     job: &GateJob,
     receipt: &Receipt,
     partials: &[PartialAuditRecord],
 ) -> PortResult<DualFinalizeResult> {
+    finalize_dual_review_round(deps, job, receipt, partials, true)
+}
+
+/// Like [`finalize_dual_review`], with `made_progress == false` marking cached
+/// partial-audit re-aggregation (0 new LLM turns) so repeated FAILs on the same
+/// `(tree_fp, config_hash)` carry `reused_from`.
+pub(crate) fn finalize_dual_review_round(
+    deps: &Deps,
+    job: &GateJob,
+    receipt: &Receipt,
+    partials: &[PartialAuditRecord],
+    made_progress: bool,
+) -> PortResult<DualFinalizeResult> {
+    let cached_replay = !made_progress;
     let task = deps.store.get_task(&job.task_id)?;
     let cfg = &deps.settings.repo.cross_audit;
     let mech = dual_mech_score(deps, job, receipt);
+    let fail_eff = dual_fail_effective_score(partials, mech);
     let hard_violations = hard_plan_scope_violations(deps, &task, job)?;
     match decide_dual_matrix(
         partials,
@@ -307,13 +433,15 @@ pub(crate) fn finalize_dual_review(
                     &hard_violations,
                     "deterministic hard scope violation",
                 );
-                let next = emit_fail_and_rework(
+                let next = emit_fail_and_rework_with(
                     deps,
                     &task,
                     job,
                     receipt,
                     mech,
+                    fail_eff,
                     false,
+                    cached_replay,
                     &hard_violations,
                     &summary,
                 )?;
@@ -331,8 +459,17 @@ pub(crate) fn finalize_dual_review(
                 findings.extend(hard_violations);
                 let summary =
                     matrix::summarize_issues(&findings, "deterministic hard scope violation");
-                let next = emit_fail_and_rework(
-                    deps, &task, job, receipt, mech, false, &findings, &summary,
+                let next = emit_fail_and_rework_with(
+                    deps,
+                    &task,
+                    job,
+                    receipt,
+                    mech,
+                    fail_eff,
+                    false,
+                    cached_replay,
+                    &findings,
+                    &summary,
                 )?;
                 return Ok(DualFinalizeResult::Done(next));
             }
@@ -352,13 +489,15 @@ pub(crate) fn finalize_dual_review(
                 findings.extend(hard_violations);
                 matrix::summarize_issues(&findings, "dual-review blocking finding")
             };
-            let next = emit_fail_and_rework(
+            let next = emit_fail_and_rework_with(
                 deps,
                 &task,
                 job,
                 receipt,
                 mech,
+                fail_eff,
                 false,
+                cached_replay,
                 &findings,
                 &final_summary,
             )?;
@@ -370,13 +509,15 @@ pub(crate) fn finalize_dual_review(
                     &hard_violations,
                     "deterministic hard scope violation",
                 );
-                let next = emit_fail_and_rework(
+                let next = emit_fail_and_rework_with(
                     deps,
                     &task,
                     job,
                     receipt,
                     mech,
+                    fail_eff,
                     false,
+                    cached_replay,
                     &hard_violations,
                     &summary,
                 )?;

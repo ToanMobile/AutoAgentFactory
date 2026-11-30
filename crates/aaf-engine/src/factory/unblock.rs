@@ -107,8 +107,8 @@ pub(crate) fn ladder(deps: &Deps) -> Ladder<'_> {
     Ladder::new(s, s, s, s, &*deps.clock, &deps.settings.repo.unblocker)
 }
 
-pub(crate) fn is_human_unblock_event(event: &FactoryEvent) -> bool {
-    crate::plan_debate::state::is_human_unblock_event(event)
+pub(crate) fn is_ladder_reset_event(event: &FactoryEvent) -> bool {
+    crate::db::is_ladder_reset_event(event)
 }
 
 /// Consecutive earlier unblock steps of the task with this digest.
@@ -123,7 +123,7 @@ fn prior_same(deps: &Deps, task_id: &str, digest: &str) -> PortResult<u32> {
         .store
         .events_for_task_by_kinds(task_id, &kinds, u32::MAX)?
     {
-        if event.kind == EventKind::ReworkRequested || is_human_unblock_event(&event) {
+        if event.kind == EventKind::ReworkRequested || is_ladder_reset_event(&event) {
             break;
         }
         if event.kind != EventKind::UnblockStep {
@@ -161,7 +161,7 @@ fn has_unrecorded_human_unblock(deps: &Deps, task: &Task) -> PortResult<bool> {
         .store
         .events_for_task_by_kinds(&task.id, &kinds, u32::MAX)?
     {
-        if is_human_unblock_event(&event) {
+        if is_ladder_reset_event(&event) {
             return Ok(true);
         }
         if event.kind == EventKind::UnblockStep || event.kind == EventKind::ReworkRequested {
@@ -506,7 +506,11 @@ pub(super) fn block(
         let _ = deps
             .store
             .set_meta(aaf_domain::ports::META_CONSECUTIVE_NO_CHANGE_ROOTS, "");
-        ladder(deps).record_root_result(&task.root_id, false)?;
+        ladder(deps).record_distinct_repo_root_result(
+            &deps.settings.repo_root,
+            &task.root_id,
+            false,
+        )?;
     }
     Ok(())
 }
@@ -561,12 +565,16 @@ fn block_clean_no_change(
         deps.store
             .set_meta(META_CONSECUTIVE_NO_CHANGE_ROOTS, &roots.join(","))?;
     }
-    let already_frozen = ladder(deps).is_frozen()?;
+    let already_frozen = ladder(deps).is_repo_frozen(&deps.settings.repo_root)?;
     let trips_freeze = !already_frozen && roots.len() >= threshold_usize;
     block(deps, task, reason, "needs_human", why, false)?;
     if trips_freeze {
-        for _ in 0..threshold {
-            if ladder(deps).record_root_result(&task.root_id, false)? {
+        for root in &roots {
+            if ladder(deps).record_distinct_repo_root_result(
+                &deps.settings.repo_root,
+                root,
+                false,
+            )? {
                 break;
             }
         }
@@ -578,7 +586,11 @@ fn block_clean_no_change(
 /// counter; subtasks do not count on their own.
 pub(crate) fn root_succeeded(deps: &Deps, task: &Task) -> PortResult<()> {
     if task.id == task.root_id {
-        ladder(deps).record_root_result(&task.root_id, true)?;
+        ladder(deps).record_distinct_repo_root_result(
+            &deps.settings.repo_root,
+            &task.root_id,
+            true,
+        )?;
     }
     Ok(())
 }

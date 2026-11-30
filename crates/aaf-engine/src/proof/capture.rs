@@ -300,8 +300,15 @@ fn run_capture_attempt(
         true,
     )?;
     if done.timed_out {
+        let tail = String::from_utf8_lossy(&done.output);
+        let tail = tail.trim();
+        let detail = if tail.is_empty() {
+            String::new()
+        } else {
+            format!(": {tail}")
+        };
         return Err(ProofError::Invalid(format!(
-            "proof capture_cmd timed out after {}s",
+            "proof capture_cmd timed out after {}s{detail}",
             CAPTURE_TIMEOUT.as_secs()
         )));
     }

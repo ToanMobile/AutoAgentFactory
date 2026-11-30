@@ -6,15 +6,14 @@ use std::sync::atomic::Ordering;
 
 use aaf_domain::blocked::BlockedReason;
 use aaf_domain::event::EventKind;
-use aaf_domain::ports::{
-    BudgetStore, EventSink, KvStore, META_CONSECUTIVE_ROOT_FAILS, RunStore, TaskStore,
-};
+use aaf_domain::ports::{BudgetStore, Clock, EventSink, KvStore, RunStore, TaskStore};
 use aaf_domain::run::{RunRecord, RunStatus};
 use aaf_domain::task::TaskState;
 
 use super::fakes::{RunKind, failed_outcome, limit_outcome};
 use super::world::World;
-use crate::factory::{Mode, is_frozen};
+use crate::factory::{Mode, is_repo_frozen, unfreeze_repo};
+use crate::unblocker::ladder::repo_consecutive_fails_key;
 
 fn make_red(world: &World, task_id: &str) {
     world
@@ -86,14 +85,8 @@ fn a_red_gate_climbs_the_ladder_one_tier_per_run_and_keeps_the_markers() {
     assert_eq!(sent[0].status, "needs_human");
     let events = world.db.events_for_task("t1", 100).unwrap();
     assert!(events.iter().any(|e| e.kind == EventKind::WebhookSent));
-    assert_eq!(
-        world
-            .db
-            .get_meta(META_CONSECUTIVE_ROOT_FAILS)
-            .unwrap()
-            .as_deref(),
-        Some("1")
-    );
+    let fails_key = repo_consecutive_fails_key(&world.deps().settings.repo_root);
+    assert_eq!(world.db.get_meta(&fails_key).unwrap().as_deref(), Some("1"));
 }
 
 #[test]
@@ -143,10 +136,8 @@ fn a_limit_hit_on_the_only_account_waits_for_the_cooldown_instead_of_failing() {
     assert_eq!(task.state, TaskState::Ready, "not Blocked");
     assert_eq!(task.blocked_reason, None);
     assert!(world.notifier.0.lock().unwrap().is_empty());
-    assert_eq!(
-        world.db.get_meta(META_CONSECUTIVE_ROOT_FAILS).unwrap(),
-        None
-    );
+    let fails_key = repo_consecutive_fails_key(&world.deps().settings.repo_root);
+    assert_eq!(world.db.get_meta(&fails_key).unwrap(), None);
     assert_eq!(world.pool.state.lock().unwrap().cooldown["a"], 5_000);
     let runs = world.db.runs_for_task("t1").unwrap();
     assert_eq!(runs[0].status, RunStatus::LimitHit);
@@ -264,9 +255,10 @@ fn consecutive_failed_roots_freeze_the_factory_until_it_is_unfrozen() {
     }
 
     let summary = world.once();
+    let repo = world.deps().settings.repo_root.clone();
 
     assert!(summary.frozen);
-    assert!(is_frozen(&world.db).unwrap());
+    assert!(is_repo_frozen(&world.db, &repo, world.clock.now()).unwrap());
     assert!(summary.blocked.len() >= 2, "{summary:?}");
     assert!(
         matches!(
@@ -287,8 +279,8 @@ fn consecutive_failed_roots_freeze_the_factory_until_it_is_unfrozen() {
     assert_eq!(world.state("t9"), TaskState::Ready);
 
     // `aaf board unfreeze` clears the flag and the counter.
-    crate::factory::unfreeze(&world.db, &*world.clock).unwrap();
-    assert!(!is_frozen(&world.db).unwrap());
+    unfreeze_repo(&world.db, &repo, &*world.clock).unwrap();
+    assert!(!is_repo_frozen(&world.db, &repo, world.clock.now()).unwrap());
     world.repo.unblocker.max_token_budget = 10_000;
     let summary = world.once();
     assert!(!summary.frozen);
@@ -298,6 +290,8 @@ fn consecutive_failed_roots_freeze_the_factory_until_it_is_unfrozen() {
 #[test]
 fn a_success_resets_the_consecutive_failure_counter() {
     let mut world = World::new();
+    let repo = world.deps().settings.repo_root.clone();
+    let fails_key = repo_consecutive_fails_key(&repo);
     world.repo.unblocker.global_freeze_consecutive_fails = 2;
     world.repo.unblocker.max_token_budget = 14;
     world.add("t1");
@@ -305,33 +299,20 @@ fn a_success_resets_the_consecutive_failure_counter() {
         .runner
         .script("t1", vec![failed_outcome("compile error")]);
     world.once();
-    assert_eq!(
-        world
-            .db
-            .get_meta(META_CONSECUTIVE_ROOT_FAILS)
-            .unwrap()
-            .as_deref(),
-        Some("1")
-    );
+    assert_eq!(world.db.get_meta(&fails_key).unwrap().as_deref(), Some("1"));
 
     world.repo.unblocker.max_token_budget = 10_000;
     world.add("t2");
     world.once();
 
-    assert_eq!(
-        world
-            .db
-            .get_meta(META_CONSECUTIVE_ROOT_FAILS)
-            .unwrap()
-            .as_deref(),
-        Some("0")
-    );
-    assert!(!is_frozen(&world.db).unwrap());
+    assert_eq!(world.db.get_meta(&fails_key).unwrap().as_deref(), Some("0"));
+    assert!(!is_repo_frozen(&world.db, &repo, world.clock.now()).unwrap());
 }
 
 #[test]
 fn unverified_gate_blocks_only_that_task_without_freezing_factory() {
     let mut world = World::new();
+    let repo = world.deps().settings.repo_root.clone();
     world.repo.unblocker.global_freeze_consecutive_fails = 2;
     world.gate.state.lock().unwrap().unverified = true;
     for id in ["t1", "t2"] {
@@ -341,7 +322,7 @@ fn unverified_gate_blocks_only_that_task_without_freezing_factory() {
     let summary = world.once();
 
     assert!(!summary.frozen);
-    assert!(!is_frozen(&world.db).unwrap());
+    assert!(!is_repo_frozen(&world.db, &repo, world.clock.now()).unwrap());
     assert_eq!(world.state("t1"), TaskState::Blocked);
     assert_eq!(world.state("t2"), TaskState::Blocked);
 }
@@ -526,8 +507,9 @@ fn proof_only_gate_block_without_host_capture_stops_for_human_without_rework_or_
 
     assert_eq!(world.state("t1"), TaskState::Blocked, "{summary:?}");
     assert!(summary.requeued.is_empty(), "must not trigger T3/T4 rework");
+    let repo = world.deps().settings.repo_root.clone();
     assert!(
-        !summary.frozen && !is_frozen(&world.db).unwrap(),
+        !summary.frozen && !is_repo_frozen(&world.db, &repo, world.clock.now()).unwrap(),
         "missing operator proof must not freeze the global factory"
     );
     assert!(
@@ -547,11 +529,12 @@ fn repeated_clean_no_change_skips_proposer_and_does_not_freeze_factory() {
     world.add("t1");
     world.git.0.lock().unwrap().no_changes.insert("t1".into());
     // 1st clean 0-diff -> T3 retry; 2nd -> direct T5 NeedsHuman, no proposer, no freeze.
+    let repo = world.deps().settings.repo_root.clone();
     let s1 = world.once();
     assert_eq!(s1.requeued, vec!["t1"]);
     let s2 = world.once();
     assert_eq!(s2.blocked, vec!["t1"]);
-    assert!(!s2.frozen && !is_frozen(&world.db).unwrap());
+    assert!(!s2.frozen && !is_repo_frozen(&world.db, &repo, world.clock.now()).unwrap());
     assert!(
         world
             .db
@@ -571,16 +554,16 @@ fn repeated_clean_no_change_skips_proposer_and_does_not_freeze_factory() {
             .append_context_note("t1", "unblocked: retry", 2000)
             .unwrap();
         let (_, _) = (world.once(), world.once());
-        assert!(!is_frozen(&world.db).unwrap());
+        assert!(!is_repo_frozen(&world.db, &repo, world.clock.now()).unwrap());
     }
-    // 3 consecutive distinct clean 0-diff roots trip the global freeze breaker; unfreeze resets it.
+    // 3 consecutive distinct clean 0-diff roots trip the freeze breaker; unfreeze resets it.
     for id in ["t2", "t3"] {
         world.add(id);
         world.git.0.lock().unwrap().no_changes.insert(id.into());
         let (_, _) = (world.once(), world.once());
     }
-    assert!(is_frozen(&world.db).unwrap());
-    crate::unblocker::ladder::unfreeze_repo(&world.db, &world.deps().settings.repo_root).unwrap();
+    assert!(is_repo_frozen(&world.db, &repo, world.clock.now()).unwrap());
+    unfreeze_repo(&world.db, &repo, &*world.clock).unwrap();
     assert_eq!(
         world
             .db

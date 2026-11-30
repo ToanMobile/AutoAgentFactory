@@ -470,6 +470,45 @@ impl RoDbCache {
     }
 }
 
+/// Returns `true` when `payload_json` represents a human unblock/approval
+/// transition (`Blocked -> Ready` including `plan_approved == true`, or
+/// head-lock `Blocked -> Gating`) that should reset retry/audit-rework counters.
+pub fn is_ladder_reset_payload(payload_json: &str) -> bool {
+    let Ok(p) = serde_json::from_str::<serde_json::Value>(payload_json) else {
+        return false;
+    };
+    let from = p["from"].as_str();
+    if from.is_some_and(|f| f != "blocked") {
+        return false;
+    }
+    let why_is_unblock = p["why"].as_str().is_some_and(|w| {
+        w == "unblocked"
+            || w == "plan_approved"
+            || w.ends_with(" unblock")
+            || w.contains(" unblock ")
+            || w.ends_with(" unblock-all")
+    });
+    let human_attr =
+        (from == Some("blocked") || p.get("was").is_some()) && p["by"].as_str() == Some("human");
+    let plan_approved = p["plan_approved"].as_bool() == Some(true);
+    match p["to"].as_str() {
+        Some("ready") => why_is_unblock || human_attr || plan_approved,
+        Some("gating") => {
+            from == Some("blocked")
+                && (human_attr
+                    || why_is_unblock
+                    || p["lock_fp"].as_str().is_some_and(|s| !s.trim().is_empty()))
+        }
+        _ => false,
+    }
+}
+
+/// Event wrapper around [`is_ladder_reset_payload`].
+pub fn is_ladder_reset_event(event: &aaf_domain::event::FactoryEvent) -> bool {
+    event.kind == aaf_domain::event::EventKind::TaskStateChanged
+        && is_ladder_reset_payload(&event.payload_json)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

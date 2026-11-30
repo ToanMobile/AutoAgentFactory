@@ -143,7 +143,7 @@ pub fn build_dual_audit_record(
     }
 }
 
-fn mech_report(score: u8) -> MechanicalScoreReport {
+pub(super) fn mech_report(score: u8) -> MechanicalScoreReport {
     MechanicalScoreReport {
         score,
         reasons: Vec::new(),
@@ -175,6 +175,9 @@ pub fn dual_audit_satisfies_policy(record: &PostGateAuditRecord, cfg: &CrossAudi
         return false;
     }
     if cfg.score_gate {
+        if record.adjudicated {
+            return super::score_split::adjudicated_scores_satisfy_policy(record, cfg);
+        }
         if record.effective_score < cfg.min_average_score {
             return false;
         }
@@ -523,8 +526,18 @@ pub fn decide_dual_matrix(
             record: Box::new(rec),
         };
     }
-    // Branch 3: 0 P0/P1, >= 1 failed score_gate.
+    // Branch 3: 0 P0/P1, >= 1 failed score_gate. Route single-reviewer score-only
+    // splits (>= SCORE_ADJUDICATE_FLOOR) to adjudication when cross_adjudicate = true.
     if p01.is_empty() {
+        if let Some(adj) = super::score_split::try_score_split_adjudication(
+            &pass,
+            &score_fail,
+            cfg,
+            mechanical_score,
+            partials,
+        ) {
+            return adj;
+        }
         let findings = collect_score_issues(&score_fail, cfg, mechanical_score);
         let summary = summarize_issues(&findings, "dual-review score gate failed");
         return DualMatrixDecision::Rework { findings, summary };
