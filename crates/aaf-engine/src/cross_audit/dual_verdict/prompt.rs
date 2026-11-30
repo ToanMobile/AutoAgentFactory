@@ -129,12 +129,11 @@ pub fn build_dual_review_prompt_with_conformance(
     }
     if score_gate {
         out.push_str(
-            "\nScore 0..=100 on G1..G7 (<100 requires non-empty deduction_reason; \
-             95-100: clean, 85-94: minor, 70-84: P2/hygiene, <70: P0/P1/untested). \
-             Grade strictly on real defects, security, tests, and regressions, but do NOT deduct \
-             or raise P0/P1 for obeying explicit SPEC constraints (e.g. forbidden edits, line caps, \
-             deferred real-device/vehicle checks) or for not running tests yourself in read-only \
-             mode (automated gate already verified tests):\n",
+            "\nScore 0..=100 on G1..G7 (<100 needs deduction_reason; 95-100: clean, \
+             90-94: minor P2 nits only, 70-89: P1 defect/missing coverage with file:line, \
+             <70: P0/critical). Scores <90 require a concrete `file:line` defect. Do NOT deduct \
+             for SPEC constraints (forbidden edits, line caps, deferred real-device/vehicle checks) \
+             or not running tests yourself in read-only mode (gate already verified):\n",
         );
         for (id, r) in GOLDEN_STANDARDS {
             let _ = writeln!(out, "- {id}: {r}");

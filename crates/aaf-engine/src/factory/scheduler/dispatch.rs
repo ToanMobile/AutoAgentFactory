@@ -38,6 +38,10 @@ pub(super) enum JobDispatch {
         message: String,
         is_dual_sibling: bool,
     },
+    DropPlanChallenger {
+        task_id: String,
+        message: String,
+    },
 }
 
 impl<'a> Scheduler<'a> {
@@ -47,7 +51,14 @@ impl<'a> Scheduler<'a> {
 
     pub(super) fn aux_parallel_limit(&self) -> usize {
         let coding = self.coding_parallel_limit();
-        let reviewers = self.deps.settings.repo.cross_audit.reviewers.len();
+        let reviewers = self
+            .deps
+            .settings
+            .repo
+            .cross_audit
+            .reviewers
+            .len()
+            .max(self.deps.settings.repo.pipeline.plan_challengers.len());
         coding.saturating_mul(2).max(reviewers).max(4)
     }
 
@@ -88,6 +99,26 @@ impl<'a> Scheduler<'a> {
                 pass_reviewer_id,
                 ..
             } => self.reviewer_dispatch(&job.task_id, pass_reviewer_id, "adjudication", false),
+            Job::PlanChallengerTurn {
+                task_id,
+                challenger_id,
+                ..
+            } => match self
+                .router
+                .and_then(|r| r.plan_challenger_by_id(challenger_id))
+            {
+                Some(target) => JobDispatch::Ready {
+                    provider: target.provider_key.clone(),
+                    pool: Arc::clone(&target.accounts),
+                    purpose: Purpose::Work,
+                },
+                None => JobDispatch::DropPlanChallenger {
+                    task_id: task_id.clone(),
+                    message: format!(
+                        "plan challenger {challenger_id:?} is not configured in StageRouter"
+                    ),
+                },
+            },
             Job::Unblock {
                 needs_account: false,
                 ..
@@ -217,6 +248,9 @@ impl<'a> Scheduler<'a> {
                         &mut deferred,
                     )?;
                 }
+                JobDispatch::DropPlanChallenger { task_id, message } => {
+                    self.abort_missing_plan_challenger(task_id, &message, &mut deferred)?;
+                }
             }
         }
         let has_deferred_audit = deferred.iter().any(|j| {
@@ -240,7 +274,9 @@ impl<'a> Scheduler<'a> {
         let in_half_open_probe = probe_state.as_deref() == Some("probe")
             || (probe_state.as_deref() == Some("1")
                 && !crate::unblocker::ladder::is_repo_frozen(&*self.deps.store, repo_root, now)?);
-        let eff_coding_limit = if has_deferred_audit {
+        let proof_device_paused = self.deps.settings.repo.proof.required
+            && crate::unblocker::ladder::is_proof_device_paused(&*self.deps.store, repo_root, now)?;
+        let eff_coding_limit = if has_deferred_audit || proof_device_paused {
             0
         } else if in_half_open_probe || self.state.in_gate > 0 {
             coding_limit.min(1)

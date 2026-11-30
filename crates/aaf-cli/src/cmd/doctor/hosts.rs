@@ -136,6 +136,18 @@ pub(super) fn readonly_executor_hooks(
                 ));
             }
         }
+        for (idx, challenger) in repo.pipeline.plan_challengers.iter().enumerate() {
+            if challenger.executor_cmd.trim().is_empty()
+                && is_hooked_non_claude(&challenger.executor)
+            {
+                let stage_name = if challenger.id.trim().is_empty() {
+                    format!("pipeline.plan_challengers[{idx}]")
+                } else {
+                    format!("pipeline.plan_challengers.{}", challenger.id.trim())
+                };
+                targets.push((stage_name, challenger.executor.trim().to_ascii_lowercase()));
+            }
+        }
     }
     if repo.cross_audit.dual_review {
         for (idx, reviewer) in repo.cross_audit.reviewers.iter().enumerate() {

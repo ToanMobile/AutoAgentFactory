@@ -4,7 +4,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use aaf_domain::account::AccountProfile;
-use aaf_domain::blocked::BlockedReason;
 use aaf_domain::config::RepoConfig;
 use aaf_domain::gate::{
     CommandResult, GateMode, GateStatus, HeadLockReport, LockStatus, RECEIPT_SCHEMA_VERSION,
@@ -18,7 +17,8 @@ use aaf_domain::proof_flow_config::ProofFlow;
 use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
 
 use super::{
-    GateStats, Judged, Resolution, Round, Verdict, is_proof_only_block, receipt_duration_ms, settle,
+    GateRetryKind, GateStats, Judged, Resolution, Round, Verdict, is_proof_only_block,
+    receipt_duration_ms, settle,
 };
 use crate::db::Db;
 use crate::factory::ports::{AccountPool, Grant};
@@ -294,7 +294,7 @@ fn settle_blocks_offline_emulator_without_rework_or_strike_but_reworks_app_prose
         cached_receipt: None,
     };
 
-    // 1. Offline emulator -> immediate Blocked(NeedsHuman), 0 consecutive_root_fails strike.
+    // 1. Offline emulator -> Retry(ProofDeviceUnavailable) + repo proof-device pause, 0 strike.
     mk_task("t-offline");
     let mut rec_offline = receipt_with_durations(&[100]);
     rec_offline.status = GateStatus::Blocked;
@@ -316,12 +316,14 @@ fn settle_blocks_offline_emulator_without_rework_or_strike_but_reworks_app_prose
         &mut round,
     )
     .unwrap();
-    assert!(matches!(res, Resolution::Settled(TaskState::Blocked)));
-    let stored = db.get_task("t-offline").unwrap();
     assert!(matches!(
-        stored.blocked_reason,
-        Some(BlockedReason::NeedsHuman { .. })
+        res,
+        Resolution::Retry(GateRetryKind::ProofDeviceUnavailable { .. })
     ));
+    assert!(
+        crate::unblocker::ladder::is_proof_device_paused(&db, "/repo", 0).unwrap(),
+        "offline emulator must pause new coding dispatch on proof-required repo"
+    );
     assert_eq!(db.get_meta(META_CONSECUTIVE_ROOT_FAILS).unwrap(), None);
 
     // 2. App error prose ("Server is not online") -> Resolution::Failed (rework allowed).

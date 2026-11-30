@@ -400,7 +400,13 @@ fn apply_trusted_merges(
         presence,
         source,
         warnings,
-    );
+    )
+    .map_err(|message| ConfigError::Parse {
+        path: error_path.to_path_buf(),
+        line: 0,
+        column: 0,
+        message,
+    })?;
     let dual_or_debate = repo.pipeline.plan_debate || repo.cross_audit.dual_review;
     merge_unblocker(
         &global.unblocker,

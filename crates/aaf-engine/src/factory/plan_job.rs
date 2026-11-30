@@ -11,11 +11,12 @@ use aaf_domain::run::RunStatus;
 use aaf_domain::task::{Task, TaskState};
 use serde_json::json;
 
-use super::audit_backend;
+use super::audit_backend::{self, handle_audit_limit};
+use super::audit_turn::infra_next_with;
 use super::ports::{Grant, IntegrationGuard};
 use super::prompt::{PLAN_EXECUTOR, PromptContext, STEER_PREFIX};
 use super::stage_router::{StageTarget, hook_host_executors, is_tier_s_skip_debate};
-use super::worker::{self, Next};
+use super::worker::{self, Next, PlanChallengerPartialOutcome};
 use super::{Deps, unblock};
 use crate::git::TaskWorktree;
 use crate::plan_debate::prompt::{
@@ -27,7 +28,8 @@ use crate::plan_debate::schema::{
     plan_critique_json_schema, validate_and_normalize_plan, validate_plan_critique,
 };
 use crate::plan_debate::state::{
-    DebateNext, DebateRole, DebateSnapshot, evaluate_critique, next_step, replay_debate_state,
+    DebateNext, DebateRole, DebateSnapshot, evaluate_critique, evaluate_critiques, merge_critiques,
+    next_step, replay_debate_state,
 };
 use crate::plan_debate::{MAX_CONSECUTIVE_TURN_FAILS, PLAN_DEBATE_STALLED_PREFIX};
 
@@ -62,7 +64,7 @@ enum Parsed<T> {
     Exit(Next),
 }
 
-fn load_snapshot(deps: &Deps, task_id: &str) -> PortResult<DebateSnapshot> {
+pub(crate) fn load_snapshot(deps: &Deps, task_id: &str) -> PortResult<DebateSnapshot> {
     let events = deps
         .store
         .events_for_task_by_kinds(task_id, DEBATE_KINDS, u32::MAX)?;
@@ -321,69 +323,322 @@ fn finish_challenger(
         &snap.open_issues,
         &snap.round_issue_sets,
     );
+    finish_challenger_eval(
+        ctx.deps,
+        &ctx.task.id,
+        ctx.round,
+        run_id,
+        plan,
+        hash,
+        critique,
+        &eval,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_challenger_eval(
+    deps: &Deps,
+    task_id: &str,
+    round: u32,
+    run_id: &str,
+    plan: &PlanContract,
+    hash: &str,
+    critique: &PlanCritique,
+    eval: &crate::plan_debate::state::CritiqueEvaluation,
+    challenger_meta: Option<serde_json::Value>,
+) -> PortResult<Next> {
     let issue_set: Vec<(String, String)> = eval.issue_set.iter().cloned().collect();
-    let turn_payload = json!({
-        "round": ctx.round, "role": "challenger", "ok": true, "verdict": critique.verdict,
+    let mut turn_payload = json!({
+        "round": round, "role": "challenger", "ok": true, "verdict": critique.verdict,
         "converged": eval.converged, "stalled": eval.stalled,
         "stall_reason": eval.stall_reason,
         "open_count": eval.open_issues.len(), "open_issues": eval.open_issues,
         "issue_set": issue_set, "dropped_locations": eval.dropped_locations,
         "failed_checks": eval.failed_checks, "critique": critique, "run_id": run_id,
     });
-    ctx.deps
-        .emit(EventKind::PlanDebateTurn, &ctx.task.id, turn_payload)?;
+    if let (Some(meta), Some(obj)) = (challenger_meta, turn_payload.as_object_mut()) {
+        obj.insert("challengers".to_string(), meta);
+    }
+    deps.emit(EventKind::PlanDebateTurn, task_id, turn_payload)?;
     if eval.converged {
         let conv = json!({
             "summary": plan.summary, "plan_contract_hash": hash, "plan_contract": plan,
-            "run_id": run_id, "round": ctx.round,
+            "run_id": run_id, "round": round,
         });
-        ctx.deps
-            .emit(EventKind::PlanConverged, &ctx.task.id, conv)?;
-        if ctx.deps.settings.repo.pipeline.require_plan_approval {
-            emit_plan_generated(ctx.deps, &ctx.task.id, plan, hash, Some(run_id))?;
+        deps.emit(EventKind::PlanConverged, task_id, conv)?;
+        if deps.settings.repo.pipeline.require_plan_approval {
+            emit_plan_generated(deps, task_id, plan, hash, Some(run_id))?;
             let why = format!(
                 "{PLAN_APPROVAL_PREFIX} {}",
                 unblock::one_line(&plan.summary, 200)
             );
-            unblock::block_untried(ctx.deps, &ctx.task.id, &why)?;
+            unblock::block_untried(deps, task_id, &why)?;
             return Ok(Next::Blocked);
         }
         let note = format_plan_approved_note(&plan.summary, hash);
-        ctx.deps
-            .store
-            .append_context_note(&ctx.task.id, &note, ctx.deps.now())?;
-        ctx.deps.move_to(
-            &ctx.task.id,
+        deps.store.append_context_note(task_id, &note, deps.now())?;
+        deps.move_to(
+            task_id,
             TaskState::Ready,
             None,
-            &format!("plan debate converged at round {}", ctx.round),
+            &format!("plan debate converged at round {round}"),
         )?;
         return Ok(Next::Ready);
     }
     if eval.needs_human || eval.stalled {
-        emit_plan_generated(ctx.deps, &ctx.task.id, plan, hash, Some(run_id))?;
+        emit_plan_generated(deps, task_id, plan, hash, Some(run_id))?;
         let reason = eval
             .needs_human_reason
             .as_deref()
             .or(eval.stall_reason.as_deref())
             .unwrap_or("stalled without convergence");
         unblock::block_untried(
-            ctx.deps,
-            &ctx.task.id,
+            deps,
+            task_id,
             &format!("{PLAN_DEBATE_STALLED_PREFIX} {reason}"),
         )?;
         return Ok(Next::Blocked);
     }
-    ctx.deps.move_to(
-        &ctx.task.id,
+    deps.move_to(
+        task_id,
         TaskState::Ready,
         None,
-        &format!(
-            "plan debate challenger round {} requested revisions",
-            ctx.round
-        ),
+        &format!("plan debate challenger round {round} requested revisions"),
     )?;
     Ok(Next::Ready)
+}
+
+/// Runs one sibling Challenger turn in parallel Tri-Party Plan Debate without
+/// mutating `TaskState` (the scheduler coordinator owns state transitions once
+/// all parallel siblings join).
+pub(crate) fn run_parallel_challenger_turn(
+    deps: &Deps,
+    target: &StageTarget,
+    task_id: &str,
+    challenger_id: &str,
+    round: u32,
+    grant: &Grant,
+) -> PortResult<Next> {
+    let clean = IntegrationGuard::acquire(&*deps.git, &[])?;
+    let tree = &clean.integration().tree;
+    let task = deps.store.get_task(task_id)?;
+    let snap = load_snapshot(deps, task_id)?;
+    let root = &tree.path;
+    let hook_execs = hook_host_executors(&target.executor, &target.executor_cmd);
+    if let Some(problem) = worker::hook_problem_any(deps, root, target.hook_required, &hook_execs) {
+        unblock::block_untried(deps, task_id, &problem)?;
+        return Ok(Next::Blocked);
+    }
+    let Some(plan) = snap.latest_plan.as_ref() else {
+        return Ok(Next::PlanChallengerPartial {
+            challenger_id: challenger_id.to_string(),
+            outcome: PlanChallengerPartialOutcome::TurnFailed {
+                run_id: None,
+                error: "challenger requires a prior author plan".to_string(),
+            },
+        });
+    };
+    let profile = crate::config::effective_profile(&deps.settings.repo, root);
+    let repo_memory = super::prompt::load_repo_memory(root);
+    let repo_ctx = PromptContext {
+        repo_root: root,
+        profile: &profile,
+        proof_required: deps.settings.repo.proof.required,
+        repo_memory: repo_memory.as_ref().map(|(body, _)| body.as_str()),
+    };
+    let steering: Vec<String> = task
+        .context_notes
+        .iter()
+        .filter_map(|n| n.strip_prefix(STEER_PREFIX).map(str::trim))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let base_prompt = build_challenger_prompt_with_failed_checks(
+        &task,
+        round,
+        plan,
+        &snap.open_issues,
+        &snap.failed_checks,
+        &steering,
+        &repo_ctx,
+    );
+    let initial_max_turns = if round >= 2 {
+        PLAN_CHALLENGER_DELTA_MAX_TURNS
+    } else {
+        PLAN_CHALLENGER_R1_MAX_TURNS
+    };
+    let schema = plan_critique_json_schema();
+    let ctx = TurnCtx {
+        deps,
+        target,
+        task: &task,
+        tree,
+        grant,
+        round,
+        role: "challenger",
+        prior_fails: snap.consecutive_fails,
+        fallback_plan: None,
+    };
+    let mut prompt = base_prompt.clone();
+    let mut active_schema = schema;
+    let mut max_turns = initial_max_turns;
+    for attempt in 0..2u8 {
+        let (run_id, outcome) = execute_runner(&ctx, prompt, active_schema, max_turns)?;
+        if let Some(hit) = &outcome.limit_hit {
+            return handle_audit_limit(deps, &*target.accounts, task_id, grant, hit);
+        }
+        if let Some(infra) = &outcome.infra {
+            return infra_next_with(deps, task_id, grant, &*target.accounts, infra);
+        }
+        if !outcome.succeeded() {
+            return Ok(Next::PlanChallengerPartial {
+                challenger_id: challenger_id.to_string(),
+                outcome: PlanChallengerPartialOutcome::TurnFailed {
+                    run_id: Some(run_id),
+                    error: outcome_failure_text(&outcome),
+                },
+            });
+        }
+        match validate_plan_critique(&outcome.final_text) {
+            Ok(critique) => {
+                return Ok(Next::PlanChallengerPartial {
+                    challenger_id: challenger_id.to_string(),
+                    outcome: PlanChallengerPartialOutcome::Critique {
+                        run_id,
+                        critique: Box::new(critique),
+                    },
+                });
+            }
+            Err(err)
+                if attempt == 0
+                    && worker::ensure_budget(deps, &task.root_id)?.check() == BudgetCheck::Ok =>
+            {
+                if outcome.final_text.trim().is_empty() {
+                    active_schema = "";
+                    max_turns = initial_max_turns;
+                    let repair = build_plan_format_repair_prompt_with_prior(
+                        "challenger",
+                        &err,
+                        &outcome.final_text,
+                        "",
+                    );
+                    prompt = format!("{base_prompt}\n\n{repair}");
+                } else {
+                    max_turns = PLAN_REPAIR_WITH_PRIOR_MAX_TURNS;
+                    prompt = build_plan_format_repair_prompt_with_prior(
+                        "challenger",
+                        &err,
+                        &outcome.final_text,
+                        schema,
+                    );
+                }
+            }
+            Err(err) => {
+                return Ok(Next::PlanChallengerPartial {
+                    challenger_id: challenger_id.to_string(),
+                    outcome: PlanChallengerPartialOutcome::TurnFailed {
+                        run_id: Some(run_id),
+                        error: err,
+                    },
+                });
+            }
+        }
+    }
+    Ok(Next::PlanChallengerPartial {
+        challenger_id: challenger_id.to_string(),
+        outcome: PlanChallengerPartialOutcome::TurnFailed {
+            run_id: None,
+            error: "repair exhausted".to_string(),
+        },
+    })
+}
+
+/// Aggregates all parallel Challenger outcomes for `round` on the scheduler
+/// thread, deduplicating P0/P1 findings and requiring unanimous convergence.
+pub(crate) fn finalize_parallel_challengers(
+    deps: &Deps,
+    task_id: &str,
+    round: u32,
+    plan: &PlanContract,
+    hash: &str,
+    critiques: &[(String, String, PlanCritique)],
+    failed_errors: &[(String, Option<String>, String)],
+) -> PortResult<Next> {
+    let task = deps.store.get_task(task_id)?;
+    let snap = load_snapshot(deps, task_id)?;
+    if let Some((cid, run_id, error)) = failed_errors.first() {
+        let combined = failed_errors
+            .iter()
+            .map(|(id, _, e)| format!("[{id}] {}", unblock::one_line(e, 140)))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let clean = unblock::one_line(&combined, 300);
+        deps.emit(
+            EventKind::PlanDebateTurn,
+            task_id,
+            json!({
+                "round": round, "role": "challenger", "challenger_id": cid,
+                "ok": false, "error": clean, "run_id": run_id,
+            }),
+        )?;
+        let fails = snap.consecutive_fails.saturating_add(1);
+        if fails >= MAX_CONSECUTIVE_TURN_FAILS {
+            emit_plan_generated(deps, task_id, plan, hash, run_id.as_deref())?;
+            let why = format!(
+                "{PLAN_DEBATE_STALLED_PREFIX} {fails} consecutive plan debate turn failures (challenger round {round}: {clean})"
+            );
+            unblock::block_untried(deps, task_id, &why)?;
+            return Ok(Next::Blocked);
+        }
+        let why = format!(
+            "plan debate challenger {cid} round {round} failed ({}); retrying",
+            unblock::one_line(error, 120)
+        );
+        deps.move_to(task_id, TaskState::Ready, None, &why)?;
+        return Ok(Next::Ready);
+    }
+    let clean = IntegrationGuard::acquire(&*deps.git, &[])?;
+    let root = &clean.integration().tree.path;
+    let pairs: Vec<(&str, &PlanCritique)> = critiques
+        .iter()
+        .map(|(cid, _, c)| (cid.as_str(), c))
+        .collect();
+    let eval = evaluate_critiques(
+        &task,
+        root,
+        &deps.settings.repo,
+        round,
+        plan,
+        &pairs,
+        &snap.open_issues,
+        &snap.round_issue_sets,
+    );
+    let merged = merge_critiques(&pairs, &eval.open_issues);
+    let primary_run_id = critiques
+        .first()
+        .map(|(_, rid, _)| rid.as_str())
+        .unwrap_or("");
+    let meta = json!(
+        critiques
+            .iter()
+            .map(|(cid, rid, c)| json!({
+                "id": cid, "run_id": rid, "verdict": c.verdict,
+                "issues_count": c.issues.len(),
+            }))
+            .collect::<Vec<_>>()
+    );
+    finish_challenger_eval(
+        deps,
+        task_id,
+        round,
+        primary_run_id,
+        plan,
+        hash,
+        &merged,
+        &eval,
+        Some(meta),
+    )
 }
 
 fn emit_plan_generated(

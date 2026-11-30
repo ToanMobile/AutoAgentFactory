@@ -2,7 +2,7 @@
 //! worker threads.
 
 use aaf_domain::gate::{GoldenScore, Receipt};
-use aaf_domain::pipeline::{ReviewIssue, ReviewerConfig};
+use aaf_domain::pipeline::{PlanCritique, ReviewIssue, ReviewerConfig};
 use aaf_fp::PartialAuditRecord;
 
 use super::super::stage_router::ProviderKey;
@@ -36,6 +36,12 @@ pub(crate) enum Job {
         task_id: String,
         role: DebateRole,
         round: u32,
+        challenger_id: Option<String>,
+    },
+    PlanChallengerTurn {
+        task_id: String,
+        round: u32,
+        challenger_id: String,
     },
     Audit {
         job: GateJob,
@@ -80,7 +86,9 @@ impl Job {
 
     pub(crate) fn task_id(&self) -> &str {
         match self {
-            Job::Agent { task_id } | Job::PlanTurn { task_id, .. } => task_id,
+            Job::Agent { task_id }
+            | Job::PlanTurn { task_id, .. }
+            | Job::PlanChallengerTurn { task_id, .. } => task_id,
             Job::Audit { job, .. }
             | Job::PostAudit { job, .. }
             | Job::DualReviewTurn { job, .. }
@@ -88,6 +96,18 @@ impl Job {
             | Job::Unblock { job, .. } => &job.task_id,
         }
     }
+}
+
+/// Result of one sibling parallel Plan Debate challenger turn.
+pub(crate) enum PlanChallengerPartialOutcome {
+    Critique {
+        run_id: String,
+        critique: Box<PlanCritique>,
+    },
+    TurnFailed {
+        run_id: Option<String>,
+        error: String,
+    },
 }
 
 /// Where the task is after a job.
@@ -116,6 +136,10 @@ pub(crate) enum Next {
     DualReviewPartial {
         reviewer_id: String,
         inconclusive: Option<Box<PartialAuditRecord>>,
+    },
+    PlanChallengerPartial {
+        challenger_id: String,
+        outcome: PlanChallengerPartialOutcome,
     },
     Blocked,
 }

@@ -201,6 +201,16 @@ impl Ctx {
                 stage.effort.clear();
             }
         }
+        for challenger in &mut cfg.repo.pipeline.plan_challengers {
+            if challenger.executor_cmd.trim().is_empty()
+                && (challenger.executor.trim().is_empty()
+                    || provider_for(&challenger.executor) == old_provider)
+            {
+                challenger.executor.clear();
+                challenger.model.clear();
+                challenger.effort.clear();
+            }
+        }
     }
 
     /// Builds a [`CostPolicy`] from tier-1 `[accounts.billing]` and persisted accounts.

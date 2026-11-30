@@ -70,6 +70,7 @@ impl Scheduler<'_> {
         self.state.gate_retries.remove(task_id);
         self.state.gate_transient_retries.remove(task_id);
         self.state.gate_slot_retries.remove(task_id);
+        self.state.gate_proof_device_retries.remove(task_id);
         self.state.gate_retry_after.remove(task_id);
         self.state.pre_audits.remove(task_id);
     }
@@ -96,6 +97,13 @@ impl Scheduler<'_> {
             .contains_key(&outcome.task_id)
         {
             return self.handle_dual_sibling_outcome(outcome);
+        }
+        if self
+            .state
+            .plan_debate_in_flight
+            .contains_key(&outcome.task_id)
+        {
+            return self.handle_plan_challenger_sibling_outcome(outcome);
         }
         if !matches!(
             outcome.next,
@@ -205,7 +213,7 @@ impl Scheduler<'_> {
                 self.state.clear_retry_counters(&outcome.task_id);
                 self.summary.blocked.push(outcome.task_id);
             }
-            Next::DualReviewPartial { .. } => {}
+            Next::DualReviewPartial { .. } | Next::PlanChallengerPartial { .. } => {}
         }
         Ok(())
     }
@@ -395,20 +403,9 @@ impl<'a> Scheduler<'a> {
                     self.summary.blocked.push(task.id);
                     continue;
                 }
-                Some(DebateNext::RunAuthor { round })
-                | Some(DebateNext::RunChallenger { round }) => {
-                    let role = if matches!(debate_step, Some(DebateNext::RunAuthor { .. })) {
-                        DebateRole::Author
-                    } else {
-                        DebateRole::Challenger
-                    };
+                Some(DebateNext::RunAuthor { round }) => {
                     let resolved = match self.router {
-                        Some(r) => match role {
-                            DebateRole::Author => r.resolve_plan_author(&self.deps.settings.repo),
-                            DebateRole::Challenger => {
-                                r.resolve_plan_challenger(&self.deps.settings.repo)
-                            }
-                        },
+                        Some(r) => r.resolve_plan_author(&self.deps.settings.repo),
                         None => Err(PortError::Invalid(
                             "plan debate is enabled, but no StageRouter was configured".to_string(),
                         )),
@@ -463,8 +460,127 @@ impl<'a> Scheduler<'a> {
                         WorkerLane::Coding,
                         Job::PlanTurn {
                             task_id: task.id,
-                            role,
+                            role: DebateRole::Author,
                             round,
+                            challenger_id: None,
+                        },
+                        provider,
+                        Some(grant),
+                        false,
+                    );
+                    return Ok(true);
+                }
+                Some(DebateNext::RunChallenger { round }) => {
+                    let snap = plan_job::load_snapshot(self.deps, &board.candidates[idx].id)?;
+                    let resolved = match self.router {
+                        Some(r) => r.resolve_plan_challengers(
+                            &board.candidates[idx],
+                            snap.latest_plan.as_ref(),
+                            &self.deps.settings.repo,
+                        ),
+                        None => Err(PortError::Invalid(
+                            "plan debate is enabled, but no StageRouter was configured".to_string(),
+                        )),
+                    };
+                    let targets = match resolved {
+                        Ok(ts) if !ts.is_empty() => ts,
+                        Ok(_) => {
+                            let task = board.candidates.remove(idx);
+                            let out = worker::block_infra(
+                                self.deps,
+                                &task.id,
+                                "pipeline.plan_challenger is not configured for plan debate",
+                            );
+                            self.summary.errors.extend(out.error);
+                            self.summary.blocked.push(task.id);
+                            continue;
+                        }
+                        Err(err) => {
+                            let task = board.candidates.remove(idx);
+                            let out = worker::block_infra(self.deps, &task.id, &err.to_string());
+                            self.summary.errors.extend(out.error);
+                            self.summary.blocked.push(task.id);
+                            continue;
+                        }
+                    };
+                    let budget = worker::ensure_budget(self.deps, &board.candidates[idx].root_id)?;
+                    if budget.check() != BudgetCheck::Ok {
+                        let task = board.candidates.remove(idx);
+                        self.block_budget_exceeded(&task, &budget)?;
+                        if crate::factory::is_repo_frozen(
+                            &*self.deps.store,
+                            &self.deps.settings.repo_root,
+                            self.deps.now(),
+                        )? {
+                            return Ok(false);
+                        }
+                        continue;
+                    }
+                    if targets.len() > 1 {
+                        let Some(plan) = snap.latest_plan else {
+                            let task = board.candidates.remove(idx);
+                            let out = worker::block_infra(
+                                self.deps,
+                                &task.id,
+                                "parallel challenger requires a prior author plan",
+                            );
+                            self.summary.errors.extend(out.error);
+                            self.summary.blocked.push(task.id);
+                            continue;
+                        };
+                        let plan_hash = snap.latest_plan_hash.unwrap_or_else(|| {
+                            crate::plan_debate::schema::canonical_plan_hash(&plan)
+                        });
+                        let specs = targets
+                            .into_iter()
+                            .map(|(cid, t)| {
+                                (
+                                    cid.to_string(),
+                                    t.provider_key.clone(),
+                                    Arc::clone(&t.accounts),
+                                )
+                            })
+                            .collect();
+                        if self.start_parallel_plan_challengers(
+                            scope, board, idx, round, plan, plan_hash, specs, exhausted,
+                        )? {
+                            return Ok(true);
+                        }
+                        idx += 1;
+                        continue;
+                    }
+                    let (cid, target) = targets[0];
+                    if exhausted.contains(&target.provider_key) {
+                        idx += 1;
+                        continue;
+                    }
+                    let Some(grant) = target
+                        .accounts
+                        .acquire_for(&board.candidates[idx].id, Purpose::Work)?
+                    else {
+                        exhausted.insert(target.provider_key.clone());
+                        idx += 1;
+                        continue;
+                    };
+                    let provider = target.provider_key.clone();
+                    let challenger_id = Some(cid.to_string());
+                    let task = board.candidates.remove(idx);
+                    self.deps
+                        .move_to(&task.id, TaskState::Running, None, "plan debate turn")?;
+                    board.open_review += 1;
+                    if !task.scope_paths.is_empty() {
+                        board.active_scopes.push(task.scope_paths);
+                    }
+                    self.parked.remove(&task.id);
+                    self.summary.requeued.retain(|id| id != &task.id);
+                    self.spawn_worker(
+                        scope,
+                        WorkerLane::Coding,
+                        Job::PlanTurn {
+                            task_id: task.id,
+                            role: DebateRole::Challenger,
+                            round,
+                            challenger_id,
                         },
                         provider,
                         Some(grant),

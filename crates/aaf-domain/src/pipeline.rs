@@ -202,6 +202,7 @@ pub struct GlobalPipelineConfig {
     pub escalate_implementer_after_reworks: Option<u32>,
     pub plan_author: Option<StageModelConfig>,
     pub plan_challenger: Option<StageModelConfig>,
+    pub plan_challengers: Vec<ReviewerConfig>,
     pub implementer: Option<StageModelConfig>,
     pub implementer_escalated: Option<StageModelConfig>,
 }

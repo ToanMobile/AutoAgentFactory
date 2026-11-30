@@ -269,7 +269,7 @@ fn compute_issue_set(open_issues: &[ReviewIssue]) -> BTreeSet<(String, String)> 
         .collect()
 }
 
-fn is_deterministic_docs_only_plan(task: &Task, cfg: &RepoConfig, plan: &PlanContract) -> bool {
+pub fn is_deterministic_docs_only_plan(task: &Task, cfg: &RepoConfig, plan: &PlanContract) -> bool {
     if task.priority == Priority::P0 || plan.files_to_change.is_empty() {
         return false;
     }
@@ -333,7 +333,12 @@ fn ac_ref_mentions(ac_ref: &str, idx: usize) -> bool {
     false
 }
 
-fn check_required_checklist(task: &Task, critique: &PlanCritique, failed: &mut Vec<String>) {
+fn check_required_checklist(
+    task: &Task,
+    critique: &PlanCritique,
+    prefix: &str,
+    failed: &mut Vec<String>,
+) {
     let required = (1..=task.spec.acceptance.len())
         .map(|i| format!("PLAN-AC-{i}"))
         .chain(
@@ -359,13 +364,13 @@ fn check_required_checklist(task: &Task, critique: &PlanCritique, failed: &mut V
             }
         }
         if !found {
-            failed.push(format!("missing required checklist item {req}"));
+            failed.push(format!("{prefix}missing required checklist item {req}"));
         } else {
             if !all_pass {
-                failed.push(format!("checklist item {req} failed"));
+                failed.push(format!("{prefix}checklist item {req} failed"));
             }
             if !all_ev {
-                failed.push(format!("checklist item {req} missing evidence"));
+                failed.push(format!("{prefix}checklist item {req} missing evidence"));
             }
         }
     }
@@ -379,6 +384,25 @@ fn check_plan_structure(
 ) {
     if plan.files_to_change.is_empty() {
         failed.push("plan.files_to_change must not be empty".to_string());
+    }
+    let explicit_scope: BTreeSet<String> = task
+        .scope_paths
+        .iter()
+        .filter_map(|p| normalize_repo_path(p).ok())
+        .collect();
+    for change in &plan.files_to_change {
+        if let Ok(norm) = normalize_repo_path(&change.path)
+            && !explicit_scope.contains(&norm)
+            && crate::gate::head_lock::is_locked_control_plane_path(
+                &norm,
+                &cfg.gate.head_lock_globs,
+            )
+        {
+            failed.push(format!(
+                "files_to_change path {:?} is head-locked agent/control-plane config and cannot be edited by the implementer; remove it from files_to_change",
+                norm
+            ));
+        }
     }
     let docs_only = is_deterministic_docs_only_plan(task, cfg, plan);
     if !task.spec.acceptance.is_empty() {
@@ -413,9 +437,44 @@ fn check_plan_structure(
     }
 }
 
-/// Mechanically verifies a Challenger's [`PlanCritique`] against all 6 Plan
-/// Debate checks (§D.2.3 & R3-PROTO-4), checking convergence BEFORE stagnation
-/// and round cap.
+fn namespaced_issue_id(cid: &str, raw_id: &str, multi: bool) -> String {
+    let trimmed = raw_id.trim();
+    if !multi || trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    let prefix = format!("{cid}:");
+    if trimmed.starts_with(&prefix) {
+        trimmed.to_string()
+    } else {
+        format!("{prefix}{trimmed}")
+    }
+}
+
+fn merge_duplicate_issue(existing: &mut ReviewIssue, incoming: &ReviewIssue, cid: &str) {
+    if incoming.severity < existing.severity {
+        existing.severity = incoming.severity;
+    }
+    let inc_desc = incoming.description.trim();
+    if !inc_desc.is_empty() && !existing.description.contains(inc_desc) {
+        if existing.description.trim().is_empty() {
+            existing.description = format!("[{cid}] {inc_desc}");
+        } else {
+            existing.description = format!("{} | [{cid}] {inc_desc}", existing.description.trim());
+        }
+    }
+    let inc_fix = incoming.proposed_fix.trim();
+    if !inc_fix.is_empty() && !existing.proposed_fix.contains(inc_fix) {
+        if existing.proposed_fix.trim().is_empty() {
+            existing.proposed_fix = inc_fix.to_string();
+        } else {
+            existing.proposed_fix = format!("{} | {inc_fix}", existing.proposed_fix.trim());
+        }
+    }
+}
+
+/// Mechanically verifies a single Challenger's [`PlanCritique`] against all 6
+/// Plan Debate checks (§D.2.3 & R3-PROTO-4), checking convergence BEFORE
+/// stagnation and round cap.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_critique(
     task: &Task,
@@ -427,8 +486,45 @@ pub fn evaluate_critique(
     prior_open_issues: &[ReviewIssue],
     prior_round_sets: &[(BTreeSet<(String, String)>, usize)],
 ) -> CritiqueEvaluation {
+    evaluate_critiques(
+        task,
+        repo_root,
+        cfg,
+        round,
+        plan,
+        &[("default", critique)],
+        prior_open_issues,
+        prior_round_sets,
+    )
+}
+
+/// Mechanically verifies 1..N parallel Challengers' [`PlanCritique`]s for a
+/// round, deduplicating P0/P1 issues across challengers and requiring unanimous
+/// checklist pass + `CONVERGED` + 0 open P0/P1 for convergence.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_critiques(
+    task: &Task,
+    repo_root: &Path,
+    cfg: &RepoConfig,
+    round: u32,
+    plan: &PlanContract,
+    critiques: &[(&str, &PlanCritique)],
+    prior_open_issues: &[ReviewIssue],
+    prior_round_sets: &[(BTreeSet<(String, String)>, usize)],
+) -> CritiqueEvaluation {
+    let multi = critiques.len() > 1;
     let (mut failed_checks, mut dropped_locations) = (Vec::new(), Vec::new());
-    check_required_checklist(task, critique, &mut failed_checks);
+    if critiques.is_empty() {
+        failed_checks.push("no challenger critiques recorded".to_string());
+    }
+    for (cid, critique) in critiques {
+        let prefix = if multi {
+            format!("[{cid}] ")
+        } else {
+            String::new()
+        };
+        check_required_checklist(task, critique, &prefix, &mut failed_checks);
+    }
 
     let planned: BTreeSet<String> = plan
         .files_to_change
@@ -440,37 +536,64 @@ pub fn evaluate_critique(
                 .filter_map(|t| normalize_repo_path(&t.test_path).ok()),
         )
         .collect();
-    let (mut open_issues, mut seen_ids) = (Vec::new(), BTreeSet::new());
+    let mut open_issues: Vec<ReviewIssue> = Vec::new();
+    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+    let mut dedup_idx: BTreeMap<(String, String), usize> = BTreeMap::new();
 
-    for issue in &critique.issues {
-        let valid = normalize_repo_path(strip_line_suffix(&issue.location))
-            .is_ok_and(|norm| repo_root.join(&norm).exists() || planned.contains(&norm));
-        if !valid {
-            dropped_locations.push(issue.location.clone());
-        } else if matches!(issue.severity, IssueSeverity::P0 | IssueSeverity::P1)
-            && (issue.id.is_empty() || seen_ids.insert(issue.id.clone()))
-        {
-            open_issues.push(issue.clone());
+    for (cid, critique) in critiques {
+        for issue in &critique.issues {
+            let valid = normalize_repo_path(strip_line_suffix(&issue.location))
+                .is_ok_and(|norm| repo_root.join(&norm).exists() || planned.contains(&norm));
+            if !valid {
+                dropped_locations.push(issue.location.clone());
+                continue;
+            }
+            if !matches!(issue.severity, IssueSeverity::P0 | IssueSeverity::P1) {
+                continue;
+            }
+            let dedup_key = (
+                issue.category.trim().to_ascii_lowercase(),
+                canonical_issue_location(&issue.location),
+            );
+            if multi && let Some(&idx) = dedup_idx.get(&dedup_key) {
+                merge_duplicate_issue(&mut open_issues[idx], issue, cid);
+                continue;
+            }
+            let mut cloned = issue.clone();
+            cloned.id = namespaced_issue_id(cid, &issue.id, multi);
+            if cloned.id.is_empty() || seen_ids.insert(cloned.id.clone()) {
+                let idx = open_issues.len();
+                dedup_idx.entry(dedup_key).or_insert(idx);
+                open_issues.push(cloned);
+            }
         }
     }
 
-    let mut resolved: BTreeMap<&str, ResolvedStatus> = BTreeMap::new();
-    for res in &critique.resolved_from_previous {
-        resolved
-            .entry(res.issue_id.trim())
-            .and_modify(|cur| {
-                if res.status == ResolvedStatus::Upheld {
-                    *cur = ResolvedStatus::Upheld;
-                }
-            })
-            .or_insert(res.status);
-    }
+    let per_challenger_resolved: Vec<BTreeMap<&str, ResolvedStatus>> = critiques
+        .iter()
+        .map(|(_, critique)| {
+            let mut map: BTreeMap<&str, ResolvedStatus> = BTreeMap::new();
+            for res in &critique.resolved_from_previous {
+                map.entry(res.issue_id.trim())
+                    .and_modify(|cur| {
+                        if res.status == ResolvedStatus::Upheld {
+                            *cur = ResolvedStatus::Upheld;
+                        }
+                    })
+                    .or_insert(res.status);
+            }
+            map
+        })
+        .collect();
     for prior in prior_open_issues {
         let blocking = matches!(prior.severity, IssueSeverity::P0 | IssueSeverity::P1);
-        let cleared = matches!(
-            resolved.get(prior.id.trim()),
-            Some(ResolvedStatus::VerifiedFixed | ResolvedStatus::Withdrawn)
-        );
+        let cleared = !per_challenger_resolved.is_empty()
+            && per_challenger_resolved.iter().all(|resolved| {
+                matches!(
+                    resolved.get(prior.id.trim()),
+                    Some(ResolvedStatus::VerifiedFixed | ResolvedStatus::Withdrawn)
+                )
+            });
         if blocking && !cleared && (prior.id.is_empty() || seen_ids.insert(prior.id.clone())) {
             open_issues.push(prior.clone());
         }
@@ -480,16 +603,29 @@ pub fn evaluate_critique(
     let issue_set = compute_issue_set(&open_issues);
     let open_count = open_issues.len();
 
-    let needs_human_reason = if critique.verdict == PlanCritiqueVerdict::NeedsHuman {
-        Some(if let Some(q) = plan.open_questions.first() {
-            format!("challenger flagged NEEDS_HUMAN ({q})")
+    let all_converged = !critiques.is_empty()
+        && critiques
+            .iter()
+            .all(|(_, c)| c.verdict == PlanCritiqueVerdict::Converged);
+    let needs_human_challenger = critiques
+        .iter()
+        .find(|(_, c)| c.verdict == PlanCritiqueVerdict::NeedsHuman)
+        .map(|(cid, _)| *cid);
+
+    let needs_human_reason = if let Some(cid) = needs_human_challenger {
+        let who = if multi {
+            format!("challenger {cid}")
         } else {
-            "challenger flagged NEEDS_HUMAN (blocking ambiguity or infeasible assumption)"
-                .to_string()
+            "challenger".to_string()
+        };
+        Some(if let Some(q) = plan.open_questions.first() {
+            format!("{who} flagged NEEDS_HUMAN ({q})")
+        } else {
+            format!("{who} flagged NEEDS_HUMAN (blocking ambiguity or infeasible assumption)")
         })
     } else if !plan.open_questions.is_empty()
         && failed_checks.is_empty()
-        && critique.verdict == PlanCritiqueVerdict::Converged
+        && all_converged
         && open_issues.is_empty()
     {
         Some(format!(
@@ -503,10 +639,8 @@ pub fn evaluate_critique(
     let needs_human = needs_human_reason.is_some();
 
     // Check convergence FIRST before stagnation or round cap (§D.2.4).
-    let converged = !needs_human
-        && failed_checks.is_empty()
-        && open_issues.is_empty()
-        && critique.verdict == PlanCritiqueVerdict::Converged;
+    let converged =
+        !needs_human && failed_checks.is_empty() && open_issues.is_empty() && all_converged;
 
     let stall_reason = if converged {
         None
@@ -547,6 +681,55 @@ pub fn evaluate_critique(
         issue_set,
         dropped_locations,
         failed_checks,
+    }
+}
+
+/// Combines multiple parallel Challengers' critiques into one compact
+/// [`PlanCritique`] for persistence and Author delta revision.
+pub fn merge_critiques(
+    critiques: &[(&str, &PlanCritique)],
+    dedup_issues: &[ReviewIssue],
+) -> PlanCritique {
+    if let [(_, single)] = critiques {
+        return (*single).clone();
+    }
+    let mut checklist = Vec::new();
+    let mut resolved = Vec::new();
+    for (cid, critique) in critiques {
+        for item in &critique.checklist {
+            let mut c = item.clone();
+            if !c.pass {
+                c.evidence = format!("[{cid}] {}", c.evidence.trim());
+            }
+            checklist.push(c);
+        }
+        for res in &critique.resolved_from_previous {
+            let mut r = res.clone();
+            if r.status == ResolvedStatus::Upheld {
+                r.reason = format!("[{cid}] {}", r.reason.trim());
+            }
+            resolved.push(r);
+        }
+    }
+    let verdict = if critiques
+        .iter()
+        .any(|(_, c)| c.verdict == PlanCritiqueVerdict::NeedsHuman)
+    {
+        PlanCritiqueVerdict::NeedsHuman
+    } else if !critiques.is_empty()
+        && critiques
+            .iter()
+            .all(|(_, c)| c.verdict == PlanCritiqueVerdict::Converged)
+    {
+        PlanCritiqueVerdict::Converged
+    } else {
+        PlanCritiqueVerdict::Revise
+    };
+    PlanCritique {
+        checklist,
+        resolved_from_previous: resolved,
+        issues: dedup_issues.to_vec(),
+        verdict,
     }
 }
 

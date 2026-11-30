@@ -40,6 +40,10 @@ pub(in crate::factory) fn gate_payload(
     let duration_ms = receipt_duration_ms(receipt);
     let proof_ok = post_audit::proof_verified(deps, worktree, receipt);
     let score = compute_mechanical_score(receipt, proof_ok, false, false).score;
+    let proof_env_block = is_proof_only_block(receipt)
+        .then(|| crate::proof::classify_proof_env_block(&receipt.reasons))
+        .flatten()
+        .map(aaf_domain::proof::ProofBlockKind::as_str);
     json!({
         "status": receipt.status, "reasons": receipt.reasons, "tree_fp": receipt.tree_fp,
         "config_hash": receipt.config_hash, "gated_tree": receipt.repo_root,
@@ -53,6 +57,7 @@ pub(in crate::factory) fn gate_payload(
         "commands_passed": passed, "commands_total": receipt.commands.len(),
         "duration_ms": duration_ms,
         "mechanical_score": score,
+        "proof_env_block": proof_env_block,
     })
 }
 

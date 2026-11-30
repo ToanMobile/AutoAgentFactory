@@ -142,7 +142,7 @@ pub fn build_audit_command(cfg: &CrossAuditConfig) -> Result<Vec<String>, String
     policy::build_audit_command(cfg)
 }
 
-pub(crate) use super::audit_turn::run_auditor_turn;
+pub(crate) use super::audit_turn::{run_auditor_turn, run_auditor_turn_with_oracle_red};
 use super::audit_turn::{short_circuit_audit_reason_with_limit, with_clean_tree};
 use super::ports::{AccountPool, Grant};
 use super::rework_filter;

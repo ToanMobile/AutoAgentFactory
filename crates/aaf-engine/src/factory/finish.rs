@@ -37,7 +37,8 @@ pub(super) use helpers::{
 };
 use transient::{is_config_error, is_transient_oracle};
 pub(super) use transient::{
-    is_fast_slot_exit, is_transient_slot_starvation, slot_starvation_backoff,
+    is_fast_slot_exit, is_transient_slot_starvation, proof_device_backoff, slot_starvation_backoff,
+    transient_gate_backoff,
 };
 
 /// Written by the gate thread before it reports a task, read by the
@@ -259,6 +260,11 @@ pub(crate) enum GateRetryKind {
         receipt: Box<Receipt>,
         batch_group: Option<u32>,
     },
+    ProofDeviceUnavailable {
+        why: String,
+        receipt: Box<Receipt>,
+        batch_group: Option<u32>,
+    },
 }
 
 pub(crate) enum Resolution {
@@ -310,6 +316,9 @@ pub(crate) fn settle(
     };
     match judged.verdict {
         Verdict::Clear(receipt) => {
+            if deps.settings.repo.proof.required {
+                let _ = ladder::clear_proof_device_pause(&*deps.store, &deps.settings.repo_root);
+            }
             let needs_audit = post_audit::needs_post_gate_audit(deps, job, &receipt);
             if !(needs_audit && already_emitted_clear_gate(deps, &task.id, &receipt)) {
                 emit_gate(&receipt)?;
@@ -368,12 +377,26 @@ pub(crate) fn settle(
                     batch_group: judged.batch_group,
                 }));
             }
+            let has_host_auto = has_host_proof_automation(&deps.settings.repo.proof);
+            if is_proof_only_block(&receipt)
+                && has_host_auto
+                && crate::proof::classify_proof_env_block(&receipt.reasons)
+                    == Some(crate::proof::ProofBlockKind::DeviceUnavailable)
+            {
+                let _ =
+                    ladder::pause_proof_device(&*deps.store, &deps.settings.repo_root, deps.now());
+                let why = crate::proof::proof_only_block_message(&receipt.reasons, true)
+                    .unwrap_or_else(|| receipt.reasons.join("; "));
+                return Ok(Resolution::Retry(GateRetryKind::ProofDeviceUnavailable {
+                    why,
+                    receipt: Box::new(receipt),
+                    batch_group: judged.batch_group,
+                }));
+            }
             emit_gate(&receipt)?;
             if is_proof_only_block(&receipt)
-                && let Some(msg) = crate::proof::proof_only_block_message(
-                    &receipt.reasons,
-                    has_host_proof_automation(&deps.settings.repo.proof),
-                )
+                && let Some(msg) =
+                    crate::proof::proof_only_block_message(&receipt.reasons, has_host_auto)
             {
                 return blocked(msg);
             }

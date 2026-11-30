@@ -476,3 +476,111 @@ fn handle_audit_failure_stops_early_on_score_plateau() {
         "plateau (86 -> 86 -> 85) must stop audit_rework early"
     );
 }
+
+#[test]
+fn handle_audit_failure_stops_early_on_actionless_score_only_findings() {
+    let world = World::new();
+    let task = add_gating_task(&world, "t-score-only");
+    let deps = world.deps();
+    deps.emit(
+        EventKind::CrossAudit,
+        "t-score-only",
+        json!({
+            "phase": "post_gate",
+            "verdict": "fail: [P1] G3 (80/100 (min avg 95, crit 90))",
+            "effective_score": 80,
+        }),
+    )
+    .unwrap();
+    let findings = vec![finding(
+        "G3",
+        "[P1] [rev-a] G3: minor style concern without code citation",
+        "80/100 (min avg 95, crit 90)",
+    )];
+    // Fail #1 (emitted above) allows 1 rework attempt; repeated fail #2 still without file:line stops early.
+    assert!(
+        handle_audit_failure(&deps, &task, &findings)
+            .unwrap()
+            .is_some(),
+        "first score-only fail with deduction_reason allows 1 rework"
+    );
+    deps.emit(
+        EventKind::CrossAudit,
+        "t-score-only",
+        json!({ "phase": "post_gate", "verdict": "fail: G3 scored 80 < 90" }),
+    )
+    .unwrap();
+    assert!(
+        handle_audit_failure(&deps, &task, &findings)
+            .unwrap()
+            .is_none(),
+        "repeated actionless score-only finding without any file:line must stop rework early"
+    );
+}
+
+#[test]
+fn handle_audit_failure_stops_early_on_repeated_identical_binary_finding() {
+    let world = World::new();
+    let task = add_gating_task(&world, "t-rep-bin");
+    let deps = world.deps();
+    let findings = vec![finding(
+        "AC-1",
+        "missing real-vehicle measurement",
+        "docs/specs/car.md:499",
+    )];
+    let emit_fail = || {
+        deps.emit(
+            EventKind::CrossAudit,
+            "t-rep-bin",
+            json!({
+                "phase": "post_gate",
+                "verdict": "fail: AC-1 (docs/specs/car.md:499)",
+                "findings": [
+                    {"id": "AC-1", "question": "missing measurement", "evidence": "docs/specs/car.md:499"}
+                ],
+            }),
+        )
+        .unwrap();
+    };
+
+    // Fail #1 -> allow rework #1; fail #2 -> allow escalated rework #2; fail #3 -> stop early.
+    emit_fail();
+    assert!(
+        handle_audit_failure(&deps, &task, &findings)
+            .unwrap()
+            .is_some(),
+        "first binary failure should allow rework"
+    );
+    deps.move_to(
+        "t-rep-bin",
+        aaf_domain::task::TaskState::Running,
+        None,
+        "r1",
+    )
+    .unwrap();
+    deps.move_to("t-rep-bin", aaf_domain::task::TaskState::Gating, None, "g1")
+        .unwrap();
+    emit_fail();
+    assert!(
+        handle_audit_failure(&deps, &task, &findings)
+            .unwrap()
+            .is_some(),
+        "second binary failure allows escalated implementer one attempt"
+    );
+    deps.move_to(
+        "t-rep-bin",
+        aaf_domain::task::TaskState::Running,
+        None,
+        "r2",
+    )
+    .unwrap();
+    deps.move_to("t-rep-bin", aaf_domain::task::TaskState::Gating, None, "g2")
+        .unwrap();
+    emit_fail();
+    assert!(
+        handle_audit_failure(&deps, &task, &findings)
+            .unwrap()
+            .is_none(),
+        "identical repeated binary finding across 2 consecutive reworks must stop early"
+    );
+}

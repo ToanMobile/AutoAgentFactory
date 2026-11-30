@@ -308,10 +308,12 @@ fn emit_fail_and_rework_with(
     } else {
         None
     };
+    let converted = issues_to_findings(findings);
     let mut payload = json!({
         "phase": "post_gate", "verdict": format!("fail: {summary}"),
         "dual_consensus": false, "adjudicated": adjudicated, "mechanical_score": mech,
         "tree_fp": receipt.tree_fp, "config_hash": receipt.config_hash,
+        "findings": converted,
     });
     if let (Some(eff), Some(obj)) = (effective_score, payload.as_object_mut()) {
         obj.insert("effective_score".to_string(), json!(eff));
@@ -320,7 +322,6 @@ fn emit_fail_and_rework_with(
         obj.insert("reused_from".to_string(), json!(prior_id));
     }
     deps.emit(EventKind::CrossAudit, &task.id, payload)?;
-    let converted = issues_to_findings(findings);
     if let Some(next) = unblock::handle_audit_failure(deps, task, &converted)? {
         return Ok(next);
     }

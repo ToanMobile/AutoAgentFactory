@@ -505,7 +505,7 @@ pub fn run_flows_and_record_proof_with_env(
     let canon_root = fs::canonicalize(repo_root)?;
     super::validate_host_capture_device(&canon_root, cfg, HOST_PROOF_FLOWS_DEVICE)?;
     let allowlist = resolve_secret_allowlist(allowlist_override)?;
-    let _device_lock = super::capture::acquire_proof_device_lock(data_dir);
+    let _device_lock = super::capture::acquire_proof_device_lock(data_dir)?;
 
     let mut results = Vec::with_capacity(flows.len());
     let mut image: Option<CapturedImage> = None;

@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 
 use crate::config::AuditScope;
-use crate::oracle_config::OracleMode;
+use crate::oracle_config::{OracleCompileRedPolicy, OracleMode};
 
 /// The embedded file.
 pub const DEFAULTS_TOML: &str = include_str!("../defaults.toml");
@@ -78,6 +78,7 @@ pub struct PipelineDefaults {
 #[serde(deny_unknown_fields)]
 pub struct GateDefaults {
     pub red_green_oracle: OracleMode,
+    pub oracle_compile_red_policy: OracleCompileRedPolicy,
 }
 
 #[derive(Debug, Deserialize)]
@@ -337,6 +338,10 @@ mod tests {
         assert_eq!(repo.cross_audit.executor, d.cross_audit.executor);
         assert_eq!(repo.pipeline.plan_stage, d.pipeline.plan_stage);
         assert_eq!(repo.gate.red_green_oracle, d.gate.red_green_oracle);
+        assert_eq!(
+            repo.gate.oracle_compile_red_policy,
+            d.gate.oracle_compile_red_policy
+        );
         assert_eq!(repo.full_gate.cooldown_hours, d.full_gate.cooldown_hours);
         assert_eq!(repo.full_gate.max_days, d.full_gate.max_days);
         let global = crate::config::GlobalConfig::deserialize(layered(

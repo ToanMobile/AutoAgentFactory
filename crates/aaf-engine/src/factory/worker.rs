@@ -4,7 +4,7 @@
 
 mod guards;
 mod types;
-pub(crate) use types::{GateJob, Job, Next, Outcome, PreGateAudit};
+pub(crate) use types::{GateJob, Job, Next, Outcome, PlanChallengerPartialOutcome, PreGateAudit};
 
 use std::path::Path;
 
@@ -23,7 +23,7 @@ pub(super) use super::audit_turn::{halt_on_infra_with, infra_words};
 use super::ports::{AccountPool, Grant};
 pub(crate) use super::prompt::PLAN_EXECUTOR;
 use super::prompt::sandbox_policy_for;
-use super::scheduler::dual_coord;
+use super::scheduler::{dual_coord, plan_coord};
 use super::stage_router::{
     ProviderKey, StageRouter, StageTarget, hook_host_executors, rework_count,
 };
@@ -53,11 +53,19 @@ pub(crate) fn run_job(
             task_id,
             role,
             round,
+            challenger_id,
         } => {
             let target = match router {
                 Some(r) => match role {
                     DebateRole::Author => r.resolve_plan_author(&deps.settings.repo),
-                    DebateRole::Challenger => r.resolve_plan_challenger(&deps.settings.repo),
+                    DebateRole::Challenger => match challenger_id.as_deref() {
+                        Some(cid) => r.plan_challenger_by_id(cid).ok_or_else(|| {
+                            PortError::Invalid(format!(
+                                "plan challenger {cid:?} is not configured in StageRouter"
+                            ))
+                        }),
+                        None => r.resolve_plan_challenger(&deps.settings.repo),
+                    },
                 },
                 None => Err(PortError::Invalid(
                     "plan debate turn requires a configured StageRouter".to_string(),
@@ -67,6 +75,9 @@ pub(crate) fn run_job(
                 target.and_then(|t| plan_job::run_plan_turn(deps, t, &task_id, role, round, g))
             })
         }
+        Job::PlanChallengerTurn { .. } => grant
+            .ok_or_else(missing_grant)
+            .and_then(|g| plan_coord::run_plan_challenger_job(deps, router, job, g)),
         Job::Audit { job, lock_fp } => grant
             .ok_or_else(missing_grant)
             .and_then(|g| audit_backend::execute_audit(deps, audit_backend, job, &lock_fp, g)),

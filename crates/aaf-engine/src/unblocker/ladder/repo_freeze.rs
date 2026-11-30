@@ -14,8 +14,41 @@ pub const REPO_FREEZE_COOLDOWN_SECS: i64 = 1800;
 pub const MAX_REPO_PROBE_COUNT: u32 = 3;
 /// Default consecutive root failures before freezing a repository.
 pub const DEFAULT_REPO_FREEZE_THRESHOLD: u32 = 3;
+/// Cooldown window during which new coding tasks are paused on a proof-required
+/// repo after host proof device/emulator unavailability (`DeviceUnavailable`).
+pub const PROOF_DEVICE_PAUSE_SECS: i64 = 900;
 
 pub use aaf_fp::fs_private::repo_frozen_key;
+
+pub fn repo_proof_paused_until_key(repo_root: &str) -> String {
+    format!(
+        "repo_proof_paused_until:{}",
+        aaf_fp::repo_id(Path::new(repo_root))
+    )
+}
+
+/// True when `repo_root` is currently in a proof-device-unavailable pause window.
+pub fn is_proof_device_paused(store: &dyn KvStore, repo_root: &str, now: i64) -> PortResult<bool> {
+    Ok(
+        parse_i64_meta(store, &repo_proof_paused_until_key(repo_root))?
+            .is_some_and(|until| until > now),
+    )
+}
+
+/// Pauses new coding dispatch for `repo_root` until `now + PROOF_DEVICE_PAUSE_SECS`
+/// (monotonic: never shortens an existing longer pause).
+pub fn pause_proof_device(store: &dyn KvStore, repo_root: &str, now: i64) -> PortResult<i64> {
+    let key = repo_proof_paused_until_key(repo_root);
+    let candidate = now.saturating_add(PROOF_DEVICE_PAUSE_SECS);
+    let next = parse_i64_meta(store, &key)?.map_or(candidate, |cur| cur.max(candidate));
+    store.set_meta(&key, &next.to_string())?;
+    Ok(next)
+}
+
+/// Clears any active proof-device-unavailable pause for `repo_root`.
+pub fn clear_proof_device_pause(store: &dyn KvStore, repo_root: &str) -> PortResult<()> {
+    store.set_meta(&repo_proof_paused_until_key(repo_root), "")
+}
 
 pub fn repo_frozen_until_key(repo_root: &str) -> String {
     format!(
@@ -251,6 +284,7 @@ pub fn unfreeze_repo(store: &dyn KvStore, repo_root: &str) -> PortResult<()> {
     store.set_meta(&repo_probe_count_key(repo_root), "0")?;
     store.set_meta(&repo_failed_roots_key(repo_root), "")?;
     store.set_meta(&repo_no_change_roots_key(repo_root), "")?;
+    clear_proof_device_pause(store, repo_root)?;
     Ok(())
 }
 

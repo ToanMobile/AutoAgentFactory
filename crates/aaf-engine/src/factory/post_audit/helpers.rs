@@ -7,7 +7,6 @@ use aaf_domain::config::CrossAuditConfig;
 use aaf_domain::event::EventKind;
 use aaf_domain::gate::{GateMode, GoldenScore, PostGateAuditRecord, Receipt, Severity};
 use aaf_domain::ports::{InfraFailure, InfraKind, PortResult};
-use aaf_domain::task::ImmutableSpec;
 use serde_json::json;
 
 use crate::cross_audit::{AuditVerdict, Finding, MechanicalScoreReport};
@@ -20,10 +19,6 @@ use crate::store_compliance::PRE_EXISTING_PREFIX;
 
 const LARGE_DIFF_MIN_FILES: usize = 3;
 const LARGE_DIFF_MAX_PROD_LOC: usize = 200;
-
-const BEHAVIORAL_RED_UNPROVEN_CHECKLIST_NOTE: &str = "Oracle behavioral_red_unproven: verify that \
-     the new module's tests contain non-vacuous behavioral assertions exercising real production \
-     logic and edge cases";
 
 fn diff_header_path(line: &str) -> &str {
     if let Some((_, rhs)) = line
@@ -91,22 +86,11 @@ pub(crate) fn is_large_worktree_diff(deps: &Deps, worktree: &TaskWorktree) -> bo
 }
 
 /// True when the receipt reports an oracle `behavioral_red_unproven` warning.
-pub(super) fn has_behavioral_red_unproven(receipt: &Receipt) -> bool {
+pub(crate) fn has_behavioral_red_unproven(receipt: &Receipt) -> bool {
     receipt
         .reasons
         .iter()
         .any(|r| r.contains("behavioral_red_unproven") || r.contains("behavioral red unproven"))
-}
-
-/// Clones `spec` and appends the `behavioral_red_unproven` checklist note when
-/// `receipt` carries that warning.
-pub(crate) fn spec_with_behavioral_red(spec: &ImmutableSpec, receipt: &Receipt) -> ImmutableSpec {
-    let mut out = spec.clone();
-    if has_behavioral_red_unproven(receipt) {
-        out.acceptance
-            .push(BEHAVIORAL_RED_UNPROVEN_CHECKLIST_NOTE.to_string());
-    }
-    out
 }
 
 /// True when proof is not required for this diff or the signed proof for

@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use aaf_domain::event::{EventKind, FactoryEvent};
 use aaf_domain::ports::{PortResult, TaskStore};
+use aaf_domain::proof::{ProofBlockKind, classify_proof_env_block};
 use aaf_domain::task::TaskState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,11 +27,21 @@ pub struct AutonomyMetrics {
     #[serde(default)]
     pub gate_first_pass_rate_pct: Option<f64>,
     #[serde(default)]
+    pub gate_infra_blocked: u64,
+    #[serde(default)]
+    pub gate_code_tasks_evaluated: u64,
+    #[serde(default)]
+    pub gate_code_first_pass_clear: u64,
+    #[serde(default)]
+    pub gate_code_first_pass_rate_pct: Option<f64>,
+    #[serde(default)]
     pub gate_avg_duration_ms: Option<u64>,
     #[serde(default)]
     pub cross_audit_total: u64,
     #[serde(default)]
     pub cross_audit_failed: u64,
+    #[serde(default)]
+    pub cross_audit_inconclusive: u64,
     #[serde(default)]
     pub cross_audit_fail_rate_pct: Option<f64>,
     #[serde(default)]
@@ -103,11 +114,17 @@ pub fn compute_autonomy_metrics(
     done_task_ids: &HashSet<String>,
     events: &[FactoryEvent],
 ) -> AutonomyMetrics {
+    struct FirstGate {
+        key: (bool, i64, usize),
+        clear: bool,
+        infra_blocked: bool,
+    }
     let mut observable_done: HashSet<&str> = HashSet::new();
     let mut human_intervened: HashSet<&str> = HashSet::new();
-    let mut first_gate: HashMap<&str, ((bool, i64, usize), bool)> = HashMap::new();
+    let mut first_gate: HashMap<&str, FirstGate> = HashMap::new();
     let (mut gate_dur_sum, mut gate_dur_count) = (0u128, 0u64);
-    let (mut cross_audit_total, mut cross_audit_failed) = (0u64, 0u64);
+    let (mut cross_audit_total, mut cross_audit_failed, mut cross_audit_inconclusive) =
+        (0u64, 0u64, 0u64);
     let mut implementer_escalations = 0u64;
 
     for (idx, ev) in events.iter().enumerate() {
@@ -128,25 +145,37 @@ pub fn compute_autonomy_metrics(
                 if let Some(tid) = ev.task_id.as_deref() {
                     let key = (ev.id.is_none(), ev.id.unwrap_or(ev.created_at), idx);
                     let clear = is_gate_clear(&ev.payload_json);
+                    let infra_blocked =
+                        !clear && is_gate_proof_device_unavailable(&ev.payload_json);
                     first_gate
                         .entry(tid)
-                        .and_modify(|(best_key, best_clear)| {
-                            if key < *best_key {
-                                *best_key = key;
-                                *best_clear = clear;
+                        .and_modify(|best| {
+                            if key < best.key {
+                                best.key = key;
+                                best.clear = clear;
+                                best.infra_blocked = infra_blocked;
                             }
                         })
-                        .or_insert((key, clear));
+                        .or_insert(FirstGate {
+                            key,
+                            clear,
+                            infra_blocked,
+                        });
                 }
             }
-            EventKind::CrossAudit => {
-                if let Some(failed) = classify_cross_audit(&ev.payload_json) {
+            EventKind::CrossAudit => match classify_cross_audit_outcome(&ev.payload_json) {
+                AuditOutcome::Pass => {
                     cross_audit_total = cross_audit_total.saturating_add(1);
-                    if failed {
-                        cross_audit_failed = cross_audit_failed.saturating_add(1);
-                    }
                 }
-            }
+                AuditOutcome::Fail => {
+                    cross_audit_total = cross_audit_total.saturating_add(1);
+                    cross_audit_failed = cross_audit_failed.saturating_add(1);
+                }
+                AuditOutcome::Inconclusive => {
+                    cross_audit_inconclusive = cross_audit_inconclusive.saturating_add(1);
+                }
+                AuditOutcome::Skip => {}
+            },
             EventKind::ImplementerEscalated => {
                 implementer_escalations = implementer_escalations.saturating_add(1);
             }
@@ -159,7 +188,11 @@ pub fn compute_autonomy_metrics(
     let done_without_human = done_tasks.saturating_sub(intervened);
     let gate_tasks_evaluated = u64::try_from(first_gate.len()).unwrap_or(u64::MAX);
     let gate_first_pass_clear =
-        u64::try_from(first_gate.values().filter(|(_, clear)| *clear).count()).unwrap_or(u64::MAX);
+        u64::try_from(first_gate.values().filter(|g| g.clear).count()).unwrap_or(u64::MAX);
+    let gate_infra_blocked =
+        u64::try_from(first_gate.values().filter(|g| g.infra_blocked).count()).unwrap_or(u64::MAX);
+    let gate_code_tasks_evaluated = gate_tasks_evaluated.saturating_sub(gate_infra_blocked);
+    let gate_code_first_pass_clear = gate_first_pass_clear;
     let gate_avg_duration_ms = (gate_dur_count > 0)
         .then(|| u64::try_from(gate_dur_sum / u128::from(gate_dur_count)).unwrap_or(u64::MAX));
 
@@ -170,9 +203,17 @@ pub fn compute_autonomy_metrics(
         gate_tasks_evaluated,
         gate_first_pass_clear,
         gate_first_pass_rate_pct: rate_pct(gate_first_pass_clear, gate_tasks_evaluated),
+        gate_infra_blocked,
+        gate_code_tasks_evaluated,
+        gate_code_first_pass_clear,
+        gate_code_first_pass_rate_pct: rate_pct(
+            gate_code_first_pass_clear,
+            gate_code_tasks_evaluated,
+        ),
         gate_avg_duration_ms,
         cross_audit_total,
         cross_audit_failed,
+        cross_audit_inconclusive,
         cross_audit_fail_rate_pct: rate_pct(cross_audit_failed, cross_audit_total),
         implementer_escalations,
     }
@@ -246,24 +287,88 @@ fn gate_duration_ms(payload_json: &str) -> Option<u64> {
         .and_then(|p| p["duration_ms"].as_u64())
 }
 
-/// Returns `None` for non-verdict fallback markers, `Some(true)` for fail, `Some(false)` otherwise.
-fn classify_cross_audit(payload_json: &str) -> Option<bool> {
+fn is_gate_proof_device_unavailable(payload_json: &str) -> bool {
     let Ok(p) = serde_json::from_str::<Value>(payload_json) else {
-        return Some(false);
+        return false;
     };
+    if p["proof_env_block"].as_str() == Some(ProofBlockKind::DeviceUnavailable.as_str()) {
+        return true;
+    }
+    if p["head_lock_status"]
+        .as_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("blocked"))
+        || p["store_status"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("blocked"))
+        || p["static_critical"].as_u64().unwrap_or(0) > 0
+    {
+        return false;
+    }
+    let passed = p["commands_passed"].as_u64().unwrap_or(0);
+    let total = p["commands_total"].as_u64().unwrap_or(0);
+    if passed < total {
+        return false;
+    }
+    let reasons: Vec<String> = p["reasons"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    classify_proof_env_block(&reasons) == Some(ProofBlockKind::DeviceUnavailable)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuditOutcome {
+    Pass,
+    Fail,
+    Inconclusive,
+    Skip,
+}
+
+/// Classifies a `CrossAudit` event payload honestly:
+/// - Replay (`reused_from != null`), `auth_fallback`, and `auth_wait` -> `Skip`
+/// - `inconclusive*` -> `Inconclusive` (counted separately, never as `Pass`)
+/// - `fail*` -> `Fail`
+/// - `pass*` / `clean` / `approved` -> `Pass`
+fn classify_cross_audit_outcome(payload_json: &str) -> AuditOutcome {
+    let Ok(p) = serde_json::from_str::<Value>(payload_json) else {
+        return AuditOutcome::Skip;
+    };
+    if p.get("reused_from").is_some_and(|v| !v.is_null()) {
+        return AuditOutcome::Skip;
+    }
     let verdict = p["verdict"]
         .as_str()
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if verdict == "auth_fallback" {
-        return None;
+    if verdict.is_empty() || matches!(verdict.as_str(), "auth_fallback" | "auth_wait") {
+        return AuditOutcome::Skip;
     }
-    let is_fail = verdict == "fail"
+    if verdict == "inconclusive"
+        || verdict.starts_with("inconclusive:")
+        || verdict.starts_with("inconclusive ")
+    {
+        return AuditOutcome::Inconclusive;
+    }
+    if verdict == "fail"
         || verdict == "failed"
         || verdict.starts_with("fail:")
-        || verdict.starts_with("fail ");
-    Some(is_fail)
+        || verdict.starts_with("fail ")
+    {
+        return AuditOutcome::Fail;
+    }
+    if matches!(verdict.as_str(), "pass" | "clean" | "approved")
+        || verdict.starts_with("pass:")
+        || verdict.starts_with("pass ")
+    {
+        return AuditOutcome::Pass;
+    }
+    AuditOutcome::Skip
 }
 
 #[cfg(test)]
@@ -311,17 +416,34 @@ mod tests {
     }
 
     #[test]
-    fn cross_audit_skips_auth_fallback_and_handles_fail_variants() {
-        assert_eq!(classify_cross_audit(r#"{"verdict":"auth_fallback"}"#), None);
-        assert_eq!(classify_cross_audit(r#"{"verdict":"pass"}"#), Some(false));
-        assert_eq!(classify_cross_audit(r#"{"verdict":"fail"}"#), Some(true));
+    fn cross_audit_skips_auth_fallback_replays_and_separates_inconclusive() {
         assert_eq!(
-            classify_cross_audit(r#"{"verdict":"FAIL: missing test"}"#),
-            Some(true)
+            classify_cross_audit_outcome(r#"{"verdict":"auth_fallback"}"#),
+            AuditOutcome::Skip
         );
         assert_eq!(
-            classify_cross_audit(r#"{"verdict":"inconclusive: timeout"}"#),
-            Some(false)
+            classify_cross_audit_outcome(r#"{"verdict":"auth_wait"}"#),
+            AuditOutcome::Skip
+        );
+        assert_eq!(
+            classify_cross_audit_outcome(r#"{"verdict":"fail: AC-1","reused_from":42}"#),
+            AuditOutcome::Skip
+        );
+        assert_eq!(
+            classify_cross_audit_outcome(r#"{"verdict":"pass"}"#),
+            AuditOutcome::Pass
+        );
+        assert_eq!(
+            classify_cross_audit_outcome(r#"{"verdict":"fail"}"#),
+            AuditOutcome::Fail
+        );
+        assert_eq!(
+            classify_cross_audit_outcome(r#"{"verdict":"FAIL: missing test"}"#),
+            AuditOutcome::Fail
+        );
+        assert_eq!(
+            classify_cross_audit_outcome(r#"{"verdict":"inconclusive: timeout"}"#),
+            AuditOutcome::Inconclusive
         );
     }
 }

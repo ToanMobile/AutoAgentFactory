@@ -9,8 +9,8 @@ use aaf_domain::config::{
 };
 use aaf_domain::pipeline::{
     CostGuardConfig, DEFAULT_SPIKE_FACTOR, GlobalCostGuardConfig, GlobalPipelineConfig,
-    GlobalUnblockerConfig, MAX_PLAN_ROUNDS_CAP, MAX_PR_REWORK_ROUNDS_CAP, StageModelConfig,
-    distinct_real_reviewer_providers, validate_reviewers,
+    GlobalUnblockerConfig, MAX_PLAN_ROUNDS_CAP, MAX_PR_REWORK_ROUNDS_CAP, ReviewerConfig,
+    StageModelConfig, distinct_real_reviewer_providers, validate_reviewers,
 };
 use serde::Deserialize;
 
@@ -203,6 +203,7 @@ pub(crate) struct PipelineOverlay {
     pub escalate_implementer_after_reworks: Option<u32>,
     pub plan_author: Option<StageModelConfig>,
     pub plan_challenger: Option<StageModelConfig>,
+    pub plan_challengers: Option<Vec<ReviewerConfig>>,
     pub implementer: Option<StageModelConfig>,
     pub implementer_escalated: Option<StageModelConfig>,
 }
@@ -235,7 +236,11 @@ pub(crate) fn merge_pipeline(
     presence: &RepoKeyPresence,
     source: &str,
     warnings: &mut Vec<String>,
-) {
+) -> Result<(), String> {
+    validate_reviewers(&global.plan_challengers)
+        .map_err(|err| format!("global pipeline.plan_challengers: {err}"))?;
+    validate_reviewers(&repo.plan_challengers)
+        .map_err(|err| format!("pipeline.plan_challengers: {err}"))?;
     if global.plan_stage == Some(true) {
         repo.plan_stage = true;
     }
@@ -311,12 +316,19 @@ pub(crate) fn merge_pipeline(
         warnings,
     );
     inherit_stage(&global.plan_author, &mut repo.plan_author);
-    inherit_stage(&global.plan_challenger, &mut repo.plan_challenger);
+    if repo.plan_challengers.is_empty() && repo.plan_challenger.is_empty() {
+        if !global.plan_challengers.is_empty() {
+            repo.plan_challengers = global.plan_challengers.clone();
+        } else {
+            inherit_stage(&global.plan_challenger, &mut repo.plan_challenger);
+        }
+    }
     inherit_stage(&global.implementer, &mut repo.implementer);
     inherit_stage(
         &global.implementer_escalated,
         &mut repo.implementer_escalated,
     );
+    Ok(())
 }
 
 /// Validates reviewer IDs in both Tier 1 and Tier 2 and merges Dual-Review
@@ -558,5 +570,10 @@ pub(crate) fn apply_pipeline_overlay(
                 "{source}: pipeline.{field} ignored: {TRUSTED_ONLY}"
             ));
         }
+    }
+    if overlay.plan_challengers.is_some() {
+        warnings.push(format!(
+            "{source}: pipeline.plan_challengers ignored: {TRUSTED_ONLY}"
+        ));
     }
 }

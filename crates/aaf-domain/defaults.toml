@@ -44,7 +44,10 @@ require_plan_approval = false
 [gate]
 # [10] Oracle red->green: test mới phải fail trước sửa, pass sau sửa (chống
 # test rỗng). "off", "warn" (chỉ ghi nhận), "block" (chặn).
-red_green_oracle = "warn"
+red_green_oracle = "block"
+# Khi red_green_oracle = "block", chính sách cho compile_red (test gọi symbol mới
+# chưa tồn tại ở base): "warn" (buộc post-gate ORACLE-RED audit), "blocked", "unverified".
+oracle_compile_red_policy = "warn"
 
 [proof]
 # [11] Mặc định bật (true) cho mọi profile mobile & game (android, ios, flutter,

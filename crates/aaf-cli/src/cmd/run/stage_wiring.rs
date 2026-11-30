@@ -236,33 +236,41 @@ pub(super) fn build_stage_router(
     let (p_a, p_c) = (&pipe.plan_author, &pipe.plan_challenger);
     let impl_t = (!p_i.is_empty()).then(|| mk(st(p_i), false)).transpose()?;
     let esc_t = (!p_e.is_empty()).then(|| mk(st(p_e), false)).transpose()?;
-    let (pa, pc) = if pipe.plan_debate {
+    let (pa, pc, pcs) = if pipe.plan_debate {
         let pa = (!p_a.is_empty()).then(|| mk(st(p_a), true)).transpose()?;
         let a_exec = pa.as_ref().unwrap_or(&def).executor.as_str();
-        let pc = if !p_c.is_empty() {
-            Some(mk(st(p_c), true)?)
-        } else if !cross.executor.trim().is_empty() || !cross.executor_cmd.trim().is_empty() {
-            let eff = match cross.executor.trim() {
-                "" => "custom".into(),
-                ex => resolve_auto_audit_executor(a_exec, ex, &ctx.path_var, &ctx.home),
-            };
-            let same_prov = same_audit_provider(a_exec, &eff)
-                || (aaf_engine::factory::audit_cmd_is_claude(&cross.executor_cmd)
-                    && same_audit_provider(a_exec, "claude"));
-            if same_prov {
+        if !pipe.plan_challengers.is_empty() {
+            let mut list = Vec::with_capacity(pipe.plan_challengers.len());
+            for c in &pipe.plan_challengers {
+                list.push((c.id.clone(), mk(rv(c), true)?));
+            }
+            (pa, None, list)
+        } else {
+            let pc = if !p_c.is_empty() {
+                Some(mk(st(p_c), true)?)
+            } else if !cross.executor.trim().is_empty() || !cross.executor_cmd.trim().is_empty() {
+                let eff = match cross.executor.trim() {
+                    "" => "custom".into(),
+                    ex => resolve_auto_audit_executor(a_exec, ex, &ctx.path_var, &ctx.home),
+                };
+                let same_prov = same_audit_provider(a_exec, &eff)
+                    || (aaf_engine::factory::audit_cmd_is_claude(&cross.executor_cmd)
+                        && same_audit_provider(a_exec, "claude"));
+                if same_prov {
+                    let found = first_distinct(&cross.reviewers, a_exec);
+                    found.map(|r| mk(rv(r), true)).transpose()?
+                } else {
+                    let x = cross;
+                    Some(mk((&eff, &x.executor_cmd, &x.model, &x.effort), true)?)
+                }
+            } else {
                 let found = first_distinct(&cross.reviewers, a_exec);
                 found.map(|r| mk(rv(r), true)).transpose()?
-            } else {
-                let x = cross;
-                Some(mk((&eff, &x.executor_cmd, &x.model, &x.effort), true)?)
-            }
-        } else {
-            let found = first_distinct(&cross.reviewers, a_exec);
-            found.map(|r| mk(rv(r), true)).transpose()?
-        };
-        (pa, pc)
+            };
+            (pa, pc, Vec::new())
+        }
     } else {
-        (None, None)
+        (None, None, Vec::new())
     };
     let mut revs = Vec::new();
     if cross.dual_review {
@@ -270,7 +278,8 @@ pub(super) fn build_stage_router(
             revs.push((r.id.clone(), mk(rv(r), true)?));
         }
     }
-    let router = StageRouter::from_targets(def, impl_t, esc_t, pa, pc, revs, pools);
+    let router = StageRouter::from_targets(def, impl_t, esc_t, pa, pc, revs, pools)
+        .with_plan_challengers(pcs);
     super::adopt_wiring::attach(router, ctx, repo, cfg, db)
 }
 

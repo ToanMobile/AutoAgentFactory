@@ -207,6 +207,9 @@ pub struct PipelineConfig {
     pub escalate_implementer_after_reworks: u32,
     pub plan_author: StageModelConfig,
     pub plan_challenger: StageModelConfig,
+    /// Optional multi-challenger list (`[[pipeline.plan_challengers]]`) for tiered
+    /// parallel Plan Debate consensus (backward-compatible with `plan_challenger`).
+    pub plan_challengers: Vec<ReviewerConfig>,
     pub implementer: StageModelConfig,
     pub implementer_escalated: StageModelConfig,
 }
@@ -224,6 +227,7 @@ impl Default for PipelineConfig {
             escalate_implementer_after_reworks: DEFAULT_ESCALATE_IMPLEMENTER_AFTER_REWORKS,
             plan_author: StageModelConfig::default(),
             plan_challenger: StageModelConfig::default(),
+            plan_challengers: Vec::new(),
             implementer: StageModelConfig::default(),
             implementer_escalated: StageModelConfig::default(),
         }
