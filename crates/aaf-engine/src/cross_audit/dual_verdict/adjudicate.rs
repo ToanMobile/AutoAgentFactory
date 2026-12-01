@@ -35,6 +35,31 @@ fn strip_line_suffix(loc: &str) -> &str {
     }
 }
 
+fn is_path_boundary(bytes: &[u8], idx: usize) -> bool {
+    bytes
+        .get(idx)
+        .is_none_or(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-')))
+}
+
+fn contains_path_bounded(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = haystack[pos..].find(needle) {
+        let start = pos + rel;
+        let end = start + needle.len();
+        let before_ok = start == 0 || is_path_boundary(bytes, start - 1);
+        let after_ok = is_path_boundary(bytes, end);
+        if before_ok && after_ok {
+            return true;
+        }
+        pos = start + 1;
+    }
+    false
+}
+
 fn path_matches_issue_context(norm: &str, iss: &ReviewIssue, hunks: &DiffHunks) -> bool {
     if hunks.keys().any(|k| {
         normalize_repo_path(k)
@@ -50,11 +75,11 @@ fn path_matches_issue_context(norm: &str, iss: &ReviewIssue, hunks: &DiffHunks) 
         return true;
     }
     // Outside the diff and issue file itself, only allow a full repo-relative
-    // path (containing `/`) explicitly named in the issue description.
+    // path (containing `/`) explicitly named with path boundaries in `description`.
     if norm.contains('/') {
         let norm_lower = norm.to_ascii_lowercase();
         let desc_lower = iss.description.to_ascii_lowercase();
-        return desc_lower.contains(&norm_lower);
+        return contains_path_bounded(&desc_lower, &norm_lower);
     }
     false
 }
@@ -397,16 +422,48 @@ fn parse_own_object_verdict_fields(obj: &str) -> (Option<String>, Option<String>
     (issue_id, decision)
 }
 
+fn text_has_issue_id_concur(segment: &str, issue_id: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    let needle = issue_id.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = lower.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find(&needle) {
+        let start = pos + rel;
+        let end = start + needle.len();
+        let before_ok = start == 0 || is_word_boundary(bytes, start - 1);
+        let after_ok = is_word_boundary(bytes, end);
+        if before_ok && after_ok {
+            let after = &lower[end..];
+            let trimmed = after.trim_start_matches(|c: char| {
+                c.is_ascii_whitespace()
+                    || matches!(
+                        c,
+                        ':' | '=' | '-' | '>' | '"' | '\'' | '*' | '_' | '`' | ')' | ']'
+                    )
+            });
+            if trimmed.starts_with("concur") && is_word_boundary(trimmed.as_bytes(), 6) {
+                return true;
+            }
+        }
+        pos = end;
+    }
+    false
+}
+
 /// Returns `true` when malformed prior adjudication text `raw` already named an
-/// explicit `CONCUR` decision (quoted JSON or unquoted `decision: CONCUR`) and
-/// a subsequent format-repair result `repaired` dropped a finding that cannot be
-/// conclusively verified as `REBUT`-only in its own depth-0 verdict object.
+/// explicit `CONCUR` decision (quoted JSON, unquoted `decision: CONCUR`, or
+/// plain prose `<issue_id>: CONCUR`) and a subsequent format-repair result
+/// `repaired` dropped a finding that cannot be conclusively verified as
+/// `REBUT`-only in its own depth-0 verdict object.
 pub fn repair_downgraded_prior_concur(
     raw: &str,
     _original_issues: &[ReviewIssue],
     repaired: &AdjudicationResult,
 ) -> bool {
-    if repaired.dropped_p1_issues.is_empty() || !text_has_concur_decision(raw) {
+    if repaired.dropped_p1_issues.is_empty() {
         return false;
     }
     let dropped_ids: Vec<&str> = repaired
@@ -414,6 +471,12 @@ pub fn repair_downgraded_prior_concur(
         .iter()
         .map(|(iss, _)| iss.id.as_str())
         .collect();
+    let has_direct_prose_concur = dropped_ids
+        .iter()
+        .any(|id| text_has_issue_id_concur(raw, id));
+    if !text_has_concur_decision(raw) && !has_direct_prose_concur {
+        return false;
+    }
     let parsed_objects: Vec<(String, String)> = extract_object_spans(raw)
         .into_iter()
         .filter_map(|obj| {
