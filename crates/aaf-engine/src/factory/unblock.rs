@@ -21,7 +21,7 @@ use crate::unblocker::{FailureSignal, Ladder, QuotaRoute, failure_digest};
 use crate::webhook::WebhookEvent;
 
 mod audit_rework;
-mod proposer;
+pub(super) mod proposer;
 #[cfg(test)]
 pub(crate) use audit_rework::{audit_fails_since_reset, is_auto_replan_event};
 pub(crate) use audit_rework::{

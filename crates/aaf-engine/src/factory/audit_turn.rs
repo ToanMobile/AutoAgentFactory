@@ -147,14 +147,16 @@ pub(crate) fn run_auditor_turn_with_oracle_red(
     ) {
         Ok(report) => report,
         Err(err) => {
+            let tok = watch.take_error_tokens(&run.request.run_id);
+            let measured = (tok.0 > 0 || tok.1 > 0) && tokens_measured;
             worker::end_run(
                 deps,
                 task,
                 &run,
                 RunStatus::Failed,
                 None,
-                (0, 0),
-                false,
+                tok,
+                measured,
                 false,
             )?;
             return Err(err);

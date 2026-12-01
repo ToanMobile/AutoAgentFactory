@@ -224,3 +224,275 @@ fn invoke_runner_persists_error_tokens_without_reclassifying_port_error() {
     let budget = world.db.get_budget(&task.root_id).unwrap();
     assert_eq!(budget.tokens_used, 30);
 }
+
+#[test]
+fn auditor_primary_error_drains_error_tokens_through_infra_watch() {
+    use std::sync::Arc;
+
+    use aaf_domain::ports::{
+        AgentRequest, AgentRunner, BudgetStore, EventSink, PortError, PortResult,
+    };
+    use aaf_domain::run::RunStatus;
+
+    struct FailingAuditTokenRunner;
+    impl AgentRunner for FailingAuditTokenRunner {
+        fn run(&self, _: &AgentRequest) -> PortResult<AgentOutcome> {
+            Err(PortError::NotFound("missing audit cwd".to_string()))
+        }
+
+        fn take_error_tokens(&self, _run_id: &str) -> (u64, u64) {
+            (29, 8)
+        }
+
+        fn reports_tokens(&self) -> bool {
+            true
+        }
+    }
+
+    let world = World::new();
+    world.add("t-aud");
+    let deps = world.deps();
+    let task = world.task("t-aud");
+    let wt = deps.git.task_worktree(&task.id).unwrap();
+    let grant = crate::factory::Grant::new(None, None);
+    let backend = crate::factory::audit_backend::AuditBackend {
+        runner: Arc::new(FailingAuditTokenRunner),
+        accounts: Arc::clone(&deps.accounts),
+        provider: "grok".to_string(),
+        hook_required: false,
+    };
+    let input = crate::cross_audit::AuditInput {
+        spec: task.spec.clone(),
+        diff: "diff --git a/a.rs b/a.rs\n+fn f() {}\n".to_string(),
+        mobile: false,
+    };
+
+    let err = crate::factory::audit_turn::run_auditor_turn_with_oracle_red(
+        &deps,
+        Some(&backend),
+        &task,
+        &input,
+        &wt,
+        &grant,
+        true,
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, PortError::NotFound(ref m) if m == "missing audit cwd"),
+        "expected NotFound, got {err:?}"
+    );
+    let runs = world.db.runs_for_task("t-aud").unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, RunStatus::Failed);
+    assert_eq!(runs[0].tokens_in, 29);
+    assert_eq!(runs[0].tokens_out, 8);
+    let budget = world.db.get_budget(&task.root_id).unwrap();
+    assert_eq!(budget.tokens_used, 37);
+    let evs = world.db.events_for_task("t-aud", 20).unwrap();
+    assert!(
+        evs.iter()
+            .any(|e| e.kind == aaf_domain::event::EventKind::RunFinished
+                && e.payload_json.contains("\"tokens_measured\":true")),
+        "RunFinished must mark tokens_measured=true when error tokens were billed: {evs:?}"
+    );
+}
+
+#[test]
+fn auditor_repair_error_drains_error_tokens_into_report() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use aaf_domain::ports::{AgentRequest, AgentRunner, BudgetStore, PortError, PortResult};
+
+    struct RepairErrRunner(AtomicU32);
+    impl AgentRunner for RepairErrRunner {
+        fn run(&self, _: &AgentRequest) -> PortResult<AgentOutcome> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(AgentOutcome {
+                    exit_code: Some(0),
+                    timed_out: false,
+                    final_text: "not valid json verdict".to_string(),
+                    tokens_in: 100,
+                    tokens_out: 20,
+                    limit_hit: None,
+                    infra: None,
+                    log_tail: String::new(),
+                })
+            } else {
+                Err(PortError::Invalid("repair failed".to_string()))
+            }
+        }
+
+        fn take_error_tokens(&self, _run_id: &str) -> (u64, u64) {
+            (11, 4)
+        }
+
+        fn reports_tokens(&self) -> bool {
+            true
+        }
+    }
+
+    let world = World::new();
+    world.add("t-rep");
+    let deps = world.deps();
+    let task = world.task("t-rep");
+    let wt = deps.git.task_worktree(&task.id).unwrap();
+    let grant = crate::factory::Grant::new(None, None);
+    let backend = crate::factory::audit_backend::AuditBackend {
+        runner: Arc::new(RepairErrRunner(AtomicU32::new(0))),
+        accounts: Arc::clone(&deps.accounts),
+        provider: "grok".to_string(),
+        hook_required: false,
+    };
+    let input = crate::cross_audit::AuditInput {
+        spec: task.spec.clone(),
+        diff: "diff --git a/a.rs b/a.rs\n+fn f() {}\n".to_string(),
+        mobile: false,
+    };
+
+    let (report, _, _) = crate::factory::audit_turn::run_auditor_turn_with_oracle_red(
+        &deps,
+        Some(&backend),
+        &task,
+        &input,
+        &wt,
+        &grant,
+        true,
+        false,
+    )
+    .unwrap();
+    assert_eq!(report.tokens_in, 111);
+    assert_eq!(report.tokens_out, 24);
+    let runs = world.db.runs_for_task("t-rep").unwrap();
+    assert_eq!(runs[0].tokens_in, 111);
+    assert_eq!(runs[0].tokens_out, 24);
+    let budget = world.db.get_budget(&task.root_id).unwrap();
+    assert_eq!(budget.tokens_used, 135);
+}
+
+#[test]
+fn proposer_recorder_drains_error_tokens_through_infra_watch() {
+    use aaf_domain::ports::{
+        AgentRequest, AgentRunner, BudgetStore, EventSink, PortError, PortResult, SandboxPolicy,
+    };
+    use aaf_domain::run::RunStatus;
+
+    struct FailingPropRunner;
+    impl AgentRunner for FailingPropRunner {
+        fn run(&self, _: &AgentRequest) -> PortResult<AgentOutcome> {
+            Err(PortError::NotFound("missing prop cwd".to_string()))
+        }
+
+        fn take_error_tokens(&self, _run_id: &str) -> (u64, u64) {
+            (23, 7)
+        }
+
+        fn reports_tokens(&self) -> bool {
+            true
+        }
+    }
+
+    let world = World::new();
+    world.add("t-prop");
+    let deps = world.deps();
+    let task = world.task("t-prop");
+    let inner = FailingPropRunner;
+    let watch = crate::factory::audit_turn::InfraWatch::new(&inner);
+    let recorder = crate::factory::unblock::proposer::ProposerRecorder {
+        deps: &deps,
+        task: &task,
+        branch: "aaf/t-prop".to_string(),
+        account_id: None,
+        inner: &watch,
+    };
+    let req = AgentRequest {
+        run_id: "prop-run-1".to_string(),
+        prompt: "decompose".to_string(),
+        cwd: "/tmp".to_string(),
+        account: None,
+        timeout_secs: 30,
+        sandbox: SandboxPolicy::default(),
+        json_schema: None,
+        max_turns: None,
+    };
+
+    let err = recorder.run(&req).unwrap_err();
+    assert!(matches!(err, PortError::NotFound(ref m) if m == "missing prop cwd"));
+    let runs = world.db.runs_for_task("t-prop").unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, RunStatus::Failed);
+    assert_eq!(runs[0].tokens_in, 23);
+    assert_eq!(runs[0].tokens_out, 7);
+    let budget = world.db.get_budget(&task.root_id).unwrap();
+    assert_eq!(budget.tokens_used, 30);
+    let evs = world.db.events_for_task("t-prop", 20).unwrap();
+    assert!(
+        evs.iter()
+            .any(|e| e.kind == aaf_domain::event::EventKind::RunFinished
+                && e.payload_json.contains("\"tokens_measured\":true")),
+        "{evs:?}"
+    );
+}
+
+#[test]
+fn plan_job_execute_runner_drains_error_tokens_without_reclassifying() {
+    use std::sync::Arc;
+
+    use aaf_domain::ports::{AgentRequest, AgentRunner, BudgetStore, PortError, PortResult};
+    use aaf_domain::run::RunStatus;
+
+    struct FailingPlanRunner;
+    impl AgentRunner for FailingPlanRunner {
+        fn run(&self, _: &AgentRequest) -> PortResult<AgentOutcome> {
+            Err(PortError::Invalid("bad plan env".to_string()))
+        }
+
+        fn take_error_tokens(&self, _run_id: &str) -> (u64, u64) {
+            (31, 9)
+        }
+
+        fn reports_tokens(&self) -> bool {
+            true
+        }
+    }
+
+    let world = World::new();
+    world.add("t-plan");
+    let deps = world.deps();
+    let task = world.task("t-plan");
+    let wt = deps.git.task_worktree(&task.id).unwrap();
+    let grant = crate::factory::Grant::new(None, None);
+    let target = crate::factory::stage_router::StageTarget {
+        provider_key: crate::factory::stage_router::ProviderKey("claude".to_string()),
+        executor: "claude".to_string(),
+        executor_cmd: String::new(),
+        model: String::new(),
+        effort: String::new(),
+        runner: Arc::new(FailingPlanRunner),
+        accounts: Arc::clone(&deps.accounts),
+        provider_kind: None,
+        hook_required: false,
+    };
+    let ctx = crate::factory::plan_job::TurnCtx {
+        deps: &deps,
+        target: &target,
+        task: &task,
+        tree: &wt,
+        grant: &grant,
+        round: 1,
+        role: "author",
+        prior_fails: 0,
+        fallback_plan: None,
+    };
+    let err =
+        crate::factory::plan_job::execute_runner(&ctx, "plan".to_string(), "", 6).unwrap_err();
+    assert!(matches!(err, PortError::Invalid(ref m) if m == "bad plan env"));
+    let runs = world.db.runs_for_task("t-plan").unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, RunStatus::Failed);
+    assert_eq!(runs[0].tokens_in, 31);
+    assert_eq!(runs[0].tokens_out, 9);
+    let budget = world.db.get_budget(&task.root_id).unwrap();
+    assert_eq!(budget.tokens_used, 40);
+}

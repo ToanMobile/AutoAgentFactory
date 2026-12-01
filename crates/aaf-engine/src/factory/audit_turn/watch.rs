@@ -112,6 +112,10 @@ impl AgentRunner for InfraWatch<'_> {
         Ok(outcome)
     }
 
+    fn take_error_tokens(&self, run_id: &str) -> (u64, u64) {
+        self.runner.take_error_tokens(run_id)
+    }
+
     fn reports_tokens(&self) -> bool {
         self.runner.reports_tokens()
     }

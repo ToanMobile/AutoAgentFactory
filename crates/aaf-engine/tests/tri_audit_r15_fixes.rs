@@ -141,6 +141,67 @@ fn case_variant_tracked_test_stays_high_risk_even_when_deleted_locally() {
     );
 }
 
+#[test]
+fn non_ascii_tracked_test_deleted_locally_stays_high_risk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    run_git(repo, &["init", "-b", "main"]);
+    run_git(repo, &["config", "user.email", "test@example.com"]);
+    run_git(repo, &["config", "user.name", "Test"]);
+    run_git(repo, &["config", "core.ignorecase", "true"]);
+
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::create_dir_all(repo.join("Tests")).unwrap();
+    fs::write(repo.join("src/foo.js"), "export const x = 1;\n").unwrap();
+    // NFC tracked non-ASCII test path that git C-quotes unless core.quotePath=false.
+    fs::write(repo.join("Tests/caf\u{00e9}_test.rs"), "// tracked\n").unwrap();
+    run_git(repo, &["add", "."]);
+    run_git(repo, &["commit", "-m", "init"]);
+
+    // Delete locally so only the git base tree holds the tracked non-ASCII file.
+    fs::remove_file(repo.join("Tests/caf\u{00e9}_test.rs")).unwrap();
+
+    let cfg = RepoConfig::default();
+    let spec = ImmutableSpec {
+        description: "Update feature".to_string(),
+        acceptance: vec!["unit test passes".to_string()],
+    };
+    let task = Task::new_root(
+        "t-r16-unicode",
+        repo.to_string_lossy(),
+        "Add flag",
+        spec,
+        Priority::P2,
+        1,
+    );
+
+    for candidate in [
+        "Tests/caf\u{00e9}_test.rs",
+        "tests/CAF\u{00c9}_test.rs",
+        "tests/cafe\u{0301}_test.rs",
+    ] {
+        let plan = p2_plan(candidate);
+        assert!(
+            !is_tier_s_lightweight_plan_for_repo(&task, Some(&plan), &cfg, Some(repo)),
+            "deleted tracked non-ASCII test candidate `{candidate}` must stay high-risk"
+        );
+        assert_eq!(
+            classify_tier_for_repo(&task, Some(&plan), &cfg, Some(repo)),
+            TaskTier::L,
+            "candidate `{candidate}` must classify as TaskTier::L"
+        );
+    }
+
+    // A genuinely brand-new ASCII test still stays Tier-S lightweight.
+    let brand_new = p2_plan("tests/brand_new_test.rs");
+    assert!(is_tier_s_lightweight_plan_for_repo(
+        &task,
+        Some(&brand_new),
+        &cfg,
+        Some(repo)
+    ));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn reactive_claude_refresh_honors_noop_cooldown_and_bypasses_on_expiry() {
