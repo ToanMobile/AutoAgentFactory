@@ -22,6 +22,8 @@ use sha2::{Digest, Sha256};
 use super::{ExecEnv, agent_env, should_deny_macos_keychain};
 
 #[cfg(target_os = "macos")]
+mod grok;
+#[cfg(target_os = "macos")]
 mod host;
 #[cfg(target_os = "macos")]
 mod seatbelt;
@@ -351,7 +353,35 @@ pub(crate) fn preflight_grok(
     let Some(grok_dir) = grok_config_dir_for(request, env) else {
         return Ok(());
     };
-    macos_impl::preflight_grok_impl(grok_bin, env, &request.cwd, &grok_dir)
+    grok_impl::preflight_grok_impl(grok_bin, env, &request.cwd, &grok_dir)
+}
+
+/// Captures the SHA-256 fingerprint of `<grok_config_dir>/auth.json` before a
+/// sandboxed `grok` run so reactive recovery can verify a genuine refresh.
+pub(crate) fn grok_auth_fingerprint(env: &ExecEnv, request: &AgentRequest) -> Option<String> {
+    if !request.sandbox.enabled || oauth_refresh_disabled() {
+        return None;
+    }
+    let grok_dir = grok_config_dir_for(request, env)?;
+    grok_impl::auth_file_fingerprint(&grok_dir.join("auth.json"))
+}
+
+/// Runs host-side `grok models` once after a confirmed Grok auth/expiry failure
+/// inside Seatbelt. Returns `true` ONLY when `auth.json` actually changed since
+/// `pre_run_fp` AND is no longer expired.
+pub(crate) fn refresh_grok_now(
+    grok_bin: &str,
+    env: &ExecEnv,
+    request: &AgentRequest,
+    pre_run_fp: Option<&str>,
+) -> bool {
+    if !request.sandbox.enabled || oauth_refresh_disabled() {
+        return false;
+    }
+    let Some(grok_dir) = grok_config_dir_for(request, env) else {
+        return false;
+    };
+    grok_impl::refresh_grok_now_impl(grok_bin, env, &request.cwd, &grok_dir, pre_run_fp)
 }
 
 fn grok_config_dir_for(request: &AgentRequest, env: &ExecEnv) -> Option<std::path::PathBuf> {
@@ -405,8 +435,29 @@ pub fn preflight_grok_with_runner<F>(
 where
     F: FnMut() -> Result<(), InfraKind>,
 {
-    host::preflight_grok_with(grok_config_dir, env, now_fn, run_refresh)
+    grok::preflight_grok_with(grok_config_dir, env, now_fn, run_refresh)
 }
+
+/// Injectable entry point exposing reactive Grok OIDC post-run recovery for
+/// deterministic testing without network or real Grok state.
+#[cfg(target_os = "macos")]
+pub fn refresh_grok_now_with_runner<F>(
+    grok_config_dir: &std::path::Path,
+    env: &ExecEnv,
+    pre_run_fp: Option<&str>,
+    now_fn: &dyn Fn() -> i64,
+    run_refresh: F,
+) -> bool
+where
+    F: FnMut() -> Result<(), InfraKind>,
+{
+    grok::refresh_grok_now_with(grok_config_dir, env, pre_run_fp, now_fn, run_refresh)
+}
+
+/// Exposes the production exit-status/output classifier used by host-side
+/// `grok models` refresh for table-driven testing.
+#[cfg(target_os = "macos")]
+pub use grok::classify_grok_refresh_output;
 
 /// Validates that a candidate `grok` binary matches the trusted host binary
 /// resolved via `PATH`/`~/.grok/bin/grok` and does not live in a forbidden dir.
@@ -463,7 +514,12 @@ pub fn host_refresh_command_profile(
 }
 
 #[cfg(target_os = "macos")]
+use grok as grok_impl;
+#[cfg(target_os = "macos")]
 use host as macos_impl;
+
+#[cfg(not(target_os = "macos"))]
+use macos_impl as grok_impl;
 
 #[cfg(not(target_os = "macos"))]
 mod macos_impl {
@@ -502,5 +558,17 @@ mod macos_impl {
         _: &std::path::Path,
     ) -> Result<(), InfraFailure> {
         Ok(())
+    }
+    pub(super) fn auth_file_fingerprint(_: &std::path::Path) -> Option<String> {
+        None
+    }
+    pub(super) fn refresh_grok_now_impl(
+        _: &str,
+        _: &ExecEnv,
+        _: &str,
+        _: &std::path::Path,
+        _: Option<&str>,
+    ) -> bool {
+        false
     }
 }

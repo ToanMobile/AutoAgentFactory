@@ -10,6 +10,7 @@ use aaf_domain::ports::{
 };
 use serde_json::Value;
 
+mod grok_stream;
 mod paths;
 pub use paths::{account_paths, account_paths_for};
 
@@ -87,6 +88,15 @@ impl GenericRunner {
             .and_then(OsStr::to_str)
             .unwrap_or(&self.template[0]);
         account_paths_for(request, program_name, self.env.home.as_deref())
+    }
+
+    /// Returns `true` when this runner invokes `grok` with `--output-format streaming-json`.
+    fn is_grok_streaming(&self) -> bool {
+        let program_name = Path::new(&self.template[0])
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or(&self.template[0]);
+        grok_stream::is_grok_streaming_args(program_name, &self.template[1..])
     }
 }
 
@@ -329,33 +339,73 @@ impl AgentRunner for GenericRunner {
                 infra: Some(infra),
             });
         }
+        let pre_run_grok_fp = if program == "grok" && request.sandbox.enabled {
+            super::macos_oauth_refresh::grok_auth_fingerprint(&self.env, request)
+        } else {
+            None
+        };
+        let streaming_grok = grok_stream::is_grok_streaming_args(&program, &spec.args);
         let mut log = open_stream_log(&self.env, request);
         log.write_start(&program, None);
         let log = Arc::new(Mutex::new(log));
         let feed = Arc::clone(&log);
+        let grok_accum = Arc::new(Mutex::new(grok_stream::GrokStreamAccum::default()));
+        let accum_feed = Arc::clone(&grok_accum);
         let output = run_confined_with_tail(
-            spec,
+            spec.clone(),
             request,
             &self.env,
             account,
             &program,
             Some(Box::new(move |line| {
                 let mut guard = feed.lock().unwrap_or_else(PoisonError::into_inner);
-                record_generic_line(&mut guard, line);
+                if streaming_grok {
+                    let mut accum = accum_feed.lock().unwrap_or_else(PoisonError::into_inner);
+                    accum.feed(line, &mut guard);
+                } else {
+                    record_generic_line(&mut guard, line);
+                }
             })),
             GENERIC_TAIL_BYTES,
         )?;
+        let stripped_tail = strip_aaf_notices(&output.tail);
+        let (final_text, tokens_in, tokens_out, classify_input) = if streaming_grok {
+            let accum = grok_accum.lock().unwrap_or_else(PoisonError::into_inner);
+            let (t_in, t_out) = accum.tokens();
+            let text = strip_aaf_notices(&accum.final_text(&stripped_tail));
+            let ctx = accum.failure_context(&output.tail);
+            (text, t_in, t_out, ctx)
+        } else {
+            (stripped_tail, 0, 0, output.tail.clone())
+        };
         let mut guard = log.lock().unwrap_or_else(PoisonError::into_inner);
+        if streaming_grok {
+            guard.write_usage(tokens_in, tokens_out);
+        }
         guard.write_generic_finish(&program, output.exit_code, output.timed_out, &output.tail);
-        let (limit_hit, infra) =
-            classify_generic_failure(output.exit_code, output.timed_out, &output.tail);
+        let (limit_hit, mut infra) =
+            classify_generic_failure(output.exit_code, output.timed_out, &classify_input);
+        if program == "grok"
+            && request.sandbox.enabled
+            && infra.as_ref().is_some_and(|i| i.kind == InfraKind::Auth)
+            && super::macos_oauth_refresh::refresh_grok_now(
+                &spec.program,
+                &self.env,
+                request,
+                pre_run_grok_fp.as_deref(),
+            )
+        {
+            infra = Some(InfraFailure {
+                kind: InfraKind::OAuthRefreshed,
+                raw: "grok OIDC token refreshed on host after mid-turn expiry".to_string(),
+            });
+        }
         Ok(AgentOutcome {
             exit_code: output.exit_code,
             timed_out: output.timed_out,
-            // An arbitrary CLI has no structured answer; strip trailing `[aaf]` notices.
-            final_text: strip_aaf_notices(&output.tail),
-            tokens_in: 0,
-            tokens_out: 0,
+            final_text,
+            tokens_in,
+            tokens_out,
             limit_hit,
             infra,
             log_tail: output.tail,
@@ -363,7 +413,7 @@ impl AgentRunner for GenericRunner {
     }
 
     fn reports_tokens(&self) -> bool {
-        false
+        self.is_grok_streaming()
     }
 }
 

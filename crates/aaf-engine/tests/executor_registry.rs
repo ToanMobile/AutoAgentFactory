@@ -243,6 +243,8 @@ fn build_headless_argv_builds_valid_args_for_all_six_clis() {
             "plan",
             "--no-subagents",
             "--no-memory",
+            "--output-format",
+            "streaming-json",
             "--model",
             "grok-code-fast-1",
             "--reasoning-effort",

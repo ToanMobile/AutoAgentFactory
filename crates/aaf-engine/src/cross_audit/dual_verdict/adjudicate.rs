@@ -35,10 +35,22 @@ fn strip_line_suffix(loc: &str) -> &str {
     }
 }
 
-fn is_path_boundary(bytes: &[u8], idx: usize) -> bool {
-    bytes
-        .get(idx)
-        .is_none_or(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-')))
+fn is_path_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-')
+}
+
+fn is_before_path_boundary(bytes: &[u8], idx: usize) -> bool {
+    bytes.get(idx).is_none_or(|&b| !is_path_char(b))
+}
+
+fn is_after_path_boundary(bytes: &[u8], idx: usize) -> bool {
+    match bytes.get(idx) {
+        None => true,
+        Some(&b'.') => bytes.get(idx + 1).is_none_or(|&next| {
+            !(next.is_ascii_alphanumeric() || matches!(next, b'_' | b'/' | b'-'))
+        }),
+        Some(&b) => !is_path_char(b),
+    }
 }
 
 fn contains_path_bounded(haystack: &str, needle: &str) -> bool {
@@ -50,12 +62,13 @@ fn contains_path_bounded(haystack: &str, needle: &str) -> bool {
     while let Some(rel) = haystack[pos..].find(needle) {
         let start = pos + rel;
         let end = start + needle.len();
-        let before_ok = start == 0 || is_path_boundary(bytes, start - 1);
-        let after_ok = is_path_boundary(bytes, end);
+        let before_ok = start == 0 || is_before_path_boundary(bytes, start - 1);
+        let after_ok = is_after_path_boundary(bytes, end);
         if before_ok && after_ok {
             return true;
         }
-        pos = start + 1;
+        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+        pos = start + step;
     }
     false
 }
