@@ -442,7 +442,7 @@ pub(crate) fn unblock_task(
         aaf_domain::proof::is_device_unavailable_message(msg)
     });
     if is_device_block {
-        let _ = aaf_engine::unblocker::ladder::clear_proof_device_pause(db, &task.repo_root);
+        aaf_engine::unblocker::ladder::clear_proof_device_pause(db, &task.repo_root)?;
     }
     let (plan_approved, converged_plan) = maybe_approve_on_unblock(db, &task, now)?;
     db.append_context_note(task_id, &format!("unblocked: {why}"), now)?;

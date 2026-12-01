@@ -201,16 +201,17 @@ fn record_gate_failures(val: &Value, counts: &mut BTreeMap<(String, String), u64
         bump(counts, "gate", "static_critical");
         recorded = true;
     }
+    let mut seen = HashSet::new();
     if val
         .get("proof_env_block")
         .and_then(Value::as_str)
         .is_some_and(|s| s == aaf_domain::proof::ProofBlockKind::DeviceUnavailable.as_str())
     {
+        seen.insert("device_unavailable");
         bump(counts, "gate", "device_unavailable");
-        return;
+        recorded = true;
     }
     if let Some(reasons) = val.get("reasons").and_then(Value::as_array) {
-        let mut seen = HashSet::new();
         for item in reasons.iter().filter_map(Value::as_str) {
             if let Some(kind) = classify_gate_reason(item)
                 && seen.insert(kind)
