@@ -40,6 +40,7 @@ use crate::factory::{Deps, unblock};
 use crate::git::TaskWorktree;
 
 const DUAL_REVIEW_MAX_TURNS: u32 = 16;
+const DUAL_REVIEW_TIER_S_MAX_TURNS: u32 = 8;
 const DUAL_REPAIR_MAX_TURNS: u32 = 8;
 const DUAL_COMPACT_REPAIR_MAX_TURNS: u32 = 3;
 const DUAL_ADJUDICATE_MAX_TURNS: u32 = 12;
@@ -263,7 +264,17 @@ pub(crate) fn run_reviewer_turn(
     let (parsed, last_run_id) = match with_clean_tree(deps, |tree| {
         let (mut prompt, mut run_id) = (base_prompt.clone(), String::new());
         let mut active_schema = schema.clone();
-        let mut max_turns = DUAL_REVIEW_MAX_TURNS;
+        let tier_s_lightweight = crate::factory::stage_router::is_tier_s_lightweight_plan_for_repo(
+            &task,
+            plan.as_ref(),
+            &deps.settings.repo,
+            Some(&job.worktree.path),
+        );
+        let mut max_turns = if tier_s_lightweight {
+            DUAL_REVIEW_TIER_S_MAX_TURNS
+        } else {
+            DUAL_REVIEW_MAX_TURNS
+        };
         let mut res = DualReviewerOutcome::Inconclusive {
             reason: "reviewer did not run".to_string(),
         };
