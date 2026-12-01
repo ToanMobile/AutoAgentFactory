@@ -588,4 +588,36 @@ fn diff_stat_returns_none_when_clean_and_caps_lines_and_bytes_for_many_files() {
         stat_many.len()
     );
     assert!(stat_many.contains("... (truncated)"));
+    assert!(
+        stat_many.contains("26 files changed"),
+        "summary line must survive byte/line truncation: {stat_many:?}"
+    );
+
+    // Boundary check (Claude R11 F1 / Grok R11 P2-2): 21 short files where 19 lines
+    // exceed 1008 bytes total — must still preserve summary line, <= 20 lines, <= 1024 bytes.
+    let boundary = fx.ops.task_worktree("t-boundary-stat").unwrap();
+    for i in 0..21 {
+        let dir = boundary
+            .path
+            .join(format!("pkg/module_name_with_medium_width_{i:02}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("item_{i:02}.rs")),
+            "pub const X: u8 = 1;\n",
+        )
+        .unwrap();
+    }
+    fx.ops.commit_all(&boundary, "add 21 files").unwrap();
+    let stat_boundary = fx
+        .ops
+        .diff_stat(&boundary)
+        .unwrap()
+        .expect("boundary diff_stat");
+    assert!(stat_boundary.lines().count() <= 20, "{stat_boundary}");
+    assert!(stat_boundary.len() <= 1024, "{stat_boundary}");
+    assert!(stat_boundary.contains("... (truncated)"), "{stat_boundary}");
+    assert!(
+        stat_boundary.contains("21 files changed"),
+        "summary must survive boundary truncation: {stat_boundary:?}"
+    );
 }

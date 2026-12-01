@@ -337,21 +337,22 @@ pub(crate) fn refresh_agy_now(
     macos_impl::refresh_agy_now_impl(agy_bin, env, &request.cwd, pre_run_mdat)
 }
 
-/// Runs a confined, lock-coordinated host-side `grok models` refresh when
-/// `<grok_config_dir>/auth.json` has expired/near-expiry OIDC tokens.
-/// Honors `oauth_refresh_disabled()`. Returns `Err(InfraFailure)` with
+/// Runs a confined, lock-coordinated host-side `grok` zero-tools 1-turn refresh
+/// ping when `<grok_config_dir>/auth.json` has expired/near-expiry OIDC tokens.
+/// Honors `oauth_refresh_disabled()`. Returns `Ok((tokens_in, tokens_out))` on
+/// success/skip, or `Err((InfraFailure, (tokens_in, tokens_out)))` with
 /// `InfraKind::Auth` only on real auth failures and `InfraKind::Network` on
 /// transient/timeout/setup failures when tokens are already expired.
 pub(crate) fn preflight_grok(
     grok_bin: &str,
     env: &ExecEnv,
     request: &AgentRequest,
-) -> Result<(), InfraFailure> {
+) -> Result<(u64, u64), (InfraFailure, (u64, u64))> {
     if !request.sandbox.enabled || oauth_refresh_disabled() {
-        return Ok(());
+        return Ok((0, 0));
     }
     let Some(grok_dir) = grok_config_dir_for(request, env) else {
-        return Ok(());
+        return Ok((0, 0));
     };
     grok_impl::preflight_grok_impl(grok_bin, env, &request.cwd, &grok_dir)
 }
@@ -366,20 +367,20 @@ pub(crate) fn grok_auth_fingerprint(env: &ExecEnv, request: &AgentRequest) -> Op
     grok_impl::auth_file_fingerprint(&grok_dir.join("auth.json"))
 }
 
-/// Runs host-side `grok models` once after a confirmed Grok auth/expiry failure
-/// inside Seatbelt. Returns `true` ONLY when `auth.json` actually changed since
-/// `pre_run_fp` AND is no longer expired.
+/// Runs the confined host-side `grok` refresh ping once after a confirmed Grok
+/// auth/expiry failure inside Seatbelt. Returns `(true, tokens)` ONLY when
+/// `auth.json` actually changed since `pre_run_fp` AND is no longer expired.
 pub(crate) fn refresh_grok_now(
     grok_bin: &str,
     env: &ExecEnv,
     request: &AgentRequest,
     pre_run_fp: Option<&str>,
-) -> bool {
+) -> (bool, (u64, u64)) {
     if !request.sandbox.enabled || oauth_refresh_disabled() {
-        return false;
+        return (false, (0, 0));
     }
     let Some(grok_dir) = grok_config_dir_for(request, env) else {
-        return false;
+        return (false, (0, 0));
     };
     grok_impl::refresh_grok_now_impl(grok_bin, env, &request.cwd, &grok_dir, pre_run_fp)
 }
@@ -397,7 +398,7 @@ fn grok_config_dir_for(request: &AgentRequest, env: &ExecEnv) -> Option<std::pat
         .map(|h| std::path::Path::new(h).join(".grok"))
 }
 
-/// Builds the confined Seatbelt profile for host-side `grok models` OIDC refresh.
+/// Builds the confined Seatbelt profile for host-side `grok` OIDC refresh ping.
 #[cfg(target_os = "macos")]
 pub fn host_grok_refresh_profile(
     env: &ExecEnv,
@@ -438,6 +439,21 @@ where
     grok::preflight_grok_with(grok_config_dir, env, now_fn, run_refresh)
 }
 
+/// Injectable entry point exposing Grok OIDC pre-flight control flow together
+/// with billed refresh-ping `(tokens_in, tokens_out)` accounting.
+#[cfg(target_os = "macos")]
+pub fn preflight_grok_with_usage_runner<F>(
+    grok_config_dir: &std::path::Path,
+    env: &ExecEnv,
+    now_fn: &dyn Fn() -> i64,
+    run_refresh: F,
+) -> Result<(u64, u64), (InfraFailure, (u64, u64))>
+where
+    F: FnMut() -> (Result<(), InfraKind>, (u64, u64)),
+{
+    grok::preflight_grok_with_usage(grok_config_dir, env, now_fn, run_refresh)
+}
+
 /// Injectable entry point exposing reactive Grok OIDC post-run recovery for
 /// deterministic testing without network or real Grok state.
 #[cfg(target_os = "macos")]
@@ -455,7 +471,7 @@ where
 }
 
 /// Exposes the production exit-status/output classifier used by host-side
-/// `grok models` refresh for table-driven testing.
+/// `grok` OIDC refresh pings for table-driven testing.
 #[cfg(target_os = "macos")]
 pub use grok::classify_grok_refresh_output;
 
@@ -471,8 +487,8 @@ pub fn validate_grok_refresh_bin(
     seatbelt::validate_grok_host_bin(bin, env, home, task_cwd)
 }
 
-/// Builds the full confined Seatbelt command (`sandbox-exec -p ... -- <grok> models`)
-/// used for host-side Grok OIDC refresh, exposed for launch-setup testing.
+/// Builds the full confined Seatbelt command (`sandbox-exec -p ... -- <grok> ...`)
+/// used for host-side Grok OIDC refresh pings, exposed for launch-setup testing.
 #[cfg(target_os = "macos")]
 pub fn host_grok_refresh_command(
     bin: &std::path::Path,
@@ -556,8 +572,8 @@ mod macos_impl {
         _: &ExecEnv,
         _: &str,
         _: &std::path::Path,
-    ) -> Result<(), InfraFailure> {
-        Ok(())
+    ) -> Result<(u64, u64), (InfraFailure, (u64, u64))> {
+        Ok((0, 0))
     }
     pub(super) fn auth_file_fingerprint(_: &std::path::Path) -> Option<String> {
         None
@@ -568,7 +584,7 @@ mod macos_impl {
         _: &str,
         _: &std::path::Path,
         _: Option<&str>,
-    ) -> bool {
-        false
+    ) -> (bool, (u64, u64)) {
+        (false, (0, 0))
     }
 }

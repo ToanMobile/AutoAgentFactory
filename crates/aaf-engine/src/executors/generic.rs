@@ -12,6 +12,7 @@ use serde_json::Value;
 
 mod grok_stream;
 mod paths;
+pub(crate) use grok_stream::extract_grok_stream_tokens;
 pub use paths::{account_paths, account_paths_for};
 
 use super::pty::{CommandSpec, GENERIC_TAIL_BYTES};
@@ -320,25 +321,31 @@ impl AgentRunner for GenericRunner {
             .and_then(OsStr::to_str)
             .unwrap_or(&spec.program)
             .to_string();
-        if program == "grok"
-            && request.sandbox.enabled
-            && let Err(infra) =
-                super::macos_oauth_refresh::preflight_grok(&spec.program, &self.env, request)
-        {
-            let mut log = open_stream_log(&self.env, request);
-            log.write_start(&program, None);
-            log.write_generic_finish(&program, Some(1), false, &infra.raw);
-            return Ok(AgentOutcome {
-                exit_code: Some(1),
-                timed_out: false,
-                final_text: String::new(),
-                tokens_in: 0,
-                tokens_out: 0,
-                limit_hit: None,
-                log_tail: infra.raw.clone(),
-                infra: Some(infra),
-            });
-        }
+        let preflight_tokens = if program == "grok" && request.sandbox.enabled {
+            match super::macos_oauth_refresh::preflight_grok(&spec.program, &self.env, request) {
+                Ok(tokens) => tokens,
+                Err((infra, (p_in, p_out))) => {
+                    let mut log = open_stream_log(&self.env, request);
+                    log.write_start(&program, None);
+                    if p_in > 0 || p_out > 0 {
+                        log.write_usage(p_in, p_out);
+                    }
+                    log.write_generic_finish(&program, Some(1), false, &infra.raw);
+                    return Ok(AgentOutcome {
+                        exit_code: Some(1),
+                        timed_out: false,
+                        final_text: String::new(),
+                        tokens_in: p_in,
+                        tokens_out: p_out,
+                        limit_hit: None,
+                        log_tail: infra.raw.clone(),
+                        infra: Some(infra),
+                    });
+                }
+            }
+        } else {
+            (0, 0)
+        };
         let pre_run_grok_fp = if program == "grok" && request.sandbox.enabled {
             super::macos_oauth_refresh::grok_auth_fingerprint(&self.env, request)
         } else {
@@ -369,48 +376,55 @@ impl AgentRunner for GenericRunner {
             GENERIC_TAIL_BYTES,
         )?;
         let stripped_tail = strip_aaf_notices(&output.tail);
-        let (final_text, tokens_in, tokens_out, classify_input, log_tail) = if streaming_grok {
-            let accum = grok_accum.lock().unwrap_or_else(PoisonError::into_inner);
-            let (t_in, t_out) = accum.tokens();
-            let text = strip_aaf_notices(&accum.final_text(&stripped_tail));
-            let ctx = accum.failure_context(&output.tail);
-            let clean_tail = if ctx.trim().is_empty() {
-                output.tail.clone()
+        let (final_text, base_tokens_in, base_tokens_out, classify_input, log_tail) =
+            if streaming_grok {
+                let accum = grok_accum.lock().unwrap_or_else(PoisonError::into_inner);
+                let (t_in, t_out) = accum.tokens();
+                let text = strip_aaf_notices(&accum.final_text(&stripped_tail));
+                let ctx = accum.failure_context(&output.tail);
+                let clean_tail = if ctx.trim().is_empty() {
+                    output.tail.clone()
+                } else {
+                    ctx.clone()
+                };
+                (text, t_in, t_out, ctx, clean_tail)
             } else {
-                ctx.clone()
+                (
+                    stripped_tail,
+                    0,
+                    0,
+                    output.tail.clone(),
+                    output.tail.clone(),
+                )
             };
-            (text, t_in, t_out, ctx, clean_tail)
-        } else {
-            (
-                stripped_tail,
-                0,
-                0,
-                output.tail.clone(),
-                output.tail.clone(),
-            )
-        };
-        let mut guard = log.lock().unwrap_or_else(PoisonError::into_inner);
-        if streaming_grok {
-            guard.write_usage(tokens_in, tokens_out);
-        }
-        guard.write_generic_finish(&program, output.exit_code, output.timed_out, &log_tail);
+        let mut tokens_in = base_tokens_in.saturating_add(preflight_tokens.0);
+        let mut tokens_out = base_tokens_out.saturating_add(preflight_tokens.1);
         let (limit_hit, mut infra) =
             classify_generic_failure(output.exit_code, output.timed_out, &classify_input);
         if program == "grok"
             && request.sandbox.enabled
             && infra.as_ref().is_some_and(|i| i.kind == InfraKind::Auth)
-            && super::macos_oauth_refresh::refresh_grok_now(
+        {
+            let (refreshed, (r_in, r_out)) = super::macos_oauth_refresh::refresh_grok_now(
                 &spec.program,
                 &self.env,
                 request,
                 pre_run_grok_fp.as_deref(),
-            )
-        {
-            infra = Some(InfraFailure {
-                kind: InfraKind::OAuthRefreshed,
-                raw: "grok OIDC token refreshed on host after mid-turn expiry".to_string(),
-            });
+            );
+            tokens_in = tokens_in.saturating_add(r_in);
+            tokens_out = tokens_out.saturating_add(r_out);
+            if refreshed {
+                infra = Some(InfraFailure {
+                    kind: InfraKind::OAuthRefreshed,
+                    raw: "grok OIDC token refreshed on host after mid-turn expiry".to_string(),
+                });
+            }
         }
+        let mut guard = log.lock().unwrap_or_else(PoisonError::into_inner);
+        if streaming_grok || tokens_in > 0 || tokens_out > 0 {
+            guard.write_usage(tokens_in, tokens_out);
+        }
+        guard.write_generic_finish(&program, output.exit_code, output.timed_out, &log_tail);
         Ok(AgentOutcome {
             exit_code: output.exit_code,
             timed_out: output.timed_out,

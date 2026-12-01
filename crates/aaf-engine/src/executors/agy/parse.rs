@@ -114,10 +114,18 @@ fn extract_usage(obj: &Map<String, Value>) -> (u64, u64, bool) {
     if let Some(u) = obj.get("usage").and_then(Value::as_object) {
         let input = first_u64(u, &["input_tokens", "prompt_tokens"]);
         let cache = first_u64(u, &["cache_read_tokens", "cache_read_input_tokens"]);
-        let anthropic_uncached = u.contains_key("cache_read_input_tokens")
-            || u.contains_key("cache_creation_input_tokens");
+        let cache_create = first_u64(u, &["cache_creation_input_tokens"]);
+        // Antigravity (`agy --output-format json`), Anthropic, and Grok all
+        // report top-level `usage.input_tokens` ALREADY excluding cache reads
+        // (verified live: multi-turn `agy` emits `input_tokens: 29362`,
+        // `cache_read_tokens: 66184`, `output_tokens: 6437`,
+        // `total_tokens: 35799 == input + output`). Only legacy `prompt_tokens`
+        // without `total_tokens == input + output` includes cached tokens.
+        let uncached_already = u.contains_key("cache_read_input_tokens")
+            || u.contains_key("cache_creation_input_tokens")
+            || u.contains_key("cache_read_tokens");
         return (
-            uncached_input(input, cache, anthropic_uncached),
+            uncached_input(input, cache, uncached_already).saturating_add(cache_create),
             first_u64(u, &["output_tokens", "completion_tokens"]),
             true,
         );
@@ -296,15 +304,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn uncached_input_subtracts_cache_hits_including_100_percent_cache() {
-        let raw = r#"{"response":"ok","usage":{"input_tokens":1000,"cache_read_tokens":1000,"output_tokens":50}}"#;
-        let parsed = parse_agy_output(raw, false);
+    fn agy_usage_keeps_uncached_input_tokens_and_legacy_stats_subtracts_cached() {
+        // Real multi-turn `agy --output-format json` payload: `input_tokens`
+        // already excludes `cache_read_tokens` (`29362 + 6437 == 35799`).
+        let real_agy = r#"{"status":"SUCCESS","response":"11","usage":{"input_tokens":29362,"output_tokens":6437,"thinking_tokens":6299,"cache_read_tokens":66184,"total_tokens":35799}}"#;
+        let parsed = parse_agy_output(real_agy, false);
         assert!(parsed.usage_present);
-        assert_eq!(parsed.tokens_in, 0);
-        assert_eq!(parsed.tokens_out, 50);
+        assert_eq!(parsed.tokens_in, 29_362);
+        assert_eq!(parsed.tokens_out, 6_437);
 
-        let partial = r#"{"response":"ok","usage":{"input_tokens":1000,"cache_read_tokens":750,"output_tokens":20}}"#;
-        let parsed_partial = parse_agy_output(partial, false);
-        assert_eq!(parsed_partial.tokens_in, 250);
+        // Legacy Gemini `stats.models.<m>.tokens` includes `cached` inside `input`.
+        let legacy = r#"{"response":"ok","stats":{"models":{"gemini":{"tokens":{"input":1000,"cached":750,"output":20}}}}}"#;
+        let parsed_legacy = parse_agy_output(legacy, false);
+        assert!(parsed_legacy.usage_present);
+        assert_eq!(parsed_legacy.tokens_in, 250);
+        assert_eq!(parsed_legacy.tokens_out, 20);
     }
 }

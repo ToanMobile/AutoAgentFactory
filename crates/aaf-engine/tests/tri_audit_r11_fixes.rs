@@ -111,6 +111,11 @@ fn adjudication_handles_non_ascii_paths_trailing_period_and_rejects_collisions()
         "Guard lives in ơsrc/b/helper.rs only",
         "Guard lives in src/b/helper.rsư only",
         "Guard lives in src/b/helper.rs\u{0301} only",
+        "Guard lives in src/b/helper.rs\u{3099} only",
+        "Guard lives in src/b/helper.rs\u{0483} only",
+        "Guard lives in src/b/helper.rs\u{FE0F} only",
+        "Guard lives in src/b/helper.rs\u{00AD} only",
+        "Guard lives in src/b/helper.rs\u{200B} only",
     ] {
         let iss = sample_issue("I3", "src/other.rs:1", desc);
         let rebut =
@@ -158,7 +163,8 @@ fn plan_critique_rejects_malformed_earlier_revise_and_allows_backticks_in_string
 #[test]
 fn grok_refresh_classifier_table_and_backoff_and_reactive_recovery() {
     use aaf_engine::executors::macos_oauth_refresh::{
-        classify_grok_refresh_output, preflight_grok_with_runner, refresh_grok_now_with_runner,
+        classify_grok_refresh_output, preflight_grok_with_runner, preflight_grok_with_usage_runner,
+        refresh_grok_now_with_runner,
     };
 
     // 1. Table-driven classification tests calling the real production classifier.
@@ -193,7 +199,9 @@ fn grok_refresh_classifier_table_and_backoff_and_reactive_recovery() {
         );
     }
 
-    // 2. Exit 0 on a still-valid near-expiry token MUST NOT write an ErrNet stamp.
+    // 2. Exit 0 on a still-valid near-expiry token writes a short Stamp::Noop
+    // cooldown (skipping redundant pings while unexpired) WITHOUT writing ErrNet
+    // and is bypassed immediately once the token actually expires (Claude R11 F2/F3).
     let tmp = TempDir::new().unwrap();
     let grok_dir = tmp.path().join("grok");
     fs::create_dir_all(&grok_dir).unwrap();
@@ -203,32 +211,41 @@ fn grok_refresh_classifier_table_and_backoff_and_reactive_recovery() {
         ..ExecEnv::default()
     };
     let auth_path = grok_dir.join("auth.json");
-    // Expires at 2026-12-01T00:05:00Z = 1_796_083_500; now = 1_796_083_200 (still valid, within 900s skew).
+    // Expires at 2026-12-01T00:05:00Z = 1_796_083_500; now = 1_796_083_400 (100s left, within 180s skew).
     let near_expiry_auth = r#"{"xai":{"auth_mode":"oidc","refresh_token":"rt-1","expires_at":"2026-12-01T00:05:00Z","create_time":"2026-11-30T18:00:00Z"}}"#;
     fs::write(&auth_path, near_expiry_auth).unwrap();
 
-    let now_cell = Cell::new(1_796_083_200_i64);
+    let now_cell = Cell::new(1_796_083_400_i64);
     let calls = Cell::new(0usize);
-    let r1 = preflight_grok_with_runner(&grok_dir, &env, &|| now_cell.get(), || {
+    let r1 = preflight_grok_with_usage_runner(&grok_dir, &env, &|| now_cell.get(), || {
         calls.set(calls.get() + 1);
-        Ok(()) // CLI exited 0 without rotating still-valid token.
+        (Ok(()), (320, 45)) // CLI exited 0 without rotating still-valid token; usage returned.
     });
-    assert!(r1.is_ok());
+    assert_eq!(r1.unwrap(), (320, 45));
     assert_eq!(calls.get(), 1);
 
-    // 6 minutes later the token has expired: because exit-0 did NOT write a
-    // failure stamp, preflight MUST invoke a fresh refresh instead of returning cached ErrNet!
-    now_cell.set(1_796_083_560_i64);
-    let r2 = preflight_grok_with_runner(&grok_dir, &env, &|| now_cell.get(), || {
+    // 30s later (token still valid, inside 120s Stamp::Noop cooldown): skips redundant ping!
+    now_cell.set(1_796_083_430_i64);
+    let r_cooled = preflight_grok_with_usage_runner(&grok_dir, &env, &|| now_cell.get(), || {
+        calls.set(calls.get() + 1);
+        (Ok(()), (320, 45))
+    });
+    assert_eq!(r_cooled.unwrap(), (0, 0));
+    assert_eq!(calls.get(), 1);
+
+    // At +105s (still inside 120s Stamp::Noop window, BUT token is now expired!):
+    // Stamp::Noop MUST be bypassed immediately so refresh runs and returns its usage.
+    now_cell.set(1_796_083_505_i64);
+    let r2 = preflight_grok_with_usage_runner(&grok_dir, &env, &|| now_cell.get(), || {
         calls.set(calls.get() + 1);
         fs::write(
             &auth_path,
             r#"{"xai":{"auth_mode":"oidc","refresh_token":"rt-2","expires_at":"2026-12-02T00:00:00Z","create_time":"2026-12-01T00:06:00Z"}}"#,
         )
         .unwrap();
-        Ok(())
+        (Ok(()), (410, 60))
     });
-    assert!(r2.is_ok());
+    assert_eq!(r2.unwrap(), (410, 60));
     assert_eq!(calls.get(), 2);
 
     // 3. ErrNet backoff expires in 15s (allowing quick retries), while ErrAuth stays 300s.
@@ -566,5 +583,40 @@ exit 1
     assert!(
         untyped_err.limit_hit.is_some(),
         "untyped JSON 429 error must classify as LimitHit"
+    );
+
+    // Claude R11 F4: benign `"status":"completed"` / `"error":null` frames carrying
+    // quoted 401/429 prose MUST NOT trigger Auth/LimitHit, whereas a failing numeric
+    // `status_code: 401` frame still classifies cleanly as Auth.
+    fs::write(
+        &fake_grok,
+        r#"#!/bin/sh
+echo '{"type":"custom_done","status":"completed","content":"mock returns 401 unauthorized"}'
+echo '{"error":null,"content":"rate limit 429 Too Many Requests"}'
+exit 1
+"#,
+    )
+    .unwrap();
+    let benign_status = runner.run(&req).unwrap();
+    assert_eq!(benign_status.exit_code, Some(1));
+    assert!(benign_status.infra.is_none());
+    assert!(benign_status.limit_hit.is_none());
+    assert!(!benign_status.log_tail.contains("401 unauthorized"));
+    assert!(!benign_status.log_tail.contains("429 Too Many Requests"));
+
+    fs::write(
+        &fake_grok,
+        r#"#!/bin/sh
+echo '{"type":"text","data":"working"}'
+echo '{"status_code":401,"message":"token expired"}'
+exit 1
+"#,
+    )
+    .unwrap();
+    let auth_status = runner.run(&req).unwrap();
+    assert_eq!(auth_status.exit_code, Some(1));
+    assert_eq!(
+        auth_status.infra.as_ref().map(|i| i.kind),
+        Some(InfraKind::Auth)
     );
 }

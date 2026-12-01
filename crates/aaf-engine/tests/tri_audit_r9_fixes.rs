@@ -312,6 +312,16 @@ fn grok_host_refresh_validates_binary_clears_env_and_confines_writes() {
         "host grok refresh must cap to 1 turn: {args:?}"
     );
     assert!(
+        args.windows(2)
+            .any(|w| w[0] == "--reasoning-effort" && w[1] == "low"),
+        "host grok refresh must use --reasoning-effort low: {args:?}"
+    );
+    assert!(
+        args.windows(2)
+            .any(|w| w[0] == "--output-format" && w[1] == "streaming-json"),
+        "host grok refresh must emit streaming-json for usage accounting: {args:?}"
+    );
+    assert!(
         !args.iter().any(|a| a == "models"),
         "host grok refresh must use a real zero-tools 1-turn ping, not `grok models`: {args:?}"
     );
