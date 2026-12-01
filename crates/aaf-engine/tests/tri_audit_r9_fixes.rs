@@ -297,6 +297,24 @@ fn grok_host_refresh_validates_binary_clears_env_and_confines_writes() {
     .unwrap();
     assert_eq!(cmd.get_program(), "/usr/bin/sandbox-exec");
     assert_eq!(cmd.get_current_dir(), Some(empty_cwd.as_path()));
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        args.windows(2)
+            .any(|w| w[0] == "--tools" && w[1].is_empty()),
+        "host grok refresh must disable tools: {args:?}"
+    );
+    assert!(
+        args.windows(2)
+            .any(|w| w[0] == "--max-turns" && w[1] == "1"),
+        "host grok refresh must cap to 1 turn: {args:?}"
+    );
+    assert!(
+        !args.iter().any(|a| a == "models"),
+        "host grok refresh must use a real zero-tools 1-turn ping, not `grok models`: {args:?}"
+    );
     let envs: Vec<(&std::ffi::OsStr, Option<&std::ffi::OsStr>)> = cmd.get_envs().collect();
     assert!(
         envs.iter()

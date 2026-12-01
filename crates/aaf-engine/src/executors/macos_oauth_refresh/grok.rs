@@ -15,7 +15,7 @@ use super::{ExecEnv, sha256_prefix_hex};
 use crate::process::run_with_timeout;
 
 const GROK_REFRESH_SKEW_SECS: i64 = 900;
-const GROK_REFRESH_TIMEOUT: Duration = Duration::from_secs(15);
+const GROK_REFRESH_TIMEOUT: Duration = Duration::from_secs(25);
 /// Short backoff after transient network/timeout failures so scheduler quick
 /// retries (15s -> 30s -> 60s) actually retry once connectivity recovers, while
 /// `Stamp::ErrAuth` keeps the full 5-minute `FAILED_ATTEMPT_BACKOFF_SECS`.
@@ -156,9 +156,12 @@ where
             Ok(())
         };
     }
+    let before_fp = auth_file_fingerprint(&auth_path);
     let res = run_refresh();
     let after_now = now_fn();
-    let refreshed = res.is_ok()
+    let after_fp = auth_file_fingerprint(&auth_path);
+    let refreshed = !matches!(res, Err(InfraKind::Auth))
+        && (res.is_ok() || after_fp != before_fp)
         && !crate::executors::generic::grok_auth_needs_refresh(
             &auth_path,
             after_now,
@@ -171,7 +174,7 @@ where
     let expired_after =
         crate::executors::generic::grok_auth_needs_refresh(&auth_path, after_now, 0);
     if res.is_ok() && !expired_after {
-        // Avoid poisoning future preflights when `grok models` succeeded on a
+        // Avoid poisoning future preflights when the refresh ping succeeded on a
         // near-expiry token whose own refresh threshold had not been crossed.
         return Ok(());
     }
@@ -186,7 +189,7 @@ where
     if expired_after {
         let msg = match (&res, fail_kind) {
             (Ok(()), _) => {
-                "grok OIDC token expired and host `grok models` succeeded without refreshing auth.json"
+                "grok OIDC token expired and host refresh ping succeeded without refreshing auth.json"
             }
             (_, InfraKind::Auth) => {
                 "grok OIDC token expired and pre-flight refresh returned auth failure; run `grok login`"
@@ -270,7 +273,7 @@ where
     let res = run_refresh();
     let after_now = now_fn();
     let after_fp = auth_file_fingerprint(&auth_path);
-    let recovered = res.is_ok()
+    let recovered = !matches!(res, Err(InfraKind::Auth))
         && after_fp.as_deref().is_some_and(|fp| fp != before_fp)
         && !crate::executors::generic::grok_auth_needs_refresh(&auth_path, after_now, 0);
     if recovered {

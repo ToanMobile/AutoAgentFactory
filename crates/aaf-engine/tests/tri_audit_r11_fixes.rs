@@ -326,6 +326,24 @@ fn grok_refresh_classifier_table_and_backoff_and_reactive_recovery() {
         Err(InfraKind::Network)
     });
     assert_eq!(immediate_calls.get(), 1);
+
+    // Non-auth exit (e.g. max_turns_reached) AFTER auth.json actually rotated
+    // to a fresh valid token MUST still count as refreshed (Ok).
+    fs::write(&auth_path, expired_auth).unwrap();
+    let rotated_despite_nonzero = preflight_grok_with_runner(
+        &grok_dir,
+        &env,
+        &|| 1_796_083_300,
+        || {
+            fs::write(
+            &auth_path,
+            r#"{"xai":{"auth_mode":"oidc","refresh_token":"rt-rotated","expires_at":"2030-01-01T00:00:00Z"}}"#,
+        )
+        .unwrap();
+            Err(InfraKind::Network)
+        },
+    );
+    assert!(rotated_despite_nonzero.is_ok());
 }
 
 #[cfg(target_os = "macos")]
