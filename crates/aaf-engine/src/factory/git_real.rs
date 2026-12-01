@@ -140,37 +140,68 @@ impl RealGit {
 
 const DIFF_STAT_MAX_LINES: usize = 20;
 const DIFF_STAT_MAX_BYTES: usize = 1024;
-const DIFF_STAT_TRUNC_MARKER: &str = "\n... (truncated)";
+const DIFF_STAT_TRUNC_LINE: &str = "... (truncated)";
 
-/// Bounds `git diff --stat` output to at most 20 lines (preserving the final
-/// summary line with a truncation cue when exceeded) and at most 1024 UTF-8 bytes.
+fn clip_utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Bounds `git diff --stat` output to at most 20 lines and at most 1024 UTF-8
+/// bytes while ALWAYS reserving space for the truncation cue and final summary
+/// line (`N files changed, ...`) whenever any file lines are omitted.
 fn format_diff_stat(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     let lines: Vec<&str> = trimmed.lines().collect();
-    let mut bounded = if lines.len() > DIFF_STAT_MAX_LINES {
-        let mut kept: Vec<&str> = Vec::with_capacity(DIFF_STAT_MAX_LINES);
-        kept.extend_from_slice(&lines[..DIFF_STAT_MAX_LINES - 2]);
-        kept.push("... (truncated)");
-        if let Some(&summary) = lines.last() {
-            kept.push(summary);
+    if lines.len() <= DIFF_STAT_MAX_LINES {
+        let joined = lines.join("\n");
+        if joined.len() <= DIFF_STAT_MAX_BYTES {
+            return Some(joined);
         }
-        kept.join("\n")
-    } else {
-        lines.join("\n")
-    };
-    if bounded.len() > DIFF_STAT_MAX_BYTES {
-        let keep = DIFF_STAT_MAX_BYTES.saturating_sub(DIFF_STAT_TRUNC_MARKER.len());
-        let mut end = keep.min(bounded.len());
-        while end > 0 && !bounded.is_char_boundary(end) {
-            end -= 1;
-        }
-        bounded.truncate(end);
-        bounded.push_str(DIFF_STAT_TRUNC_MARKER);
     }
-    Some(bounded)
+    if lines.len() == 1 {
+        let budget = DIFF_STAT_MAX_BYTES.saturating_sub(DIFF_STAT_TRUNC_LINE.len() + 1);
+        let prefix = clip_utf8_prefix(lines[0], budget);
+        return Some(format!("{prefix}\n{DIFF_STAT_TRUNC_LINE}"));
+    }
+    let summary_raw = lines[lines.len() - 1];
+    let summary_cap = DIFF_STAT_MAX_BYTES.saturating_sub(DIFF_STAT_TRUNC_LINE.len() + 2);
+    let summary = clip_utf8_prefix(summary_raw, summary_cap.min(200));
+    let tail = format!("{DIFF_STAT_TRUNC_LINE}\n{summary}");
+    let max_file_lines = DIFF_STAT_MAX_LINES.saturating_sub(2);
+    let mut kept: Vec<&str> = Vec::with_capacity(max_file_lines);
+    let mut used_bytes = 0usize;
+    let file_budget = DIFF_STAT_MAX_BYTES.saturating_sub(tail.len());
+    for &line in lines[..lines.len() - 1].iter().take(max_file_lines) {
+        // Every kept file line is followed by `\n` (either before the next file line or before `tail`).
+        let needed = line.len() + 1;
+        if used_bytes.saturating_add(needed) > file_budget {
+            break;
+        }
+        kept.push(line);
+        used_bytes = used_bytes.saturating_add(needed);
+    }
+    if kept.is_empty() && file_budget > 1 {
+        let clipped = clip_utf8_prefix(lines[0], file_budget - 1);
+        if !clipped.is_empty() {
+            kept.push(clipped);
+        }
+    }
+    let out = if kept.is_empty() {
+        tail
+    } else {
+        format!("{}\n{tail}", kept.join("\n"))
+    };
+    Some(out)
 }
 
 /// The plain diff of `range`, submodules included.

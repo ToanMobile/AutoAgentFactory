@@ -347,7 +347,8 @@ pub(super) fn validate_grok_host_bin(
     Some(canon)
 }
 
-/// Builds a minimal Seatbelt profile for host-side `grok models` OIDC refresh:
+/// Builds a minimal Seatbelt profile for host-side confined `grok` zero-tools
+/// 1-turn OIDC refresh ping:
 /// denies `data_dir`, `task_cwd`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
 /// `~/.claude*`, `~/.gemini`, `~/.codex`, `~/Library/Keychains`, `~/.config/gh`,
 /// `~/.netrc`, macOS TCC personal dirs, and Grok plugin/hook/code dirs; denies
@@ -505,8 +506,10 @@ pub(super) fn build_grok_refresh_cmd(
             "",
             "--max-turns",
             "1",
+            "--reasoning-effort",
+            "low",
             "--output-format",
-            "text",
+            "streaming-json",
             "--single=Reply with only: OK",
         ]);
     Some(cmd)

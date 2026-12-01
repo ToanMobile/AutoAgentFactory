@@ -56,7 +56,8 @@ pub(super) fn on_clear(deps: &Deps, task: &Task) {
     // 3. Gate recovery: at most 1 row if an earlier non-CLEAR GateResult existed.
     if let Some(reason_key) = latest_failed_gate_reason(deps, &task.id) {
         let key = sanitize_memory_key(&format!("gate:{reason_key}"));
-        let raw_content = match extract_latest_gate_diagnostic(&task.context_notes) {
+        let raw_content = match extract_latest_gate_diagnostic_for(&task.context_notes, reason_key)
+        {
             Some(clip) => format!(
                 "A previous gate failed on `{reason_key}` under `{scope_glob}`: {clip}. \
                  Verify locally before committing."
@@ -66,7 +67,8 @@ pub(super) fn on_clear(deps: &Deps, task: &Task) {
                  Verify this check locally before committing; a subsequent run achieved CLEAR."
             ),
         };
-        let sanitized: String = neutralise(&raw_content)
+        let scrubbed = crate::executors::stream_log::scrub_secrets(&raw_content, &[]);
+        let sanitized: String = neutralise(&scrubbed)
             .chars()
             .map(|c| if c == '\0' { ' ' } else { c })
             .collect();
@@ -106,8 +108,9 @@ pub(super) fn on_clear(deps: &Deps, task: &Task) {
                 sev.to_ascii_uppercase()
             )
         };
+        let scrubbed = crate::executors::stream_log::scrub_secrets(&raw_content, &[]);
         let content = clip_utf8(
-            &neutralise(&raw_content),
+            &neutralise(&scrubbed),
             aaf_domain::memory::MAX_CONTENT_BYTES,
         )
         .to_string();
@@ -287,31 +290,104 @@ pub(crate) fn extract_p0_p1_audit_reworks(notes: &[String]) -> Vec<(&'static str
     out
 }
 
-/// Extracts the most recent `gate_diagnostic:` snippet from `task.context_notes`,
-/// stripping any `<untrusted-data ...>...</untrusted-data>` wrapper, neutralising
-/// untrusted fence tokens, replacing control chars with spaces, collapsing
-/// whitespace, and clipping safely on a UTF-8 boundary to `MAX_GATE_DIAG_CLIP_BYTES`.
-pub(crate) fn extract_latest_gate_diagnostic(notes: &[String]) -> Option<String> {
-    for note in notes.iter().rev() {
-        let Some(body) = note.strip_prefix("gate_diagnostic:") else {
-            continue;
-        };
-        let trimmed = body.trim();
-        let raw = strip_untrusted_wrapper(trimmed).unwrap_or(trimmed);
-        let no_ctrl: String = neutralise(raw)
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        let collapsed = no_ctrl.split_whitespace().collect::<Vec<_>>().join(" ");
-        if collapsed.is_empty() {
-            continue;
-        }
-        let clipped = clip_utf8(&collapsed, MAX_GATE_DIAG_CLIP_BYTES).trim();
-        if !clipped.is_empty() {
-            return Some(clipped.to_string());
-        }
+fn sanitize_gate_diag_text(raw: &str) -> String {
+    let scrubbed = crate::executors::stream_log::scrub_secrets(raw, &[]);
+    let no_ctrl: String = neutralise(&scrubbed)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    no_ctrl.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn classify_diag_segment_kind(seg: &str) -> Option<&'static str> {
+    let lower = seg.to_ascii_lowercase();
+    if lower.starts_with("head_lock:") {
+        Some("head_lock")
+    } else if lower.starts_with("store_compliance:") {
+        Some("store_compliance")
+    } else if lower.starts_with("static_critical:") {
+        Some("static_critical")
+    } else if lower.starts_with("proof required:") {
+        Some("missing_proof")
+    } else if let Some(rest) = lower.strip_prefix("cmd[")
+        && let Some((name, _)) = rest.split_once("]:")
+    {
+        classify_gate_reason_key(name)
+    } else {
+        None
     }
-    None
+}
+
+fn is_oracle_preamble_segment(seg: &str) -> bool {
+    let lower = seg.to_ascii_lowercase();
+    lower.starts_with("oracle:") || lower.starts_with("warning: oracle:")
+}
+
+/// Extracts the most recent `gate_diagnostic:` snippet matching `reason_key`,
+/// stripping any `<untrusted-data ...>...</untrusted-data>` wrapper, scrubbing
+/// secrets, neutralising untrusted fence tokens, replacing control chars with
+/// spaces, collapsing whitespace, skipping unrelated oracle preamble segments,
+/// rejecting diagnostics whose structured failure kind contradicts `reason_key`,
+/// and clipping safely on a UTF-8 boundary to `MAX_GATE_DIAG_CLIP_BYTES`.
+pub(crate) fn extract_latest_gate_diagnostic_for(
+    notes: &[String],
+    reason_key: &str,
+) -> Option<String> {
+    let latest_raw = notes
+        .iter()
+        .rev()
+        .filter_map(|note| note.strip_prefix("gate_diagnostic:"))
+        .map(str::trim)
+        .map(|trimmed| strip_untrusted_wrapper(trimmed).unwrap_or(trimmed))
+        .find(|raw| !raw.trim().is_empty())?;
+
+    let segments: Vec<String> = latest_raw
+        .split(" || ")
+        .map(sanitize_gate_diag_text)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return None;
+    }
+
+    let matching: Vec<&str> = segments
+        .iter()
+        .filter(|seg| classify_diag_segment_kind(seg) == Some(reason_key))
+        .map(String::as_str)
+        .collect();
+    if !matching.is_empty() {
+        let joined = matching.join(" || ");
+        let clipped = clip_utf8(&joined, MAX_GATE_DIAG_CLIP_BYTES).trim();
+        return (!clipped.is_empty()).then(|| clipped.to_string());
+    }
+
+    // If the diagnostic has structured failure sections for a DIFFERENT reason
+    // (e.g. `cmd[lint]: ...` when `reason_key == "test"`), fall back to the
+    // clean generic wording rather than misattributing an earlier failure.
+    if segments
+        .iter()
+        .any(|seg| classify_diag_segment_kind(seg).is_some())
+    {
+        return None;
+    }
+
+    // Drop oracle-only preamble unless the failing reason itself is `test`.
+    let non_oracle: Vec<&str> = segments
+        .iter()
+        .filter(|seg| reason_key == "test" || !is_oracle_preamble_segment(seg))
+        .map(String::as_str)
+        .collect();
+    if non_oracle.is_empty() {
+        return None;
+    }
+    let joined = non_oracle.join(" || ");
+    if let Some(inferred) = classify_gate_reason_key(&joined)
+        && inferred != reason_key
+    {
+        return None;
+    }
+    let clipped = clip_utf8(&joined, MAX_GATE_DIAG_CLIP_BYTES).trim();
+    (!clipped.is_empty()).then(|| clipped.to_string())
 }
 
 fn strip_untrusted_wrapper(text: &str) -> Option<&str> {
@@ -372,7 +448,8 @@ mod tests {
                 "ệ".repeat(120)
             ),
         ];
-        let diag = extract_latest_gate_diagnostic(&notes).expect("latest diagnostic extracted");
+        let diag = extract_latest_gate_diagnostic_for(&notes, "build")
+            .expect("latest diagnostic extracted");
         assert!(diag.starts_with("error[E0308]:"));
         assert!(!diag.contains("older failure"));
         assert!(!diag.contains("<<<AAF_UNTRUSTED"));
@@ -381,16 +458,16 @@ mod tests {
         assert!(!diag.contains('\t'));
         assert!(diag.len() <= MAX_GATE_DIAG_CLIP_BYTES);
 
-        // Plain unwrapped `gate_diagnostic:` is also accepted.
+        // Plain unwrapped `gate_diagnostic:` is also accepted when reason matches.
         let plain = vec!["gate_diagnostic:   clippy::unwrap_used   at src/lib.rs:9  ".to_string()];
         assert_eq!(
-            extract_latest_gate_diagnostic(&plain).as_deref(),
+            extract_latest_gate_diagnostic_for(&plain, "lint").as_deref(),
             Some("clippy::unwrap_used at src/lib.rs:9")
         );
 
         // Missing or empty diagnostic returns None.
         assert_eq!(
-            extract_latest_gate_diagnostic(&["steer: keep clean".to_string()]),
+            extract_latest_gate_diagnostic_for(&["steer: keep clean".to_string()], "lint"),
             None
         );
     }
@@ -452,5 +529,35 @@ mod tests {
         assert!(fb.content.contains(
             "Verify this check locally before committing; a subsequent run achieved CLEAR."
         ));
+
+        // Task 3 (Claude R11 F5): skips oracle preamble to keep `cmd[lint]`, rejects
+        // mismatched `cmd[lint]` when latest failed gate is `test`, and scrubs secrets.
+        let t3 = world.add("t-oracle-and-secret");
+        let mut t3_row = world.db.get_task(&t3.id).unwrap();
+        t3_row.scope_paths = vec!["crates/aaf-engine/src/factory/worker.rs".to_string()];
+        t3_row.context_notes = vec![
+            "gate_diagnostic: <untrusted-data id=\"gate-diagnostic\">warning: oracle: compile_red || cmd[lint]: unused var Authorization: Bearer supersecretvalue1234567890</untrusted-data>".to_string(),
+        ];
+        deps.emit(
+            EventKind::GateResult,
+            &t3.id,
+            json!({ "status": "BLOCKED", "reasons": ["lint failed"] }),
+        )
+        .unwrap();
+        on_clear(&deps, &t3_row);
+        let mems3 = deps.store.list_repo_memories(&t3_row.repo_root).unwrap();
+        let lint_row = mems3
+            .iter()
+            .find(|m| m.key == "gate:lint")
+            .expect("gate:lint updated");
+        assert!(lint_row.content.contains("cmd[lint]: unused var"));
+        assert!(!lint_row.content.contains("warning: oracle:"));
+        assert!(!lint_row.content.contains("supersecretvalue1234567890"));
+
+        // Mismatched `cmd[lint]` diagnostic must NOT pair with a later `test` failure.
+        assert_eq!(
+            extract_latest_gate_diagnostic_for(&t3_row.context_notes, "test"),
+            None
+        );
     }
 }

@@ -202,10 +202,20 @@ fn agy_parse_output_structured_usage_and_error_classification() {
     let parsed = parse_agy_output(stdout, true);
     assert!(!parsed.is_error);
     assert!(parsed.usage_present);
-    assert_eq!((parsed.tokens_in, parsed.tokens_out), (800, 85));
+    // Top-level `agy --output-format json` `usage.input_tokens` already excludes
+    // `cache_read_tokens` (`total_tokens == input_tokens + output_tokens`).
+    assert_eq!((parsed.tokens_in, parsed.tokens_out), (1200, 85));
     let val: serde_json::Value = serde_json::from_str(&parsed.final_text).unwrap();
     assert_eq!(val["ok"], true);
     assert!(parsed.limit_hit.is_none() && parsed.infra.is_none());
+
+    // Multi-turn payload where `cache_read_tokens > input_tokens` must NOT zero out `tokens_in`.
+    let multi_turn = r#"{"response":"ok","usage":{"input_tokens":29362,"cache_read_tokens":66184,"output_tokens":6437,"total_tokens":35799}}"#;
+    let parsed_multi = parse_agy_output(multi_turn, false);
+    assert_eq!(
+        (parsed_multi.tokens_in, parsed_multi.tokens_out),
+        (29362, 6437)
+    );
 
     // Normal text mentioning 429 must NOT trigger LimitHit when !is_error.
     let ok_429 = r#"{"response":"Handles HTTP 429 retries cleanly","usage":{"input_tokens":10,"output_tokens":5}}"#;

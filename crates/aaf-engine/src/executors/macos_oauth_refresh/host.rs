@@ -105,6 +105,7 @@ impl Drop for EmptyTempDir {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Stamp {
     Ok(i64),
+    Noop(i64),
     Err(i64),
     ErrAuth(i64),
     ErrNet(i64),
@@ -176,6 +177,8 @@ impl CrossProcessLock {
         let trimmed = s.trim();
         if let Some(rest) = trimmed.strip_prefix("ok:") {
             rest.parse::<i64>().ok().map(Stamp::Ok)
+        } else if let Some(rest) = trimmed.strip_prefix("noop:") {
+            rest.parse::<i64>().ok().map(Stamp::Noop)
         } else if let Some(rest) = trimmed.strip_prefix("err-auth:") {
             rest.parse::<i64>().ok().map(Stamp::ErrAuth)
         } else if let Some(rest) = trimmed.strip_prefix("err-net:") {
@@ -190,6 +193,7 @@ impl CrossProcessLock {
     pub(super) fn write_stamp(&mut self, stamp: Stamp) {
         let line = match stamp {
             Stamp::Ok(ts) => format!("ok:{ts}"),
+            Stamp::Noop(ts) => format!("noop:{ts}"),
             Stamp::Err(ts) => format!("err:{ts}"),
             Stamp::ErrAuth(ts) => format!("err-auth:{ts}"),
             Stamp::ErrNet(ts) => format!("err-net:{ts}"),

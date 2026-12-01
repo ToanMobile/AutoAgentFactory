@@ -35,14 +35,40 @@ fn strip_line_suffix(loc: &str) -> &str {
     }
 }
 
+/// Covers Unicode combining marks (nonspacing/enclosing/spacing marks across
+/// scripts, variation selectors) and zero-width/format characters (soft hyphen,
+/// ZWSP/ZWNJ/ZWJ, BOM) so they never act as fake path boundaries.
 fn is_unicode_combining_mark(c: char) -> bool {
     matches!(
         c,
-        '\u{0300}'..='\u{036F}'
+        '\u{00AD}'
+            | '\u{0300}'..='\u{036F}'
+            | '\u{0483}'..='\u{0489}'
+            | '\u{0591}'..='\u{05BD}'
+            | '\u{05BF}'
+            | '\u{05C1}'..='\u{05C2}'
+            | '\u{05C4}'..='\u{05C5}'
+            | '\u{05C7}'
+            | '\u{0610}'..='\u{061A}'
+            | '\u{064B}'..='\u{065F}'
+            | '\u{0670}'
+            | '\u{0900}'..='\u{0903}'
+            | '\u{093A}'..='\u{094F}'
+            | '\u{0951}'..='\u{0957}'
+            | '\u{0E31}'
+            | '\u{0E34}'..='\u{0E3A}'
+            | '\u{0E47}'..='\u{0E4E}'
             | '\u{1AB0}'..='\u{1AFF}'
             | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
             | '\u{20D0}'..='\u{20FF}'
+            | '\u{3099}'..='\u{309A}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FE20}'..='\u{FE2F}'
+            | '\u{FEFF}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 

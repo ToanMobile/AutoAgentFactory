@@ -36,8 +36,8 @@ impl GrokStreamAccum {
             return;
         };
         let Some(kind) = obj.get("type").and_then(Value::as_str) else {
-            if has_error_or_status_field(&obj) {
-                self.push_error_line(trimmed);
+            if let Some(summary) = extract_structured_error_summary(&obj) {
+                self.push_error_line(&summary);
             }
             return;
         };
@@ -103,8 +103,9 @@ impl GrokStreamAccum {
                 self.saw_structured_event = true;
             }
             _ => {
-                if has_error_or_status_field(&obj) {
-                    self.push_error_line(trimmed);
+                self.saw_structured_event = true;
+                if let Some(summary) = extract_structured_error_summary(&obj) {
+                    self.push_error_line(&summary);
                 }
             }
         }
@@ -185,8 +186,77 @@ fn grok_usage_tokens(usage: &Value) -> (u64, u64) {
     )
 }
 
-fn has_error_or_status_field(obj: &serde_json::Map<String, Value>) -> bool {
-    obj.contains_key("error") || obj.contains_key("status") || obj.contains_key("status_code")
+/// Extracts billed `(tokens_in, tokens_out)` from `grok --output-format streaming-json`
+/// stdout bytes (preferring the final `"type":"end"` usage over summed `"type":"usage"`
+/// chunks, matching [`GrokStreamAccum::tokens`]).
+pub(crate) fn extract_grok_stream_tokens(stdout: &[u8]) -> (u64, u64) {
+    let text = String::from_utf8_lossy(stdout);
+    let mut end_tokens: Option<(u64, u64)> = None;
+    let mut sum_tokens: (u64, u64) = (0, 0);
+    for line in text.lines() {
+        let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        match obj.get("type").and_then(Value::as_str) {
+            Some("usage") => {
+                if let Some(u) = obj.get("usage") {
+                    let (t_in, t_out) = grok_usage_tokens(u);
+                    sum_tokens.0 = sum_tokens.0.saturating_add(t_in);
+                    sum_tokens.1 = sum_tokens.1.saturating_add(t_out);
+                }
+            }
+            Some("end") => {
+                if let Some(u) = obj.get("usage") {
+                    end_tokens = Some(grok_usage_tokens(u));
+                }
+            }
+            _ => {}
+        }
+    }
+    end_tokens.unwrap_or(sum_tokens)
+}
+
+/// Extracts a concise error summary from an untyped or unknown-type JSON object
+/// ONLY when it carries a non-null/non-empty `error` value or a failing numeric
+/// HTTP `status`/`status_code` (`>= 400`). Benign frames such as
+/// `{"status":"completed"}` or `{"error":null,"content":"401 unauthorized"}`
+/// are ignored so arbitrary payloads never enter the failure classifier.
+fn extract_structured_error_summary(obj: &serde_json::Map<String, Value>) -> Option<String> {
+    let failing_code = obj
+        .get("status_code")
+        .or_else(|| obj.get("status"))
+        .and_then(Value::as_u64)
+        .filter(|&code| code >= 400)
+        .or_else(|| {
+            obj.get("error")
+                .and_then(Value::as_object)
+                .and_then(|e| e.get("code").or_else(|| e.get("status")))
+                .and_then(Value::as_u64)
+                .filter(|&code| code >= 400)
+        });
+    let err_msg = match obj.get("error") {
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim()),
+        Some(Value::Object(e)) => e
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        _ => None,
+    }
+    .or_else(|| {
+        failing_code.and_then(|_| {
+            obj.get("message")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+    });
+    match (failing_code, err_msg) {
+        (Some(code), Some(msg)) => Some(format!("HTTP {code}: {msg}")),
+        (Some(code), None) => Some(format!("HTTP {code}")),
+        (None, Some(msg)) => Some(msg.to_string()),
+        (None, None) => None,
+    }
 }
 
 fn extract_error_message(obj: &serde_json::Map<String, Value>) -> Option<&str> {
