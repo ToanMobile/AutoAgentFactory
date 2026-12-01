@@ -47,16 +47,16 @@ const DEBATE_KINDS: &[EventKind] = &[
     EventKind::ReworkRequested,
 ];
 
-struct TurnCtx<'a> {
-    deps: &'a Deps,
-    target: &'a StageTarget,
-    task: &'a Task,
-    tree: &'a TaskWorktree,
-    grant: &'a Grant,
-    round: u32,
-    role: &'static str,
-    prior_fails: u32,
-    fallback_plan: Option<(&'a PlanContract, &'a str)>,
+pub(super) struct TurnCtx<'a> {
+    pub(super) deps: &'a Deps,
+    pub(super) target: &'a StageTarget,
+    pub(super) task: &'a Task,
+    pub(super) tree: &'a TaskWorktree,
+    pub(super) grant: &'a Grant,
+    pub(super) round: u32,
+    pub(super) role: &'static str,
+    pub(super) prior_fails: u32,
+    pub(super) fallback_plan: Option<(&'a PlanContract, &'a str)>,
 }
 
 enum Parsed<T> {
@@ -667,7 +667,7 @@ fn emit_plan_generated(
     )
 }
 
-fn execute_runner(
+pub(super) fn execute_runner(
     ctx: &TurnCtx<'_>,
     prompt: String,
     schema: &str,

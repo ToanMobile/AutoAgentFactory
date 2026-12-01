@@ -14,6 +14,7 @@ use aaf_domain::ports::{AgentRunner, PortError, PortResult};
 use aaf_domain::task::{Priority, Task};
 use globset::{GlobBuilder, GlobSetBuilder};
 
+mod base_tree;
 mod locked_pool;
 pub use locked_pool::AntigravityLockedPool;
 
@@ -654,6 +655,7 @@ pub fn is_tier_s_lightweight_plan_for_repo(
     if is_tier_s_skip_debate(task, cfg) {
         return true;
     }
+    let cache = base_tree::BaseTreeCache::default();
     plan.is_some_and(|p| {
         is_deterministic_docs_only_plan(task, cfg, p)
             || (p.tier_assessment.trim().eq_ignore_ascii_case("S")
@@ -666,6 +668,7 @@ pub fn is_tier_s_lightweight_plan_for_repo(
                         &cfg.gate.head_lock_globs,
                         repo_root,
                         &cfg.gate.base_ref,
+                        &cache,
                     )
                 }))
     })
@@ -687,6 +690,7 @@ pub fn classify_tier_for_repo(
     if is_tier_s_skip_debate(task, cfg) && plan.is_none() {
         return TaskTier::S;
     }
+    let cache = base_tree::BaseTreeCache::default();
     let plan_high_risk = plan.is_some_and(|p| {
         p.tier_assessment.trim().eq_ignore_ascii_case("L")
             || p.files_to_change.len() > 5
@@ -696,6 +700,7 @@ pub fn classify_tier_for_repo(
                     &cfg.gate.head_lock_globs,
                     repo_root,
                     &cfg.gate.base_ref,
+                    &cache,
                 )
             })
     });
@@ -709,34 +714,8 @@ pub fn classify_tier_for_repo(
 /// True when `norm_path` matches a head-lock/agent-config glob, invalid path,
 /// or high-risk security/concurrency keyword.
 pub fn is_high_risk_path(norm_path: &str, head_lock_globs: &[String]) -> bool {
-    is_high_risk_plan_path(norm_path, head_lock_globs, None, "auto")
-}
-
-/// True ONLY when `rel_path` is absent from both the working tree and git base
-/// tree (failing closed on git errors or case-only collisions on APFS/Windows).
-fn is_absent_from_base_tree(root: &Path, base_ref: &str, rel_path: &str) -> bool {
-    if std::fs::symlink_metadata(root.join(rel_path)).is_ok() {
-        return false;
-    }
-    if !root.join(".git").exists() {
-        return true;
-    }
-    let Ok(base) = crate::factory::resolve_base(root, base_ref) else {
-        return false;
-    };
-    let sp = base.start_point();
-    let ignore_case = cfg!(any(target_os = "macos", target_os = "windows"))
-        || crate::git::cmd::git(root, &["config", "--bool", "core.ignorecase"])
-            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("true"));
-    if ignore_case {
-        return crate::git::cmd::git(root, &["ls-tree", "-r", "--name-only", sp.as_str()])
-            .is_ok_and(|o| !o.lines().any(|p| p.trim().eq_ignore_ascii_case(rel_path)));
-    }
-    crate::git::cmd::git(
-        root,
-        &["ls-tree", "--name-only", sp.as_str(), "--", rel_path],
-    )
-    .is_ok_and(|o| o.trim().is_empty())
+    let cache = base_tree::BaseTreeCache::default();
+    is_high_risk_plan_path(norm_path, head_lock_globs, None, "auto", &cache)
 }
 
 fn is_high_risk_plan_path(
@@ -744,6 +723,7 @@ fn is_high_risk_plan_path(
     head_lock_globs: &[String],
     repo_root: Option<&Path>,
     base_ref: &str,
+    cache: &base_tree::BaseTreeCache,
 ) -> bool {
     let Ok(cleaned) = normalize_repo_path(norm_path) else {
         return true;
@@ -775,7 +755,7 @@ fn is_high_risk_plan_path(
         return true;
     }
     if test_set.is_match(&cleaned)
-        && !repo_root.is_some_and(|root| is_absent_from_base_tree(root, base_ref, &cleaned))
+        && !repo_root.is_some_and(|root| cache.is_absent(root, base_ref, &cleaned))
     {
         return true;
     }

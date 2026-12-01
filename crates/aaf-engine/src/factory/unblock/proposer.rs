@@ -18,12 +18,12 @@ use crate::unblocker::{AgentSubtaskProposer, PROPOSER_EXECUTOR, SubtaskProposer}
 
 /// Records T4 subtask-proposer runs in `runs`, emits `RunStarted`/`RunFinished`,
 /// and adds wall-clock seconds to the root budget (`AgentSubtaskProposer` charges tokens).
-pub(super) struct ProposerRecorder<'a> {
-    pub(super) deps: &'a Deps,
-    pub(super) task: &'a Task,
-    pub(super) branch: String,
-    pub(super) account_id: Option<&'a str>,
-    pub(super) inner: &'a dyn AgentRunner,
+pub(crate) struct ProposerRecorder<'a> {
+    pub(crate) deps: &'a Deps,
+    pub(crate) task: &'a Task,
+    pub(crate) branch: String,
+    pub(crate) account_id: Option<&'a str>,
+    pub(crate) inner: &'a dyn AgentRunner,
 }
 
 impl AgentRunner for ProposerRecorder<'_> {
@@ -55,14 +55,24 @@ impl AgentRunner for ProposerRecorder<'_> {
         let res = self.inner.run(request);
         let ended = self.deps.now();
         let wall = u64::try_from(ended - started).unwrap_or(0);
-        let (status, exit_code, tokens_in, tokens_out) = match &res {
+        let (status, exit_code, tokens_in, tokens_out, err_tokens) = match &res {
             Ok(outcome) => (
                 status_of(outcome),
                 outcome.exit_code,
                 outcome.tokens_in,
                 outcome.tokens_out,
+                0u64,
             ),
-            Err(_) => (RunStatus::Failed, None, 0, 0),
+            Err(_) => {
+                let (e_in, e_out) = self.inner.take_error_tokens(&request.run_id);
+                (
+                    RunStatus::Failed,
+                    None,
+                    e_in,
+                    e_out,
+                    e_in.saturating_add(e_out),
+                )
+            }
         };
         self.deps.store.finish_run(
             &request.run_id,
@@ -76,9 +86,17 @@ impl AgentRunner for ProposerRecorder<'_> {
         )?;
         ensure_budget(self.deps, &self.task.root_id)?;
         let charge_wall = matches!(&res, Ok(outcome) if should_charge_wall(outcome));
-        if charge_wall && wall > 0 {
-            self.deps.store.add_usage(&self.task.root_id, 0, wall, 0)?;
+        let wall_charge = if charge_wall { wall } else { 0 };
+        if err_tokens > 0 || wall_charge > 0 {
+            self.deps
+                .store
+                .add_usage(&self.task.root_id, err_tokens, wall_charge, 0)?;
         }
+        let tokens_measured = if res.is_ok() {
+            self.inner.reports_tokens()
+        } else {
+            err_tokens > 0 && self.inner.reports_tokens()
+        };
         self.deps.emit(
             EventKind::RunFinished,
             &self.task.id,
@@ -87,10 +105,14 @@ impl AgentRunner for ProposerRecorder<'_> {
                 "status": status.as_str(),
                 "tokens_in": tokens_in,
                 "tokens_out": tokens_out,
-                "tokens_measured": self.inner.reports_tokens(),
+                "tokens_measured": tokens_measured,
             }),
         )?;
         res
+    }
+
+    fn take_error_tokens(&self, run_id: &str) -> (u64, u64) {
+        self.inner.take_error_tokens(run_id)
     }
 
     fn reports_tokens(&self) -> bool {

@@ -103,6 +103,10 @@ impl AgentRunner for SplitInfraWatch<'_> {
         Ok(outcome)
     }
 
+    fn take_error_tokens(&self, run_id: &str) -> (u64, u64) {
+        self.runner.take_error_tokens(run_id)
+    }
+
     fn reports_tokens(&self) -> bool {
         self.runner.reports_tokens()
     }
@@ -505,4 +509,27 @@ pub(crate) fn run_auto_split_with_stop(
         split_count,
         halted: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aaf_domain::ports::{AgentOutcome, AgentRequest, AgentRunner, PortError, PortResult};
+
+    struct TokRunner;
+    impl AgentRunner for TokRunner {
+        fn run(&self, _: &AgentRequest) -> PortResult<AgentOutcome> {
+            Err(PortError::NotFound("x".to_string()))
+        }
+        fn take_error_tokens(&self, _: &str) -> (u64, u64) {
+            (13, 5)
+        }
+    }
+
+    #[test]
+    fn split_infra_watch_forwards_take_error_tokens() {
+        let inner = TokRunner;
+        let watch = SplitInfraWatch::new(&inner);
+        assert_eq!(watch.take_error_tokens("r-split"), (13, 5));
+    }
 }

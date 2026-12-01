@@ -1,6 +1,6 @@
 //! Runs Claude Code headless and reads its `stream-json` output.
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,7 +24,7 @@ pub struct ClaudeCodeRunner {
     model: String,
     effort: String,
     allow_unsandboxed_bypass: bool,
-    error_tokens: Mutex<HashMap<String, (u64, u64)>>,
+    error_tokens: Mutex<VecDeque<(String, (u64, u64))>>,
 }
 
 impl ClaudeCodeRunner {
@@ -35,7 +35,7 @@ impl ClaudeCodeRunner {
             model: String::new(),
             effort: String::new(),
             allow_unsandboxed_bypass: false,
-            error_tokens: Mutex::new(HashMap::new()),
+            error_tokens: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -43,16 +43,19 @@ impl ClaudeCodeRunner {
         if tokens.0 == 0 && tokens.1 == 0 {
             return;
         }
-        let mut map = self
+        let mut queue = self
             .error_tokens
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if map.len() >= 64 {
-            map.clear();
+        if let Some((_, existing)) = queue.iter_mut().find(|(id, _)| id == run_id) {
+            existing.0 = existing.0.saturating_add(tokens.0);
+            existing.1 = existing.1.saturating_add(tokens.1);
+            return;
         }
-        let entry = map.entry(run_id.to_string()).or_insert((0, 0));
-        entry.0 = entry.0.saturating_add(tokens.0);
-        entry.1 = entry.1.saturating_add(tokens.1);
+        while queue.len() >= 64 {
+            queue.pop_front();
+        }
+        queue.push_back((run_id.to_string(), tokens));
     }
 
     #[must_use]
@@ -196,11 +199,15 @@ impl AgentRunner for ClaudeCodeRunner {
     }
 
     fn take_error_tokens(&self, run_id: &str) -> (u64, u64) {
-        self.error_tokens
+        let mut queue = self
+            .error_tokens
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(run_id)
-            .unwrap_or((0, 0))
+            .unwrap_or_else(PoisonError::into_inner);
+        queue
+            .iter()
+            .position(|(id, _)| id == run_id)
+            .and_then(|idx| queue.remove(idx))
+            .map_or((0, 0), |(_, tok)| tok)
     }
 
     fn reports_tokens(&self) -> bool {
@@ -543,5 +550,16 @@ mod tests {
         let raw = fs::read_to_string(data.join("streams/run-r15-err-2.jsonl")).unwrap();
         assert!(raw.contains("tokens_in=18"), "{raw}");
         assert!(raw.contains("tokens_out=5"), "{raw}");
+    }
+
+    #[test]
+    fn claude_error_tokens_evicts_oldest_fifo_without_clearing_active() {
+        let runner = ClaudeCodeRunner::new("claude", ExecEnv::default());
+        for i in 0..65u64 {
+            runner.record_error_tokens(&format!("run-{i}"), (i + 1, 2));
+        }
+        assert_eq!(runner.take_error_tokens("run-0"), (0, 0));
+        assert_eq!(runner.take_error_tokens("run-1"), (2, 2));
+        assert_eq!(runner.take_error_tokens("run-64"), (65, 2));
     }
 }

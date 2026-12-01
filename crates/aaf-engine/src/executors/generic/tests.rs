@@ -259,3 +259,66 @@ fn grok_account_paths_do_not_create_dirs_through_symlinked_config_dir() {
     let _ = crate::executors::generic::paths::account_paths(&req);
     assert!(!victim.join("sessions").exists());
 }
+
+#[test]
+fn generic_post_preflight_error_preserves_port_error_and_records_tokens() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let env = ExecEnv {
+        data_dir: Some(data.to_string_lossy().into_owned()),
+        ..ExecEnv::default()
+    };
+    let runner = GenericRunner::new(
+        vec![
+            "grok".to_string(),
+            "--output-format".to_string(),
+            "streaming-json".to_string(),
+            "-p".to_string(),
+            "{prompt}".to_string(),
+        ],
+        env,
+    )
+    .unwrap();
+    let req = AgentRequest {
+        run_id: "run-r16-generic-err".to_string(),
+        cwd: tmp.path().to_string_lossy().into_owned(),
+        prompt: "audit".to_string(),
+        account: None,
+        timeout_secs: 60,
+        sandbox: SandboxPolicy {
+            enabled: true,
+            ..SandboxPolicy::default()
+        },
+        json_schema: None,
+        max_turns: None,
+    };
+
+    let res = runner.run_with_hooks(
+        &req,
+        |_, _| Ok((19, 6)),
+        |_, _, _, _| Err(PortError::NotFound("missing cwd".to_string())),
+    );
+    assert!(matches!(res, Err(PortError::NotFound(ref m)) if m == "missing cwd"));
+    assert_eq!(runner.take_error_tokens(&req.run_id), (19, 6));
+    assert_eq!(runner.take_error_tokens(&req.run_id), (0, 0));
+
+    let raw = std::fs::read_to_string(data.join("streams/run-r16-generic-err.jsonl")).unwrap();
+    assert!(raw.contains("tokens_in=19"), "{raw}");
+    assert!(raw.contains("tokens_out=6"), "{raw}");
+}
+
+#[test]
+fn generic_error_tokens_evicts_oldest_fifo_without_clearing_active() {
+    let runner = GenericRunner::new(
+        vec!["grok".to_string(), "-p".to_string(), "{prompt}".to_string()],
+        ExecEnv::default(),
+    )
+    .unwrap();
+    for i in 0..65u64 {
+        runner.record_error_tokens(&format!("run-{i}"), (i + 1, 1));
+    }
+    // Oldest entry (run-0) evicted; newest 64 (run-1..=run-64) intact.
+    assert_eq!(runner.take_error_tokens("run-0"), (0, 0));
+    assert_eq!(runner.take_error_tokens("run-1"), (2, 1));
+    assert_eq!(runner.take_error_tokens("run-64"), (65, 1));
+}
