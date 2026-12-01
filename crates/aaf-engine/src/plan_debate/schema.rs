@@ -119,6 +119,21 @@ fn extract_json_object(raw: &str) -> Result<&str, String> {
         }
         return Ok(&inner[..end]);
     }
+    // Multi-turn headless CLIs (e.g. Grok `--single`) may concatenate an earlier
+    // turn's preamble line directly ahead of the final JSON object. Accept a
+    // balanced `{...}` object only when it runs cleanly to the end of the reply
+    // (fail-closed if any non-whitespace follows it).
+    let bytes = trimmed.as_bytes();
+    let mut scan = 0usize;
+    while let Some(rel) = trimmed[scan..].find('{') {
+        let start = scan + rel;
+        if let Some(end) = balanced_json_object_end(bytes, start)
+            && trimmed[end..].trim().is_empty()
+        {
+            return Ok(&trimmed[start..end]);
+        }
+        scan = start + 1;
+    }
     Err("response does not contain a JSON object".to_string())
 }
 
