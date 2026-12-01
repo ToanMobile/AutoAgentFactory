@@ -300,7 +300,19 @@ pub fn propose_and_apply_split(
     if request.max_turns.is_none() {
         request.max_turns = Some(SPLIT_MAX_TURNS);
     }
-    let outcome = runner.run(&request)?;
+    let outcome = match runner.run(&request) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            if !dry_run {
+                let (e_in, e_out) = runner.take_error_tokens(&request.run_id);
+                let tokens = e_in.saturating_add(e_out);
+                if tokens > 0 {
+                    let _ = store.add_usage(&parent.root_id, tokens, 0, 0);
+                }
+            }
+            return Err(err);
+        }
+    };
     if !dry_run {
         let tokens = outcome.tokens_in.saturating_add(outcome.tokens_out);
         store.add_usage(&parent.root_id, tokens, 0, 0)?;
