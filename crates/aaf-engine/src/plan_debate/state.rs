@@ -748,3 +748,30 @@ pub fn next_step(snapshot: &DebateSnapshot, max_rounds: u32) -> DebateNext {
     }
     DebateNext::RunAuthor { round: next_round }
 }
+
+/// Returns sorted, unique normalized issue paths cited by `critiques` that are
+/// not already listed in `plan.files_to_change` or `plan.red_green_tests`.
+pub fn collect_off_plan_paths(
+    plan: &PlanContract,
+    critiques: &[(&str, &PlanCritique)],
+) -> Vec<String> {
+    let planned: BTreeSet<String> = plan
+        .files_to_change
+        .iter()
+        .filter_map(|f| normalize_repo_path(&f.path).ok())
+        .chain(
+            plan.red_green_tests
+                .iter()
+                .filter_map(|t| normalize_repo_path(&t.test_path).ok()),
+        )
+        .collect();
+    let off: BTreeSet<String> = critiques
+        .iter()
+        .flat_map(|(_, c)| c.issues.iter())
+        .filter_map(|issue| {
+            let p = normalize_repo_path(strip_line_suffix(&issue.location)).ok()?;
+            (!planned.contains(&p)).then_some(p)
+        })
+        .collect();
+    off.into_iter().collect()
+}

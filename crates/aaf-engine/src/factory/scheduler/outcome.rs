@@ -376,6 +376,7 @@ impl<'a> Scheduler<'a> {
         scope: &'scope Scope<'scope, '_>,
         board: &mut TickBoard,
         exhausted: &mut HashSet<ProviderKey>,
+        proof_device_paused: bool,
     ) -> PortResult<bool>
     where
         'a: 'scope,
@@ -598,20 +599,24 @@ impl<'a> Scheduler<'a> {
                     return Ok(true);
                 }
                 Some(DebateNext::Converged { plan, .. }) => {
-                    if self.try_start_agent(scope, board, idx, Some(&plan), exhausted)? {
+                    if !proof_device_paused
+                        && self.try_start_agent(scope, board, idx, Some(&plan), exhausted)?
+                    {
                         return Ok(true);
                     }
                     idx += 1;
                 }
                 None => {
-                    let latest = if self.router.is_some() {
-                        plan_job::latest_converged_plan(self.deps, &board.candidates[idx].id)?
-                            .map(|(p, _)| p)
-                    } else {
-                        None
-                    };
-                    if self.try_start_agent(scope, board, idx, latest.as_ref(), exhausted)? {
-                        return Ok(true);
+                    if !proof_device_paused {
+                        let latest = if self.router.is_some() {
+                            plan_job::latest_converged_plan(self.deps, &board.candidates[idx].id)?
+                                .map(|(p, _)| p)
+                        } else {
+                            None
+                        };
+                        if self.try_start_agent(scope, board, idx, latest.as_ref(), exhausted)? {
+                            return Ok(true);
+                        }
                     }
                     idx += 1;
                 }

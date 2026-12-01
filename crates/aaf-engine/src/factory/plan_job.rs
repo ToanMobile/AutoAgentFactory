@@ -28,8 +28,8 @@ use crate::plan_debate::schema::{
     plan_critique_json_schema, validate_and_normalize_plan, validate_plan_critique,
 };
 use crate::plan_debate::state::{
-    DebateNext, DebateRole, DebateSnapshot, evaluate_critique, evaluate_critiques, merge_critiques,
-    next_step, replay_debate_state,
+    DebateNext, DebateRole, DebateSnapshot, collect_off_plan_paths, evaluate_critique,
+    evaluate_critiques, merge_critiques, next_step, replay_debate_state,
 };
 use crate::plan_debate::{MAX_CONSECUTIVE_TURN_FAILS, PLAN_DEBATE_STALLED_PREFIX};
 
@@ -582,40 +582,32 @@ pub(crate) fn finalize_parallel_challengers(
         deps.move_to(task_id, TaskState::Ready, None, &why)?;
         return Ok(Next::Ready);
     }
-    let planned_paths: std::collections::HashSet<String> = plan
-        .files_to_change
+    let pairs: Vec<(&str, &PlanCritique)> = critiques
         .iter()
-        .filter_map(|f| crate::plan_debate::schema::normalize_repo_path(&f.path).ok())
-        .chain(
-            plan.red_green_tests
-                .iter()
-                .filter_map(|t| crate::plan_debate::schema::normalize_repo_path(&t.test_path).ok()),
-        )
+        .map(|(cid, _, c)| (cid.as_str(), c))
         .collect();
-    let off_plan_paths: std::collections::BTreeSet<String> = critiques
-        .iter()
-        .flat_map(|(_, _, c)| c.issues.iter())
-        .filter_map(|issue| {
-            let stripped = crate::plan_debate::state::strip_line_suffix(&issue.location);
-            let norm = crate::plan_debate::schema::normalize_repo_path(stripped).ok()?;
-            (!planned_paths.contains(&norm)).then_some(norm)
-        })
-        .collect();
-    // Single `git ls-tree` check (fallback: IntegrationGuard on any error/mismatch).
+    let off_plan_paths = collect_off_plan_paths(plan, &pairs);
     let repo_root_path = Path::new(&deps.settings.repo_root);
     let clean_guard = if off_plan_paths.is_empty()
         || (repo_root_path.join(".git").exists()
             && deps.git.base_sha().is_ok_and(|base_sha| {
-                let mut args = vec!["ls-tree", "--name-only", base_sha.as_str(), "--"];
+                let mut args = vec![
+                    "-c",
+                    "core.quotePath=false",
+                    "ls-tree",
+                    "-z",
+                    "--name-only",
+                    base_sha.as_str(),
+                    "--",
+                ];
                 args.extend(off_plan_paths.iter().map(String::as_str));
-                aaf_fp::git(repo_root_path, &args, &[], crate::gate::GIT_TIMEOUT).is_ok_and(
-                    |stdout| {
-                        let in_base: std::collections::HashSet<&str> = stdout.lines().collect();
-                        off_plan_paths.iter().all(|p| {
-                            in_base.contains(p.as_str()) == repo_root_path.join(p).exists()
-                        })
-                    },
-                )
+                aaf_fp::git(repo_root_path, &args, &[], crate::gate::GIT_TIMEOUT).is_ok_and(|out| {
+                    let in_base: std::collections::HashSet<&str> =
+                        out.split('\0').filter(|s| !s.is_empty()).collect();
+                    off_plan_paths
+                        .iter()
+                        .all(|p| in_base.contains(p.as_str()) == repo_root_path.join(p).exists())
+                })
             })) {
         None
     } else {
@@ -624,10 +616,6 @@ pub(crate) fn finalize_parallel_challengers(
     let root = clean_guard
         .as_ref()
         .map_or(repo_root_path, |g| &g.integration().tree.path);
-    let pairs: Vec<(&str, &PlanCritique)> = critiques
-        .iter()
-        .map(|(cid, _, c)| (cid.as_str(), c))
-        .collect();
     let eval = evaluate_critiques(
         &task,
         root,

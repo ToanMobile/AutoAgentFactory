@@ -20,7 +20,53 @@ struct RawAdjudicate {
     verdicts: Vec<AdjudicateVerdict>,
 }
 
-fn verify_rebut_citation(evidence: &str, hunks: &DiffHunks, repo_root: &Path) -> bool {
+fn strip_line_suffix(loc: &str) -> &str {
+    let trimmed = loc.trim();
+    match trimmed.rsplit_once(':') {
+        Some((path, rest))
+            if !rest.is_empty()
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b',' | b'L' | b'l')) =>
+        {
+            path.trim()
+        }
+        _ => trimmed,
+    }
+}
+
+fn path_matches_issue_context(norm: &str, iss: &ReviewIssue, hunks: &DiffHunks) -> bool {
+    let norm_lower = norm.to_ascii_lowercase();
+    if hunks.keys().any(|k| {
+        normalize_repo_path(k)
+            .ok()
+            .is_some_and(|kn| kn.eq_ignore_ascii_case(norm))
+    }) {
+        return true;
+    }
+    let iss_loc_path = strip_line_suffix(&iss.location);
+    if let Ok(iss_norm) = normalize_repo_path(iss_loc_path) {
+        if iss_norm.eq_ignore_ascii_case(norm) {
+            return true;
+        }
+        // Allow citations in the same directory/module as the disputed location.
+        if let (Some((d1, _)), Some((d2, _))) = (iss_norm.rsplit_once('/'), norm.rsplit_once('/'))
+            && d1.eq_ignore_ascii_case(d2)
+        {
+            return true;
+        }
+    }
+    let desc_lower = iss.description.to_ascii_lowercase();
+    let base_lower = norm_lower.rsplit('/').next().unwrap_or(&norm_lower);
+    desc_lower.contains(&norm_lower) || (base_lower.len() >= 4 && desc_lower.contains(base_lower))
+}
+
+fn verify_rebut_citation(
+    evidence: &str,
+    iss: &ReviewIssue,
+    hunks: &DiffHunks,
+    repo_root: &Path,
+) -> bool {
     if evidence_in_diff(evidence, hunks) {
         return true;
     }
@@ -41,6 +87,9 @@ fn verify_rebut_citation(evidence: &str, hunks: &DiffHunks, repo_root: &Path) ->
             let Ok(norm) = normalize_repo_path(cand) else {
                 return false;
             };
+            if !path_matches_issue_context(&norm, iss, hunks) {
+                return false;
+            }
             let Ok(file) = fs::canonicalize(repo_root.join(norm)) else {
                 return false;
             };
@@ -88,7 +137,7 @@ pub fn evaluate_adjudication(
             && !hard_scope
             && rebut
             && let Some(x) = v
-            && verify_rebut_citation(&x.evidence, &hunks, repo_root)
+            && verify_rebut_citation(&x.evidence, iss, &hunks, repo_root)
         {
             dropped.push((
                 iss.clone(),
@@ -182,64 +231,153 @@ fn extract_object_spans(raw: &str) -> Vec<&str> {
     spans
 }
 
-/// Extracts the exact `"issue_id"` field value from a JSON-like object span so
-/// cross-references to another issue ID inside a `reason` string never match.
-fn object_matches_issue_id(obj: &str, id: &str) -> bool {
-    let id_lower = id.to_ascii_lowercase();
-    if id_lower.is_empty() {
-        return false;
-    }
-    let lower = obj.to_ascii_lowercase();
-    for key in ["\"issue_id\"", "issue_id:"] {
-        let mut pos = 0;
-        while let Some(idx) = lower[pos..].find(key) {
-            let after = &lower[pos + idx + key.len()..];
-            let trimmed = after.trim_start_matches(|c: char| {
-                c.is_ascii_whitespace() || matches!(c, ':' | '=' | '"' | '\'')
-            });
-            if trimmed.starts_with(&id_lower)
-                && trimmed.as_bytes().get(id_lower.len()).is_none_or(|b| {
-                    !b.is_ascii_alphanumeric() && !matches!(*b, b'_' | b'-' | b':' | b'#' | b'.')
-                })
-            {
-                return true;
-            }
-            pos += idx + key.len();
-        }
-    }
-    false
-}
+/// Scans a single JSON-like `{ ... }` object's own depth-0 key/value pairs
+/// (skipping nested `{...}` / `[...]` children and string contents) and extracts
+/// `(issue_id, decision)` if present as real keys on that object.
+fn parse_own_object_verdict_fields(obj: &str) -> (Option<String>, Option<String>) {
+    let bytes = obj.as_bytes();
+    let mut i = if bytes.first() == Some(&b'{') { 1 } else { 0 };
+    let end = if bytes.last() == Some(&b'}') && bytes.len() > 1 {
+        bytes.len() - 1
+    } else {
+        bytes.len()
+    };
+    let mut issue_id: Option<String> = None;
+    let mut decision: Option<String> = None;
+    let mut depth: usize = 0;
 
-fn line_mentions_issue_id(line: &str, id: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    let id_lower = id.to_ascii_lowercase();
-    if id_lower.is_empty() {
-        return false;
-    }
-    let bytes = lower.as_bytes();
-    let mut pos = 0;
-    while let Some(idx) = lower[pos..].find(&id_lower) {
-        let abs = pos + idx;
-        let before_ok = abs == 0
-            || (!bytes[abs - 1].is_ascii_alphanumeric() && !matches!(bytes[abs - 1], b'_' | b'-'));
-        let after_idx = abs + id_lower.len();
-        let after_ok = after_idx >= bytes.len()
-            || (!bytes[after_idx].is_ascii_alphanumeric()
-                && !matches!(bytes[after_idx], b'_' | b'-'));
-        if before_ok && after_ok {
-            return true;
+    let parse_quoted = |start: usize| -> Option<(String, usize)> {
+        let mut out = String::new();
+        let mut idx = start + 1;
+        let mut esc = false;
+        while idx < end {
+            let b = bytes[idx];
+            if esc {
+                out.push(b as char);
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                return Some((out, idx + 1));
+            } else {
+                let ch = obj[idx..].chars().next()?;
+                out.push(ch);
+                idx += ch.len_utf8();
+                continue;
+            }
+            idx += 1;
         }
-        pos = abs + 1;
+        None
+    };
+
+    let parse_token = |start: usize| -> (String, usize) {
+        let mut idx = start;
+        while idx < end
+            && !matches!(
+                bytes[idx],
+                b',' | b'}' | b']' | b'\n' | b'\r' | b' ' | b'\t'
+            )
+        {
+            idx += 1;
+        }
+        (obj[start..idx].trim_matches('\'').to_string(), idx)
+    };
+
+    while i < end {
+        let b = bytes[i];
+        if depth > 0 {
+            if b == b'"' {
+                if let Some((_, next)) = parse_quoted(i) {
+                    i = next;
+                    continue;
+                }
+                break;
+            }
+            match b {
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_whitespace() || b == b',' {
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'{' | b'[') {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        // Parse key at depth 0 (quoted `"key"` or bare `key:`).
+        let (key, after_key) = if b == b'"' {
+            let Some((k, next)) = parse_quoted(i) else {
+                break;
+            };
+            (k, next)
+        } else {
+            let mut k_end = i;
+            while k_end < end && (bytes[k_end].is_ascii_alphanumeric() || bytes[k_end] == b'_') {
+                k_end += 1;
+            }
+            if k_end == i {
+                i += 1;
+                continue;
+            }
+            (obj[i..k_end].to_string(), k_end)
+        };
+        let mut j = after_key;
+        while j < end && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= end || bytes[j] != b':' {
+            i = j.max(i + 1);
+            continue;
+        }
+        j += 1;
+        while j < end && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= end {
+            break;
+        }
+        let key_lower = key.to_ascii_lowercase();
+        let (val_opt, next_i) = if bytes[j] == b'"' {
+            match parse_quoted(j) {
+                Some((v, next)) => (Some(v), next),
+                None => break,
+            }
+        } else if matches!(bytes[j], b'{' | b'[') {
+            depth += 1;
+            (None, j + 1)
+        } else {
+            let (v, next) = parse_token(j);
+            (Some(v), next)
+        };
+        if let Some(val) = val_opt {
+            if key_lower == "issue_id" && !val.trim().is_empty() {
+                issue_id = Some(val.trim().to_string());
+            } else if matches!(key_lower.as_str(), "decision" | "verdict") && !val.trim().is_empty()
+            {
+                let v = val.trim().to_ascii_lowercase();
+                if decision.as_deref() != Some("concur") {
+                    decision = Some(v);
+                }
+            }
+        }
+        i = next_i.max(i + 1);
     }
-    false
+    (issue_id, decision)
 }
 
 /// Returns `true` when malformed prior adjudication text `raw` already named an
-/// explicit `CONCUR` decision (quoted JSON or unquoted `decision: CONCUR`) for
-/// any issue that a subsequent format-repair result `repaired` dropped via `REBUT`.
+/// explicit `CONCUR` decision (quoted JSON or unquoted `decision: CONCUR`) and
+/// a subsequent format-repair result `repaired` dropped a finding that cannot be
+/// conclusively verified as `REBUT`-only in its own depth-0 verdict object.
 pub fn repair_downgraded_prior_concur(
     raw: &str,
-    original_issues: &[ReviewIssue],
+    _original_issues: &[ReviewIssue],
     repaired: &AdjudicationResult,
 ) -> bool {
     if repaired.dropped_p1_issues.is_empty() || !text_has_concur_decision(raw) {
@@ -250,34 +388,31 @@ pub fn repair_downgraded_prior_concur(
         .iter()
         .map(|(iss, _)| iss.id.as_str())
         .collect();
-    let objects = extract_object_spans(raw);
-    let mut all_dropped_matched = !dropped_ids.is_empty();
+    let parsed_objects: Vec<(String, String)> = extract_object_spans(raw)
+        .into_iter()
+        .filter_map(|obj| {
+            let (id, dec) = parse_own_object_verdict_fields(obj);
+            Some((id?, dec?))
+        })
+        .collect();
     for dropped_id in &dropped_ids {
-        // Pick the innermost `{ ... }` span whose `issue_id` field equals `dropped_id`.
-        if let Some(span) = objects
-            .iter()
-            .find(|obj| object_matches_issue_id(obj, dropped_id))
-        {
-            if text_has_concur_decision(span) {
-                return true;
-            }
-        } else {
-            all_dropped_matched = false;
-        }
-    }
-    if all_dropped_matched {
-        return false;
-    }
-    // Non-JSON / prose / unmatched fallback: check per-line decisions, then fail-closed if all dropped.
-    for line in raw.lines() {
-        for iss in original_issues {
-            if dropped_ids.contains(&iss.id.as_str())
-                && line_mentions_issue_id(line, &iss.id)
-                && text_has_concur_decision(line)
-            {
-                return true;
+        let mut saw_rebut = false;
+        for (oid, dec) in &parsed_objects {
+            if oid.eq_ignore_ascii_case(dropped_id) {
+                if dec == "concur" {
+                    return true;
+                }
+                if dec == "rebut" {
+                    saw_rebut = true;
+                }
             }
         }
+        // Fail closed: prior text contained an explicit CONCUR and this dropped ID
+        // has no conclusive own-object REBUT verdict (e.g. multi-line prose,
+        // nested wrapper, or unmatched quote).
+        if !saw_rebut {
+            return true;
+        }
     }
-    repaired.surviving_issues.is_empty()
+    false
 }

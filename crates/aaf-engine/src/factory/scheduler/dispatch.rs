@@ -282,9 +282,8 @@ impl<'a> Scheduler<'a> {
                 && !crate::unblocker::ladder::is_repo_frozen(&*self.deps.store, repo_root, now)?);
         let proof_device_paused = self.deps.settings.repo.proof.required
             && crate::unblocker::ladder::is_proof_device_paused(&*self.deps.store, repo_root, now)?;
-        let eff_coding_limit = if proof_device_paused {
-            0
-        } else if in_half_open_probe || self.state.in_gate > 0 {
+        self.summary.proof_device_paused = proof_device_paused;
+        let eff_coding_limit = if in_half_open_probe || self.state.in_gate > 0 {
             coding_limit.min(1)
         } else {
             coding_limit
@@ -331,7 +330,12 @@ impl<'a> Scheduler<'a> {
                 break;
             }
             let coding_before = self.state.coding_active;
-            if !self.try_start_board_candidate(scope, board, &mut exhausted_work)? {
+            if !self.try_start_board_candidate(
+                scope,
+                board,
+                &mut exhausted_work,
+                proof_device_paused,
+            )? {
                 break;
             }
             if self.state.coding_active == coding_before {

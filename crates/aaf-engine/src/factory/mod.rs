@@ -474,6 +474,10 @@ pub struct RunSummary {
     pub blocked_upstream: Vec<(String, String)>,
     pub frozen: bool,
     pub cost_paused: bool,
+    /// Coding turns were paused because the host proof device/emulator is offline
+    /// (read-only Plan Debate turns still progress).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub proof_device_paused: bool,
     /// Why the run stopped taking tasks: the agent CLI failed for its
     /// account or the network (`AgentOutcome::infra`). Every further task
     /// would fail the same way, so none was started after it; the task it
