@@ -541,3 +541,51 @@ fn workers_and_the_gate_thread_can_use_the_repository_at_the_same_time() {
         }
     });
 }
+
+#[test]
+fn diff_stat_returns_none_when_clean_and_caps_lines_and_bytes_for_many_files() {
+    let fx = Fixture::new();
+    let clean = fx.ops.task_worktree("t-clean-stat").unwrap();
+    assert_eq!(fx.ops.diff_stat(&clean).unwrap(), None);
+
+    // Single file change returns compact stat.
+    let single = fx.task("t-one-stat", "alpha.rs", "pub fn a() {}\n");
+    let stat_one = fx
+        .ops
+        .diff_stat(&single)
+        .unwrap()
+        .expect("single-file change yields diff_stat");
+    assert!(stat_one.contains("alpha.rs"));
+    assert!(stat_one.contains("1 file changed"));
+
+    // >20 files with long paths must cap at <= 20 lines and <= 1024 UTF-8 bytes.
+    let many = fx.ops.task_worktree("t-many-stat").unwrap();
+    for i in 0..26 {
+        let dir = many.path.join(format!(
+            "src/very_long_nested_module_directory_{i:02}/tiếng_việt"
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("file_number_{i:02}.rs")),
+            format!("pub fn f_{i}() -> usize {{ {i} }}\n"),
+        )
+        .unwrap();
+    }
+    fx.ops.commit_all(&many, "add 26 files").unwrap();
+    let stat_many = fx
+        .ops
+        .diff_stat(&many)
+        .unwrap()
+        .expect("many-file change yields bounded diff_stat");
+    assert!(
+        stat_many.lines().count() <= 20,
+        "expected <= 20 lines, got {}",
+        stat_many.lines().count()
+    );
+    assert!(
+        stat_many.len() <= 1024,
+        "expected <= 1024 bytes, got {}",
+        stat_many.len()
+    );
+    assert!(stat_many.contains("... (truncated)"));
+}

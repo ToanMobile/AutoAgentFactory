@@ -35,21 +35,38 @@ fn strip_line_suffix(loc: &str) -> &str {
     }
 }
 
-fn is_path_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-')
+fn is_unicode_combining_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
 }
 
-fn is_before_path_boundary(bytes: &[u8], idx: usize) -> bool {
-    bytes.get(idx).is_none_or(|&b| !is_path_char(b))
+fn is_path_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '.' | '/' | '-') || is_unicode_combining_mark(c)
 }
 
-fn is_after_path_boundary(bytes: &[u8], idx: usize) -> bool {
-    match bytes.get(idx) {
+fn is_before_path_boundary(haystack: &str, start: usize) -> bool {
+    haystack[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|ch| !is_path_char(ch))
+}
+
+fn is_after_path_boundary(haystack: &str, end: usize) -> bool {
+    let mut chars = haystack[end..].chars();
+    match chars.next() {
         None => true,
-        Some(&b'.') => bytes.get(idx + 1).is_none_or(|&next| {
-            !(next.is_ascii_alphanumeric() || matches!(next, b'_' | b'/' | b'-'))
+        Some('.') => chars.next().is_none_or(|next| {
+            !(next.is_alphanumeric()
+                || matches!(next, '_' | '/' | '-')
+                || is_unicode_combining_mark(next))
         }),
-        Some(&b) => !is_path_char(b),
+        Some(ch) => !is_path_char(ch),
     }
 }
 
@@ -57,13 +74,12 @@ fn contains_path_bounded(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return false;
     }
-    let bytes = haystack.as_bytes();
     let mut pos = 0;
     while let Some(rel) = haystack[pos..].find(needle) {
         let start = pos + rel;
         let end = start + needle.len();
-        let before_ok = start == 0 || is_before_path_boundary(bytes, start - 1);
-        let after_ok = is_after_path_boundary(bytes, end);
+        let before_ok = is_before_path_boundary(haystack, start);
+        let after_ok = is_after_path_boundary(haystack, end);
         if before_ok && after_ok {
             return true;
         }

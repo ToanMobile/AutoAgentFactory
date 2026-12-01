@@ -147,6 +147,11 @@ pub trait GitOps: Send + Sync {
     }
     /// The branch's diff against the base, for the cross-audit.
     fn diff(&self, worktree: &TaskWorktree) -> PortResult<String>;
+    /// Compact `git diff --stat <base>...HEAD` summary for retry/rework prompt
+    /// grounding. Returns `Ok(None)` when unchanged or unsupported.
+    fn diff_stat(&self, _worktree: &TaskWorktree) -> PortResult<Option<String>> {
+        Ok(None)
+    }
     /// The branch's diff against `base_sha` (three-dot, so a base that moved on
     /// does not show up as deletions). Clients written before this existed
     /// report it unsupported rather than answer with a different diff.
