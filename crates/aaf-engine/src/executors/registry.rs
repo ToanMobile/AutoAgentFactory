@@ -326,6 +326,7 @@ pub fn build_headless_argv_confined(
                 ]);
             }
             argv.push("--no-memory".to_string());
+            argv.extend(["--output-format".to_string(), "streaming-json".to_string()]);
             if let Some(m) = clean_model {
                 argv.extend(["--model".to_string(), m.to_string()]);
             }

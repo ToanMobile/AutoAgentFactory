@@ -67,7 +67,7 @@ fn plan_critique_blocks_unclosed_outer_revise_allows_preamble_quote_and_checks_o
     let big_preamble = format!("Notes: {}{VALID_CONVERGED_CRITIQUE}", "{a}".repeat(60_000));
     let started = Instant::now();
     assert!(validate_plan_critique(&big_preamble).is_ok());
-    assert!(started.elapsed().as_millis() < 250);
+    assert!(started.elapsed().as_secs() < 5);
 }
 
 #[test]

@@ -97,28 +97,49 @@ fn extract_json_object(raw: &str) -> Result<&str, String> {
         }
         return Ok(&trimmed[..end]);
     }
-    // Check fenced ```json ... ``` or ``` ... ``` block.
-    if let Some(fence_start) = trimmed.find("```") {
+    // Check fenced ```json ... ``` or ``` ... ``` block at start-of-line ONLY
+    // when no top-level JSON object began before the fence (so triple backticks
+    // inside JSON string values like `proposed_fix` never hijack parsing).
+    if let Some(fence_start) = find_line_start_fence_before_json(trimmed) {
         let before_fence = &trimmed[..fence_start];
         let after_open = &trimmed[fence_start + 3..];
         let body = match after_open.find('\n') {
             Some(nl) => &after_open[nl + 1..],
             None => return Err("malformed markdown code fence".to_string()),
         };
-        let Some(fence_end) = body.find("```") else {
-            return Err("unclosed markdown code fence".to_string());
-        };
-        let after_fence = &body[fence_end + 3..];
-        let inner = body[..fence_end].trim();
-        if !inner.starts_with('{') {
+        let obj_offset = body.len() - body.trim_start().len();
+        let obj_slice = &body[obj_offset..];
+        if !obj_slice.starts_with('{') {
             return Err("code fence does not contain a JSON object".to_string());
         }
-        let Some(end) = balanced_json_object_end(inner.as_bytes(), 0) else {
+        let Some(obj_end) = balanced_json_object_end(obj_slice.as_bytes(), 0) else {
             return Err("unterminated JSON object inside code fence".to_string());
         };
-        if !inner[end..].trim().is_empty() {
-            return Err("unexpected trailing content inside JSON code fence".to_string());
+        let after_obj = &obj_slice[obj_end..];
+        let after_obj_trimmed = after_obj.trim_start();
+        if !after_obj_trimmed.starts_with("```") {
+            let err = if find_line_start_fence(after_obj).is_some() {
+                "unexpected trailing content inside JSON code fence"
+            } else {
+                "unclosed markdown code fence"
+            };
+            return Err(err.to_string());
         }
+        let close_rest = &after_obj_trimmed[3..];
+        let after_fence = match close_rest.find('\n') {
+            Some(nl) => {
+                if !close_rest[..nl].trim().is_empty() {
+                    return Err("unexpected trailing content after closing code fence".to_string());
+                }
+                &close_rest[nl + 1..]
+            }
+            None => {
+                if !close_rest.trim().is_empty() {
+                    return Err("unexpected trailing content after closing code fence".to_string());
+                }
+                ""
+            }
+        };
         if has_ambiguous_plan_or_critique_outside(before_fence)
             || has_ambiguous_plan_or_critique_outside(after_fence)
         {
@@ -127,7 +148,7 @@ fn extract_json_object(raw: &str) -> Result<&str, String> {
                     .to_string(),
             );
         }
-        return Ok(&inner[..end]);
+        return Ok(&obj_slice[..obj_end]);
     }
     // Multi-turn headless CLIs (e.g. Grok `--single`) may concatenate an earlier
     // turn's preamble line directly ahead of the final JSON object. Scan once in
@@ -194,6 +215,96 @@ fn collect_depth0_json_objects(text: &str) -> (Vec<(usize, usize)>, usize) {
     (spans, stack.len())
 }
 
+/// Finds the first line-start markdown fence (` ``` `) while outside any
+/// `{...}` JSON object (`depth == 0`). That lets preamble prose like `{a}`
+/// precede a fenced reply while ensuring fences embedded inside JSON string
+/// values (e.g. `proposed_fix`) are never mistaken for outer code fences.
+fn find_line_start_fence_before_json(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut line_ws_only = true;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if depth == 0 && line_ws_only && bytes[i..].starts_with(b"```") {
+            return Some(i);
+        }
+        match b {
+            b'"' if depth > 0 => {
+                in_str = true;
+                line_ws_only = false;
+            }
+            b'{' => {
+                depth += 1;
+                line_ws_only = false;
+            }
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                line_ws_only = false;
+            }
+            b'\n' => line_ws_only = true,
+            b' ' | b'\t' | b'\r' => {}
+            _ => line_ws_only = false,
+        }
+    }
+    None
+}
+
+fn find_line_start_fence(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut line_ws_only = true;
+    for (i, &b) in bytes.iter().enumerate() {
+        if line_ws_only && bytes[i..].starts_with(b"```") {
+            return Some(i);
+        }
+        match b {
+            b'\n' => line_ws_only = true,
+            b' ' | b'\t' | b'\r' => {}
+            _ => line_ws_only = false,
+        }
+    }
+    None
+}
+
+const PLAN_OR_CRITIQUE_SCHEMA_KEYS: [&str; 7] = [
+    "checklist",
+    "verdict",
+    "issues",
+    "resolved_from_previous",
+    "files_to_change",
+    "red_green_tests",
+    "summary",
+];
+
+fn contains_quoted_schema_key_pair(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for key in PLAN_OR_CRITIQUE_SCHEMA_KEYS {
+        let quoted = format!("\"{key}\"");
+        let mut pos = 0usize;
+        while let Some(rel) = lower[pos..].find(&quoted) {
+            let after = pos + rel + quoted.len();
+            let rest = &bytes[after..];
+            let next_non_ws = rest.iter().copied().find(|b| !b.is_ascii_whitespace());
+            if next_non_ws == Some(b':') {
+                return true;
+            }
+            pos = after;
+        }
+    }
+    false
+}
+
 fn has_ambiguous_plan_or_critique_outside(segment: &str) -> bool {
     let trimmed = segment.trim();
     if trimmed.is_empty() {
@@ -206,39 +317,23 @@ fn has_ambiguous_plan_or_critique_outside(segment: &str) -> bool {
     {
         return true;
     }
-    if unclosed > 0 || trimmed.contains("```") {
-        let lower = trimmed.to_ascii_lowercase();
-        const KEYS: [&str; 7] = [
-            "\"checklist\"",
-            "\"verdict\"",
-            "\"issues\"",
-            "\"resolved_from_previous\"",
-            "\"files_to_change\"",
-            "\"red_green_tests\"",
-            "\"summary\"",
-        ];
-        if KEYS.iter().any(|k| lower.contains(k)) {
-            return true;
-        }
+    if (unclosed > 0 || find_line_start_fence(trimmed).is_some())
+        && contains_quoted_schema_key_pair(trimmed)
+    {
+        return true;
     }
     false
 }
 
 fn looks_like_plan_or_critique_json(slice: &str) -> bool {
-    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(slice)
-    else {
-        return false;
-    };
-    const SCHEMA_KEYS: [&str; 7] = [
-        "checklist",
-        "verdict",
-        "issues",
-        "resolved_from_previous",
-        "files_to_change",
-        "red_green_tests",
-        "summary",
-    ];
-    SCHEMA_KEYS.iter().any(|k| map.contains_key(*k))
+    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(slice) {
+        return PLAN_OR_CRITIQUE_SCHEMA_KEYS
+            .iter()
+            .any(|k| map.contains_key(*k));
+    }
+    // Fail closed on malformed/trailing-comma earlier schema objects (e.g.
+    // `{"verdict":"REVISE",}`), while still allowing harmless prose `{a}`.
+    contains_quoted_schema_key_pair(slice)
 }
 
 /// Computes the deterministic SHA-256 hex digest of a canonical [`PlanContract`].

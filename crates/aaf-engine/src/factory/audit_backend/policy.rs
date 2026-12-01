@@ -155,6 +155,8 @@ pub fn build_audit_command(cfg: &CrossAuditConfig) -> Result<Vec<String>, String
                 "plan".into(),
                 "--no-memory".into(),
                 "--no-subagents".into(),
+                "--output-format".into(),
+                "streaming-json".into(),
             ];
             if !model.is_empty() {
                 cmd.extend(["--model".into(), model.into()]);
