@@ -107,6 +107,8 @@ impl Drop for EmptyTempDir {
 enum Stamp {
     Ok(i64),
     Err(i64),
+    ErrAuth(i64),
+    ErrNet(i64),
 }
 
 struct CrossProcessLock(File);
@@ -171,6 +173,10 @@ impl CrossProcessLock {
         let trimmed = s.trim();
         if let Some(rest) = trimmed.strip_prefix("ok:") {
             rest.parse::<i64>().ok().map(Stamp::Ok)
+        } else if let Some(rest) = trimmed.strip_prefix("err-auth:") {
+            rest.parse::<i64>().ok().map(Stamp::ErrAuth)
+        } else if let Some(rest) = trimmed.strip_prefix("err-net:") {
+            rest.parse::<i64>().ok().map(Stamp::ErrNet)
         } else if let Some(rest) = trimmed.strip_prefix("err:") {
             rest.parse::<i64>().ok().map(Stamp::Err)
         } else {
@@ -182,6 +188,8 @@ impl CrossProcessLock {
         let line = match stamp {
             Stamp::Ok(ts) => format!("ok:{ts}"),
             Stamp::Err(ts) => format!("err:{ts}"),
+            Stamp::ErrAuth(ts) => format!("err-auth:{ts}"),
+            Stamp::ErrNet(ts) => format!("err-net:{ts}"),
         };
         if self.0.set_len(0).is_ok() && self.0.seek(SeekFrom::Start(0)).is_ok() {
             let _ = writeln!(self.0, "{line}");
@@ -577,14 +585,14 @@ fn run_grok_models_host(
     home: &Path,
     task_cwd: &str,
     grok_config_dir: &Path,
-) -> bool {
+) -> Result<(), InfraKind> {
     let Some(validated_bin) =
         super::seatbelt::validate_grok_host_bin(grok_bin, env, home, task_cwd)
     else {
-        return false;
+        return Err(InfraKind::Network);
     };
     let Some(tmp) = EmptyTempDir::new(env) else {
-        return false;
+        return Err(InfraKind::Network);
     };
     let Some(cmd) = super::seatbelt::build_grok_refresh_cmd(
         &validated_bin,
@@ -594,11 +602,118 @@ fn run_grok_models_host(
         tmp.path(),
         grok_config_dir,
     ) else {
-        return false;
+        return Err(InfraKind::Network);
     };
-    run_with_timeout(cmd, GROK_REFRESH_TIMEOUT, false)
-        .ok()
-        .is_some_and(|fin| fin.status.is_some_and(|st| st.success()))
+    let Ok(fin) = run_with_timeout(cmd, GROK_REFRESH_TIMEOUT, true) else {
+        return Err(InfraKind::Network);
+    };
+    let Some(status) = fin.status else {
+        return Err(InfraKind::Network);
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&fin.stderr[fin.stderr.len().saturating_sub(2048)..]),
+        String::from_utf8_lossy(&fin.stdout[fin.stdout.len().saturating_sub(2048)..]),
+    );
+    let (_limit, infra) =
+        crate::executors::generic::classify_generic_failure(status.code(), false, &combined);
+    match infra.map(|i| i.kind) {
+        Some(InfraKind::Auth) => Err(InfraKind::Auth),
+        _ => Err(InfraKind::Network),
+    }
+}
+
+pub(super) fn preflight_grok_with<F>(
+    grok_config_dir: &Path,
+    env: &ExecEnv,
+    now_fn: &dyn Fn() -> i64,
+    mut run_refresh: F,
+) -> Result<(), InfraFailure>
+where
+    F: FnMut() -> Result<(), InfraKind>,
+{
+    let auth_path = grok_config_dir.join("auth.json");
+    let now = now_fn();
+    if !crate::executors::generic::grok_auth_needs_refresh(&auth_path, now, GROK_REFRESH_SKEW_SECS)
+    {
+        return Ok(());
+    }
+    let lock_name = format!(
+        "grok-{}.lock",
+        sha256_prefix_hex(&grok_config_dir.to_string_lossy(), 8)
+    );
+    let Some(mut lock) =
+        CrossProcessLock::acquire_with_timeout(env, &lock_name, REACTIVE_LOCK_TIMEOUT)
+    else {
+        return if crate::executors::generic::grok_auth_needs_refresh(&auth_path, now_fn(), 0) {
+            Err(InfraFailure {
+                kind: InfraKind::Network,
+                raw: "grok OIDC refresh lock timed out while token expired".to_string(),
+            })
+        } else {
+            Ok(())
+        };
+    };
+    let now = now_fn();
+    if !crate::executors::generic::grok_auth_needs_refresh(&auth_path, now, GROK_REFRESH_SKEW_SECS)
+    {
+        return Ok(());
+    }
+    let already_expired = crate::executors::generic::grok_auth_needs_refresh(&auth_path, now, 0);
+    if let Some((ts, kind)) = match lock.read_stamp() {
+        Some(Stamp::ErrAuth(ts)) => Some((ts, InfraKind::Auth)),
+        Some(Stamp::ErrNet(ts) | Stamp::Err(ts)) => Some((ts, InfraKind::Network)),
+        _ => None,
+    } && now.saturating_sub(ts) < FAILED_ATTEMPT_BACKOFF_SECS
+    {
+        return if already_expired {
+            Err(InfraFailure {
+                kind,
+                raw: "grok OIDC token expired (recent pre-flight refresh failed; in backoff)"
+                    .to_string(),
+            })
+        } else {
+            Ok(())
+        };
+    }
+    let res = run_refresh();
+    let after_now = now_fn();
+    let refreshed = res.is_ok()
+        && !crate::executors::generic::grok_auth_needs_refresh(
+            &auth_path,
+            after_now,
+            GROK_REFRESH_SKEW_SECS,
+        );
+    if refreshed {
+        lock.write_stamp(Stamp::Ok(after_now));
+        return Ok(());
+    }
+    let fail_kind = match res {
+        Err(InfraKind::Auth) => InfraKind::Auth,
+        _ => InfraKind::Network,
+    };
+    lock.write_stamp(match fail_kind {
+        InfraKind::Auth => Stamp::ErrAuth(after_now),
+        _ => Stamp::ErrNet(after_now),
+    });
+    if crate::executors::generic::grok_auth_needs_refresh(&auth_path, after_now, 0) {
+        let msg = match fail_kind {
+            InfraKind::Auth => {
+                "grok OIDC token expired and pre-flight refresh returned auth failure; run `grok login`"
+            }
+            _ => {
+                "grok OIDC token expired and pre-flight refresh hit transient network/timeout error"
+            }
+        };
+        return Err(InfraFailure {
+            kind: fail_kind,
+            raw: msg.to_string(),
+        });
+    }
+    Ok(())
 }
 
 pub(super) fn preflight_grok_impl(
@@ -614,57 +729,16 @@ pub(super) fn preflight_grok_impl(
         return Ok(());
     }
     let Some(home) = matches_real_host_home(env) else {
-        return Ok(());
-    };
-    let lock_name = format!(
-        "grok-{}.lock",
-        sha256_prefix_hex(&grok_config_dir.to_string_lossy(), 8)
-    );
-    let Some(mut lock) =
-        CrossProcessLock::acquire_with_timeout(env, &lock_name, REACTIVE_LOCK_TIMEOUT)
-    else {
-        return Ok(());
-    };
-    // Re-check after acquiring the cross-process lock so parallel Grok turns
-    // never duplicate a refresh that a peer just completed.
-    let now = now_secs();
-    if !crate::executors::generic::grok_auth_needs_refresh(&auth_path, now, GROK_REFRESH_SKEW_SECS)
-    {
-        return Ok(());
-    }
-    let already_expired = crate::executors::generic::grok_auth_needs_refresh(&auth_path, now, 0);
-    if let Some(Stamp::Err(ts)) = lock.read_stamp()
-        && now.saturating_sub(ts) < FAILED_ATTEMPT_BACKOFF_SECS
-    {
-        return if already_expired {
+        return if crate::executors::generic::grok_auth_needs_refresh(&auth_path, now, 0) {
             Err(InfraFailure {
-                kind: InfraKind::Auth,
-                raw: "grok OIDC token expired (recent pre-flight refresh failed; in backoff)"
-                    .to_string(),
+                kind: InfraKind::Network,
+                raw: "grok OIDC token expired and host home validation skipped refresh".to_string(),
             })
         } else {
             Ok(())
         };
-    }
-    let ok = run_grok_models_host(grok_bin, env, &home, task_cwd, grok_config_dir);
-    let after_now = now_secs();
-    let refreshed = ok
-        && !crate::executors::generic::grok_auth_needs_refresh(
-            &auth_path,
-            after_now,
-            GROK_REFRESH_SKEW_SECS,
-        );
-    lock.write_stamp(if refreshed {
-        Stamp::Ok(after_now)
-    } else {
-        Stamp::Err(after_now)
-    });
-    if !refreshed && crate::executors::generic::grok_auth_needs_refresh(&auth_path, after_now, 0) {
-        return Err(InfraFailure {
-            kind: InfraKind::Auth,
-            raw: "grok OIDC token expired and confined pre-flight refresh failed; run `grok login`"
-                .to_string(),
-        });
-    }
-    Ok(())
+    };
+    preflight_grok_with(grok_config_dir, env, &now_secs, || {
+        run_grok_models_host(grok_bin, env, &home, task_cwd, grok_config_dir)
+    })
 }

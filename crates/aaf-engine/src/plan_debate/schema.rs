@@ -99,14 +99,16 @@ fn extract_json_object(raw: &str) -> Result<&str, String> {
     }
     // Check fenced ```json ... ``` or ``` ... ``` block.
     if let Some(fence_start) = trimmed.find("```") {
+        let before_fence = &trimmed[..fence_start];
         let after_open = &trimmed[fence_start + 3..];
         let body = match after_open.find('\n') {
             Some(nl) => &after_open[nl + 1..],
             None => return Err("malformed markdown code fence".to_string()),
         };
-        let Some(fence_end) = body.rfind("```") else {
+        let Some(fence_end) = body.find("```") else {
             return Err("unclosed markdown code fence".to_string());
         };
+        let after_fence = &body[fence_end + 3..];
         let inner = body[..fence_end].trim();
         if !inner.starts_with('{') {
             return Err("code fence does not contain a JSON object".to_string());
@@ -117,14 +119,27 @@ fn extract_json_object(raw: &str) -> Result<&str, String> {
         if !inner[end..].trim().is_empty() {
             return Err("unexpected trailing content inside JSON code fence".to_string());
         }
+        if has_ambiguous_plan_or_critique_outside(before_fence)
+            || has_ambiguous_plan_or_critique_outside(after_fence)
+        {
+            return Err(
+                "multiple plan/critique JSON objects found outside code fence; refusing ambiguous reply"
+                    .to_string(),
+            );
+        }
         return Ok(&inner[..end]);
     }
     // Multi-turn headless CLIs (e.g. Grok `--single`) may concatenate an earlier
     // turn's preamble line directly ahead of the final JSON object. Scan once in
-    // O(n) for balanced top-level `{...}` spans, accept the final span ONLY when
-    // it runs cleanly to EOF, and fail closed if an earlier preamble object
-    // already looks like a plan contract or critique verdict.
-    let top_spans = collect_top_level_json_objects(trimmed);
+    // O(n) for balanced depth-0 `{...}` spans, fail closed if any `{` remains
+    // unclosed at EOF (preventing an unclosed outer REVISE wrapper from leaking
+    // a nested CONVERGED object), accept the final span ONLY when it runs cleanly
+    // to EOF, and fail closed if an earlier preamble object looks like a plan
+    // contract or critique verdict.
+    let (top_spans, unclosed_depth) = collect_depth0_json_objects(trimmed);
+    if unclosed_depth > 0 {
+        return Err("unterminated JSON object in response".to_string());
+    }
     let Some(&(last_start, last_end)) = top_spans.last() else {
         return Err("response does not contain a JSON object".to_string());
     };
@@ -142,14 +157,14 @@ fn extract_json_object(raw: &str) -> Result<&str, String> {
     Ok(&trimmed[last_start..last_end])
 }
 
-/// Collects balanced top-level `{...}` byte spans `(start, end)` in a single
-/// O(n) string-aware pass. Unclosed leading `{` braces never cause quadratic
-/// rescanning: if the stack never returns to depth 0, the innermost balanced
-/// objects at the minimum reached depth are still recorded cleanly.
-fn collect_top_level_json_objects(text: &str) -> Vec<(usize, usize)> {
+/// Collects balanced depth-0 `{...}` byte spans `(start, end)` in a single
+/// O(n) pass, returning `(spans, remaining_unclosed_depth)`. String state is
+/// tracked ONLY while inside `{...}` (`!stack.is_empty()`), so stray quotes in
+/// English preamble prose (e.g. `Checked the 5" layout.`) never invert parity.
+fn collect_depth0_json_objects(text: &str) -> (Vec<(usize, usize)>, usize) {
     let bytes = text.as_bytes();
     let mut stack: Vec<usize> = Vec::new();
-    let mut all_closed: Vec<(usize, usize, usize)> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut in_str = false;
     let mut escaped = false;
     for (i, &b) in bytes.iter().enumerate() {
@@ -164,24 +179,49 @@ fn collect_top_level_json_objects(text: &str) -> Vec<(usize, usize)> {
             continue;
         }
         match b {
-            b'"' => in_str = true,
+            b'"' if !stack.is_empty() => in_str = true,
             b'{' => stack.push(i),
             b'}' => {
-                if let Some(start) = stack.pop() {
-                    all_closed.push((stack.len(), start, i + 1));
+                if let Some(start) = stack.pop()
+                    && stack.is_empty()
+                {
+                    spans.push((start, i + 1));
                 }
             }
             _ => {}
         }
     }
-    let Some(min_depth) = all_closed.iter().map(|&(d, _, _)| d).min() else {
-        return Vec::new();
-    };
-    all_closed
-        .into_iter()
-        .filter(|&(d, _, _)| d == min_depth)
-        .map(|(_, s, e)| (s, e))
-        .collect()
+    (spans, stack.len())
+}
+
+fn has_ambiguous_plan_or_critique_outside(segment: &str) -> bool {
+    let trimmed = segment.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let (spans, unclosed) = collect_depth0_json_objects(trimmed);
+    if spans
+        .iter()
+        .any(|&(s, e)| looks_like_plan_or_critique_json(&trimmed[s..e]))
+    {
+        return true;
+    }
+    if unclosed > 0 || trimmed.contains("```") {
+        let lower = trimmed.to_ascii_lowercase();
+        const KEYS: [&str; 7] = [
+            "\"checklist\"",
+            "\"verdict\"",
+            "\"issues\"",
+            "\"resolved_from_previous\"",
+            "\"files_to_change\"",
+            "\"red_green_tests\"",
+            "\"summary\"",
+        ];
+        if KEYS.iter().any(|k| lower.contains(k)) {
+            return true;
+        }
+    }
+    false
 }
 
 fn looks_like_plan_or_critique_json(slice: &str) -> bool {

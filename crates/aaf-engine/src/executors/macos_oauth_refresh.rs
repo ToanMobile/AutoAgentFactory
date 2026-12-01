@@ -337,14 +337,15 @@ pub(crate) fn refresh_agy_now(
 
 /// Runs a confined, lock-coordinated host-side `grok models` refresh when
 /// `<grok_config_dir>/auth.json` has expired/near-expiry OIDC tokens.
-/// Returns `Err(InfraFailure { kind: InfraKind::Auth, .. })` when tokens are
-/// already expired and the refresh fails so callers skip a doomed 300s run.
+/// Honors `oauth_refresh_disabled()`. Returns `Err(InfraFailure)` with
+/// `InfraKind::Auth` only on real auth failures and `InfraKind::Network` on
+/// transient/timeout/setup failures when tokens are already expired.
 pub(crate) fn preflight_grok(
     grok_bin: &str,
     env: &ExecEnv,
     request: &AgentRequest,
 ) -> Result<(), InfraFailure> {
-    if !request.sandbox.enabled {
+    if !request.sandbox.enabled || oauth_refresh_disabled() {
         return Ok(());
     }
     let Some(grok_dir) = grok_config_dir_for(request, env) else {
@@ -375,7 +376,36 @@ pub fn host_grok_refresh_profile(
     empty_cwd: &std::path::Path,
     grok_config_dir: &std::path::Path,
 ) -> Option<String> {
-    seatbelt::build_grok_refresh_profile(env, home, task_cwd, empty_cwd, grok_config_dir)
+    seatbelt::build_grok_refresh_profile(None, env, home, task_cwd, empty_cwd, grok_config_dir)
+}
+
+/// Builds the confined Seatbelt profile for a specific canonical `grok` binary
+/// (denying all `process-exec` except `bin`).
+#[cfg(target_os = "macos")]
+pub fn host_grok_refresh_profile_for_bin(
+    bin: &std::path::Path,
+    env: &ExecEnv,
+    home: &std::path::Path,
+    task_cwd: &str,
+    empty_cwd: &std::path::Path,
+    grok_config_dir: &std::path::Path,
+) -> Option<String> {
+    seatbelt::build_grok_refresh_profile(Some(bin), env, home, task_cwd, empty_cwd, grok_config_dir)
+}
+
+/// Injectable entry point exposing Grok OIDC pre-flight lock/recheck/backoff/error-kind
+/// control flow for deterministic testing without network or real Keychain/Grok state.
+#[cfg(target_os = "macos")]
+pub fn preflight_grok_with_runner<F>(
+    grok_config_dir: &std::path::Path,
+    env: &ExecEnv,
+    now_fn: &dyn Fn() -> i64,
+    run_refresh: F,
+) -> Result<(), InfraFailure>
+where
+    F: FnMut() -> Result<(), InfraKind>,
+{
+    host::preflight_grok_with(grok_config_dir, env, now_fn, run_refresh)
 }
 
 /// Validates that a candidate `grok` binary matches the trusted host binary

@@ -597,10 +597,9 @@ fn parse_rfc3339_utc_secs(raw: &str) -> Option<i64> {
     Some(secs)
 }
 
-/// Returns `true` when a Grok `auth.json` file contains at least one OIDC entry
-/// with a `refresh_token` and EVERY such OIDC entry's `expires_at` is expired or
-/// within `skew_secs` of `now` (so a stale unused scope alongside a fresh active
-/// OIDC scope never triggers endless refreshes).
+/// Returns `true` when a Grok `auth.json` file's active OIDC entry (the one
+/// with the latest `create_time`, or all OIDC entries when `create_time` is
+/// absent) has a `refresh_token` and `expires_at <= now + skew_secs`.
 pub fn grok_auth_needs_refresh(auth_json_path: &Path, now_epoch_secs: i64, skew_secs: i64) -> bool {
     let Ok(raw) = std::fs::read_to_string(auth_json_path) else {
         return false;
@@ -609,8 +608,7 @@ pub fn grok_auth_needs_refresh(auth_json_path: &Path, now_epoch_secs: i64, skew_
         return false;
     };
     let threshold = now_epoch_secs.saturating_add(skew_secs);
-    let mut saw_oidc = false;
-    let mut has_fresh_oidc = false;
+    let mut oidc: Vec<(Option<i64>, i64)> = Vec::new();
     for entry in entries.values() {
         let Some(obj) = entry.as_object() else {
             continue;
@@ -631,13 +629,24 @@ pub fn grok_auth_needs_refresh(auth_json_path: &Path, now_epoch_secs: i64, skew_
             continue;
         };
         if is_oidc && has_refresh {
-            saw_oidc = true;
-            if exp > threshold {
-                has_fresh_oidc = true;
-            }
+            let created = obj
+                .get("create_time")
+                .and_then(Value::as_str)
+                .and_then(parse_rfc3339_utc_secs);
+            oidc.push((created, exp));
         }
     }
-    saw_oidc && !has_fresh_oidc
+    if oidc.is_empty() {
+        return false;
+    }
+    if let Some(&(_, active_exp)) = oidc
+        .iter()
+        .filter(|(c, _)| c.is_some())
+        .max_by_key(|(c, exp)| (*c, *exp))
+    {
+        return active_exp <= threshold;
+    }
+    oidc.iter().all(|&(_, exp)| exp <= threshold)
 }
 
 #[cfg(test)]

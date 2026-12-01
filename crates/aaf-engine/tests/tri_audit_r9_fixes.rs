@@ -141,8 +141,9 @@ fn plan_critique_rejects_ambiguous_prior_verdict_and_scans_linearly() {
     let err = validate_plan_critique(ambiguous).unwrap_err();
     assert!(err.contains("multiple plan/critique JSON objects"), "{err}");
 
-    // Adversarial 200 KiB of unmatched `{` braces must complete in linear time (well under 200ms).
-    let adversarial = "{".repeat(200_000);
+    // Adversarial 200 KiB of unmatched `{` braces AFTER non-`{` preamble prose
+    // (guaranteed to enter `collect_depth0_json_objects`) must finish in linear time.
+    let adversarial = format!("preamble: {}", "{".repeat(200_000));
     let started = Instant::now();
     assert!(validate_plan_critique(&adversarial).is_err());
     assert!(

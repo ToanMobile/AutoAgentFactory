@@ -149,11 +149,11 @@ impl Scheduler<'_> {
                 receipt,
                 batch_group,
             } => {
-                let _ = crate::unblocker::ladder::pause_proof_device(
+                crate::unblocker::ladder::pause_proof_device(
                     &*self.deps.store,
                     &self.deps.settings.repo_root,
                     self.deps.now(),
-                );
+                )?;
                 let auto_mode = matches!(self.mode, Mode::Auto | Mode::Drain);
                 let count = self
                     .state
