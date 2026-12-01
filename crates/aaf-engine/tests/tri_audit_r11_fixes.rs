@@ -407,4 +407,34 @@ echo '{"type":"end","stopReason":"end_turn","usage":{"input_tokens":1200,"cache_
     assert_eq!(outcome.final_text.trim(), r#"{"ok":true}"#);
     assert_eq!(outcome.tokens_in, 1500);
     assert_eq!(outcome.tokens_out, 85);
+
+    // Failing streaming-json Grok run must report clean `Error: max turns reached`
+    // in `log_tail` instead of raw chopped JSONL `thought` / `tool_call_update` frames.
+    fs::write(
+        &fake_grok,
+        r#"#!/bin/sh
+echo '{"type":"thought","data":"very noisy thought chunk with source snippet"}'
+echo '{"type":"tool_call_update","content":"fn secret_internal_code() {}"}'
+echo '{"type":"max_turns_reached"}'
+echo '{"type":"end","stopReason":"max_turn_requests","usage":{"input_tokens":500,"output_tokens":40}}'
+echo 'Error: max turns reached'
+exit 1
+"#,
+    )
+    .unwrap();
+    let fail_outcome = runner.run(&req).unwrap();
+    assert_eq!(fail_outcome.exit_code, Some(1));
+    assert_eq!(fail_outcome.tokens_in, 500);
+    assert_eq!(fail_outcome.tokens_out, 40);
+    assert!(
+        fail_outcome.log_tail.contains("Error: max turns reached"),
+        "expected clean error in log_tail, got: {:?}",
+        fail_outcome.log_tail
+    );
+    assert!(
+        !fail_outcome.log_tail.contains("\"type\":\"thought\"")
+            && !fail_outcome.log_tail.contains("secret_internal_code"),
+        "raw JSONL thought/tool frames must not leak into log_tail: {:?}",
+        fail_outcome.log_tail
+    );
 }
