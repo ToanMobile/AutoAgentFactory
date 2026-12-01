@@ -474,11 +474,12 @@ impl<'a> Scheduler<'a> {
                 Some(DebateNext::RunChallenger { round }) => {
                     let snap = plan_job::load_snapshot(self.deps, &board.candidates[idx].id)?;
                     let resolved = match self.router {
-                        Some(r) => r.resolve_plan_challengers_with_open(
+                        Some(r) => r.resolve_plan_challengers_for_repo(
                             &board.candidates[idx],
                             snap.latest_plan.as_ref(),
                             &self.deps.settings.repo,
                             snap.had_multi_challenger,
+                            Some(std::path::Path::new(&self.deps.settings.repo_root)),
                         ),
                         None => Err(PortError::Invalid(
                             "plan debate is enabled, but no StageRouter was configured".to_string(),

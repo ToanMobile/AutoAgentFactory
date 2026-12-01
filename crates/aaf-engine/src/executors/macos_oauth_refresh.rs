@@ -264,35 +264,35 @@ pub fn claude_oauth_expiry_ms(config_dir: Option<&str>) -> Option<i64> {
 }
 
 /// Proactively refreshes a Claude OAuth token on the host if its Keychain entry
-/// exists, has a refresh token, and is expired or expiring within 10 minutes.
-/// Returns the observed Keychain `expiresAt` (ms) after preflight.
+/// exists, has a refresh token, and is expired or expiring within 4 minutes.
+/// Returns `(observed_expires_at_ms, (ping_tokens_in, ping_tokens_out))`.
 pub(crate) fn preflight_claude(
     claude_bin: &str,
     env: &ExecEnv,
     request: &AgentRequest,
     passed_env: &[(String, String)],
-) -> Option<i64> {
+) -> (Option<i64>, (u64, u64)) {
     let effective_env = agent_env(env, passed_env);
     if !should_manage_keychain_oauth(env, request, "claude", &effective_env) {
-        return None;
+        return (None, (0, 0));
     }
     let config_dir = resolved_claude_config_dir(request, &effective_env);
     macos_impl::preflight_claude_impl(claude_bin, env, &request.cwd, config_dir.as_deref())
 }
 
 /// Runs a single host-side Claude OAuth refresh after a sandboxed run hit a
-/// Keychain write denial. Returns `true` ONLY when Keychain `expiresAt` is
-/// verified to have strictly advanced into the future.
+/// Keychain write denial. Returns `(true, ping_tokens)` ONLY when Keychain
+/// `expiresAt` is verified to have strictly advanced into the future.
 pub(crate) fn refresh_claude_now(
     claude_bin: &str,
     env: &ExecEnv,
     request: &AgentRequest,
     passed_env: &[(String, String)],
     pre_run_expiry_ms: Option<i64>,
-) -> bool {
+) -> (bool, (u64, u64)) {
     let effective_env = agent_env(env, passed_env);
     if !should_manage_keychain_oauth(env, request, "claude", &effective_env) {
-        return false;
+        return (false, (0, 0));
     }
     let config_dir = resolved_claude_config_dir(request, &effective_env);
     macos_impl::refresh_claude_now_impl(
@@ -470,6 +470,27 @@ where
     grok::refresh_grok_now_with(grok_config_dir, env, pre_run_fp, now_fn, run_refresh)
 }
 
+/// Exposes Claude `--output-format json` refresh ping usage extraction for tests.
+#[cfg(target_os = "macos")]
+pub use host::parse_claude_ping_usage;
+
+/// Injectable entry point exposing Claude OAuth pre-flight `Stamp::Noop`
+/// cooldown, expiry bypass, and billed ping token accounting for deterministic tests.
+#[cfg(target_os = "macos")]
+pub fn preflight_claude_with_usage_runner<R, P>(
+    service: &str,
+    env: &ExecEnv,
+    now_ms_fn: &dyn Fn() -> i64,
+    read_expiry: R,
+    run_ping: P,
+) -> (Option<i64>, (u64, u64))
+where
+    R: FnMut() -> Option<(i64, bool)>,
+    P: FnMut() -> (bool, (u64, u64)),
+{
+    host::preflight_claude_with_usage(service, env, now_ms_fn, read_expiry, run_ping)
+}
+
 /// Exposes the production exit-status/output classifier used by host-side
 /// `grok` OIDC refresh pings for table-driven testing.
 #[cfg(target_os = "macos")]
@@ -549,8 +570,8 @@ mod macos_impl {
         _: &ExecEnv,
         _: &str,
         _: Option<&str>,
-    ) -> Option<i64> {
-        None
+    ) -> (Option<i64>, (u64, u64)) {
+        (None, (0, 0))
     }
     pub(super) fn refresh_claude_now_impl(
         _: &str,
@@ -558,8 +579,8 @@ mod macos_impl {
         _: &str,
         _: Option<&str>,
         _: Option<i64>,
-    ) -> bool {
-        false
+    ) -> (bool, (u64, u64)) {
+        (false, (0, 0))
     }
     pub(super) fn preflight_agy_impl(_: &str, _: &ExecEnv, _: &str) -> Option<String> {
         None

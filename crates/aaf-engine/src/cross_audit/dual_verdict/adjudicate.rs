@@ -35,64 +35,86 @@ fn strip_line_suffix(loc: &str) -> &str {
     }
 }
 
-/// Covers Unicode combining marks (nonspacing/enclosing/spacing marks across
-/// scripts, variation selectors) and zero-width/format characters (soft hyphen,
-/// ZWSP/ZWNJ/ZWJ, BOM) so they never act as fake path boundaries.
-fn is_unicode_combining_mark(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{0300}'..='\u{036F}'
-            | '\u{0483}'..='\u{0489}'
-            | '\u{0591}'..='\u{05BD}'
-            | '\u{05BF}'
-            | '\u{05C1}'..='\u{05C2}'
-            | '\u{05C4}'..='\u{05C5}'
-            | '\u{05C7}'
-            | '\u{0610}'..='\u{061A}'
-            | '\u{064B}'..='\u{065F}'
-            | '\u{0670}'
-            | '\u{0900}'..='\u{0903}'
-            | '\u{093A}'..='\u{094F}'
-            | '\u{0951}'..='\u{0957}'
-            | '\u{0E31}'
-            | '\u{0E34}'..='\u{0E3A}'
-            | '\u{0E47}'..='\u{0E4E}'
-            | '\u{1AB0}'..='\u{1AFF}'
-            | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{20D0}'..='\u{20FF}'
-            | '\u{3099}'..='\u{309A}'
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FE20}'..='\u{FE2F}'
-            | '\u{FEFF}'
-            | '\u{E0100}'..='\u{E01EF}'
-    )
-}
-
-fn is_path_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '.' | '/' | '-') || is_unicode_combining_mark(c)
+/// Fail-closed boundary check for cited repo paths in review prose.
+///
+/// Only whitespace and explicit ASCII / prose delimiter punctuation count as
+/// valid boundaries around a cited path. Every other character — including
+/// ASCII alphanumerics, `_`, `.`, `/`, `-`, and ALL non-ASCII letters,
+/// combining marks (`Mn`/`Mc`/`Me` across every Unicode script such as Bengali
+/// `U+09CD`, Tamil `U+0BCD`, Japanese `U+3099`, Cyrillic `U+0483`, variation
+/// selectors `U+FE00..=U+FE0F`, `U+E0100..=U+E01EF`), and format/bidi controls
+/// (`Cf` such as `U+00AD`, `U+200B..=U+200F`, `U+202A..=U+202E`,
+/// `U+2060..=U+2069`, `U+FEFF`) — is treated as path-continuing so a substring
+/// of a longer filename can never falsely satisfy a P1 rebuttal.
+fn is_path_boundary_char(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\''
+                | '`'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '<'
+                | '>'
+                | ','
+                | ';'
+                | ':'
+                | '!'
+                | '?'
+                | '|'
+                | '='
+                | '+'
+                | '*'
+                | '&'
+                | '^'
+                | '%'
+                | '$'
+                | '#'
+                | '@'
+                | '~'
+                | '\\'
+                | '—'
+                | '–'
+                | '…'
+                | '‘'
+                | '’'
+                | '“'
+                | '”'
+                | '«'
+                | '»'
+                | '、'
+                | '。'
+                | '，'
+                | '：'
+                | '；'
+                | '（'
+                | '）'
+                | '【'
+                | '】'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+        )
 }
 
 fn is_before_path_boundary(haystack: &str, start: usize) -> bool {
     haystack[..start]
         .chars()
         .next_back()
-        .is_none_or(|ch| !is_path_char(ch))
+        .is_none_or(is_path_boundary_char)
 }
 
 fn is_after_path_boundary(haystack: &str, end: usize) -> bool {
     let mut chars = haystack[end..].chars();
     match chars.next() {
         None => true,
-        Some('.') => chars.next().is_none_or(|next| {
-            !(next.is_alphanumeric()
-                || matches!(next, '_' | '/' | '-')
-                || is_unicode_combining_mark(next))
-        }),
-        Some(ch) => !is_path_char(ch),
+        Some('.') => chars.next().is_none_or(is_path_boundary_char),
+        Some(ch) => is_path_boundary_char(ch),
     }
 }
 

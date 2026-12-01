@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use aaf_domain::account::ProviderKind;
-use aaf_domain::config::{AGENT_CONFIG_GLOBS, CrossAuditConfig, RepoConfig};
+use aaf_domain::config::{AGENT_CONFIG_GLOBS, CrossAuditConfig, RepoConfig, TEST_FILE_GLOBS};
 use aaf_domain::gate::ChangeKind;
 use aaf_domain::pipeline::{PlanContract, TaskTier, canonical_provider, is_known_real_provider};
 use aaf_domain::ports::{AgentRunner, PortError, PortResult};
@@ -355,6 +355,21 @@ impl StageRouter {
         cfg: &RepoConfig,
         keep_full_panel: bool,
     ) -> PortResult<Vec<(&str, &StageTarget)>> {
+        self.resolve_plan_challengers_for_repo(task, plan, cfg, keep_full_panel, None)
+    }
+
+    /// Like [`resolve_plan_challengers_with_open`], additionally verifying
+    /// against `repo_root` whether a planned test path is a brand-new file
+    /// (exempt from `head_lock_globs`, matching `gate::head_lock`) so Tier-S
+    /// tasks adding a single new test file still qualify for lightweight debate.
+    pub fn resolve_plan_challengers_for_repo(
+        &self,
+        task: &Task,
+        plan: Option<&PlanContract>,
+        cfg: &RepoConfig,
+        keep_full_panel: bool,
+        repo_root: Option<&Path>,
+    ) -> PortResult<Vec<(&str, &StageTarget)>> {
         let author = self
             .plan_author
             .as_ref()
@@ -369,7 +384,7 @@ impl StageRouter {
             }
             if !keep_full_panel
                 && self.plan_challengers.len() > 1
-                && is_tier_s_lightweight_plan(task, plan, cfg)
+                && is_tier_s_lightweight_plan_for_repo(task, plan, cfg, repo_root)
             {
                 let (id, target) = &self.plan_challengers[0];
                 return Ok(vec![(id.as_str(), target)]);
@@ -607,6 +622,19 @@ pub fn is_tier_s_lightweight_plan(
     plan: Option<&PlanContract>,
     cfg: &RepoConfig,
 ) -> bool {
+    is_tier_s_lightweight_plan_for_repo(task, plan, cfg, None)
+}
+
+/// Like [`is_tier_s_lightweight_plan`], exempting pure brand-new test files
+/// that do not yet exist under `repo_root` (matching `gate::head_lock` added-
+/// test semantics) while keeping edits to existing test files, runner/agent
+/// configs, and security-keyword paths on the full multi-challenger panel.
+pub fn is_tier_s_lightweight_plan_for_repo(
+    task: &Task,
+    plan: Option<&PlanContract>,
+    cfg: &RepoConfig,
+    repo_root: Option<&Path>,
+) -> bool {
     if matches!(task.priority, Priority::P0 | Priority::P1) {
         return false;
     }
@@ -622,7 +650,7 @@ pub fn is_tier_s_lightweight_plan(
                 && !p
                     .files_to_change
                     .iter()
-                    .any(|f| is_high_risk_path(&f.path, &cfg.gate.head_lock_globs)))
+                    .any(|f| is_high_risk_plan_path(&f.path, &cfg.gate.head_lock_globs, repo_root)))
     })
 }
 
@@ -648,25 +676,49 @@ pub fn classify_tier(task: &Task, plan: Option<&PlanContract>, cfg: &RepoConfig)
 /// True when `norm_path` matches a head-lock/agent-config glob, invalid path,
 /// or high-risk security/concurrency keyword.
 pub fn is_high_risk_path(norm_path: &str, head_lock_globs: &[String]) -> bool {
+    is_high_risk_plan_path(norm_path, head_lock_globs, None)
+}
+
+fn is_high_risk_plan_path(
+    norm_path: &str,
+    head_lock_globs: &[String],
+    repo_root: Option<&Path>,
+) -> bool {
     let Ok(cleaned) = normalize_repo_path(norm_path) else {
         return true;
     };
-    let mut builder = GlobSetBuilder::new();
+    let mut non_test_builder = GlobSetBuilder::new();
+    let mut test_builder = GlobSetBuilder::new();
     for g in head_lock_globs
         .iter()
         .map(String::as_str)
         .chain(AGENT_CONFIG_GLOBS.iter().copied())
     {
-        let Ok(compiled) = GlobBuilder::new(g).literal_separator(true).build() else {
+        let is_test_glob = TEST_FILE_GLOBS.contains(&g);
+        let Ok(compiled) = GlobBuilder::new(g)
+            .literal_separator(true)
+            .case_insensitive(!is_test_glob)
+            .build()
+        else {
             return true;
         };
-        builder.add(compiled);
+        if is_test_glob {
+            test_builder.add(compiled);
+        } else {
+            non_test_builder.add(compiled);
+        }
     }
-    let Ok(set) = builder.build() else {
+    let (Ok(non_test_set), Ok(test_set)) = (non_test_builder.build(), test_builder.build()) else {
         return true;
     };
-    if set.is_match(&cleaned) {
+    if non_test_set.is_match(&cleaned) {
         return true;
+    }
+    if test_set.is_match(&cleaned) {
+        let is_brand_new_test = repo_root.is_some_and(|root| !root.join(&cleaned).exists());
+        if !is_brand_new_test {
+            return true;
+        }
     }
     let lower = cleaned.to_ascii_lowercase();
     HIGH_RISK_KEYWORDS.iter().any(|kw| lower.contains(kw))

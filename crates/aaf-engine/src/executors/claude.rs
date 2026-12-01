@@ -161,7 +161,7 @@ impl AgentRunner for ClaudeCodeRunner {
         let spec = self.command(request)?;
         // Refresh expired/near-expiry macOS Keychain OAuth tokens on the host
         // before entering Seatbelt (which keeps ~/Library/Keychains read-only).
-        let pre_run_expiry =
+        let (pre_run_expiry, (mut extra_tokens_in, mut extra_tokens_out)) =
             macos_oauth_refresh::preflight_claude(&self.bin, &self.env, request, &spec.env);
         let log = Arc::new(Mutex::new(open_stream_log(&self.env, request)));
         log.lock()
@@ -177,25 +177,30 @@ impl AgentRunner for ClaudeCodeRunner {
                 outcome.infra.as_ref(),
                 &non_json_tail,
             );
-        if keychain_err
-            && macos_oauth_refresh::refresh_claude_now(
+        if keychain_err {
+            let (refreshed, (r_in, r_out)) = macos_oauth_refresh::refresh_claude_now(
                 &self.bin,
                 &self.env,
                 request,
                 &spec.env,
                 pre_run_expiry,
-            )
-        {
-            if outcome.tokens_in == 0 && outcome.tokens_out == 0 {
-                log.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .write_event("retry", Some("claude"), Some("oauth_refreshed_on_host"));
-                (outcome, meta) = self.run_once(request, &spec, &log)?;
-            } else {
-                outcome.infra =
-                    macos_oauth_refresh::reclassify_refreshed_keychain_failure(outcome.infra);
+            );
+            extra_tokens_in = extra_tokens_in.saturating_add(r_in);
+            extra_tokens_out = extra_tokens_out.saturating_add(r_out);
+            if refreshed {
+                if outcome.tokens_in == 0 && outcome.tokens_out == 0 {
+                    log.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .write_event("retry", Some("claude"), Some("oauth_refreshed_on_host"));
+                    (outcome, meta) = self.run_once(request, &spec, &log)?;
+                } else {
+                    outcome.infra =
+                        macos_oauth_refresh::reclassify_refreshed_keychain_failure(outcome.infra);
+                }
             }
         }
+        outcome.tokens_in = outcome.tokens_in.saturating_add(extra_tokens_in);
+        outcome.tokens_out = outcome.tokens_out.saturating_add(extra_tokens_out);
         log.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .write_claude_finish(
