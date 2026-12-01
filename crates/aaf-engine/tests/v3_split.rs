@@ -666,4 +666,38 @@ fn propose_and_apply_split_charges_error_tokens_on_err_unless_dry_run() {
         db2.get_budget(&p2.root_id),
         Err(PortError::NotFound(_))
     ));
+
+    // If persisting error tokens fails, the DB write error must propagate
+    // rather than being silently dropped via `let _ = store.add_usage(...)`.
+    let dir3 = tempfile::tempdir().unwrap();
+    let db3_path = dir3.path().join("state.db");
+    let db3 = Db::open(&db3_path).unwrap();
+    let p3 = root_task("t-split-err-db-fail", TaskState::Ready);
+    db3.insert_task(&p3).unwrap();
+    db3.ensure_budget_if_missing(&aaf_domain::budget::RootBudget::new(&p3.root_id, &cfg))
+        .unwrap();
+    let raw = rusqlite::Connection::open(&db3_path).unwrap();
+    raw.execute_batch(
+        "CREATE TRIGGER fail_budget_update BEFORE UPDATE ON root_budgets \
+         BEGIN SELECT RAISE(ABORT, 'simulated budget update failure'); END; \
+         CREATE TRIGGER fail_budget_insert BEFORE INSERT ON root_budgets \
+         BEGIN SELECT RAISE(ABORT, 'simulated budget update failure'); END;",
+    )
+    .unwrap();
+    drop(raw);
+    let err3 = propose_and_apply_split(
+        &ErrTokenRunner,
+        &db3,
+        &p3,
+        &base_request(),
+        &cfg,
+        4,
+        602,
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        err3.to_string().contains("simulated budget update failure"),
+        "expected propagated DB write failure, got {err3:?}"
+    );
 }

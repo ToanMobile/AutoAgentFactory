@@ -240,19 +240,19 @@ impl ClaudeCodeRunner {
         let (mut outcome, mut meta) = match exec_once(&log) {
             Ok(pair) => pair,
             Err(err) => {
+                log.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .write_claude_finish(
+                        None,
+                        false,
+                        extra_tokens_in,
+                        extra_tokens_out,
+                        0,
+                        0,
+                        None,
+                        None,
+                    );
                 if extra_tokens_in > 0 || extra_tokens_out > 0 {
-                    log.lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .write_claude_finish(
-                            None,
-                            false,
-                            extra_tokens_in,
-                            extra_tokens_out,
-                            0,
-                            0,
-                            None,
-                            None,
-                        );
                     self.record_error_tokens(&request.run_id, (extra_tokens_in, extra_tokens_out));
                 }
                 return Err(err);
@@ -561,5 +561,31 @@ mod tests {
         assert_eq!(runner.take_error_tokens("run-0"), (0, 0));
         assert_eq!(runner.take_error_tokens("run-1"), (2, 2));
         assert_eq!(runner.take_error_tokens("run-64"), (65, 2));
+    }
+
+    #[test]
+    fn claude_zero_token_run_once_error_still_writes_stream_log_finish() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let env = ExecEnv {
+            data_dir: Some(data.to_string_lossy().into_owned()),
+            ..ExecEnv::default()
+        };
+        let runner = ClaudeCodeRunner::new("claude", env);
+        let req = test_request("run-r18-claude-zero-err", tmp.path());
+        let spec = runner.command(&req).unwrap();
+
+        let res = runner.run_with_hooks(
+            &req,
+            &spec,
+            || (None, (0, 0)),
+            |_| unreachable!(),
+            |_| Err(PortError::NotFound("missing cwd".to_string())),
+        );
+        assert!(matches!(res, Err(PortError::NotFound(_))));
+        assert_eq!(runner.take_error_tokens(&req.run_id), (0, 0));
+        let raw = fs::read_to_string(data.join("streams/run-r18-claude-zero-err.jsonl")).unwrap();
+        assert!(raw.contains("\"type\":\"start\""), "{raw}");
+        assert!(raw.contains("\"type\":\"finish\""), "{raw}");
     }
 }

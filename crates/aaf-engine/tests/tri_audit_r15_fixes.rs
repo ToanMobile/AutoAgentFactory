@@ -154,15 +154,29 @@ fn non_ascii_tracked_test_deleted_locally_stays_high_risk() {
     fs::create_dir_all(repo.join("Tests")).unwrap();
     fs::create_dir_all(repo.join("T\u{00eb}st")).unwrap();
     fs::write(repo.join("src/foo.js"), "export const x = 1;\n").unwrap();
-    // NFC tracked non-ASCII file AND NFC tracked non-ASCII directory.
+    // NFC tracked non-ASCII files (Latin-1, Latin Extended-A, NFC dir, unmapped kana).
     fs::write(repo.join("Tests/caf\u{00e9}_test.rs"), "// tracked\n").unwrap();
     fs::write(repo.join("T\u{00eb}st/a_test.rs"), "// tracked dir\n").unwrap();
+    fs::write(
+        repo.join("Tests/\u{0119}_test.rs"),
+        "// Latin Ext-A e-ogonek\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("Tests/\u{015f}_test.rs"),
+        "// Latin Ext-A s-cedilla\n",
+    )
+    .unwrap();
+    fs::write(repo.join("Tests/\u{304c}_test.rs"), "// Japanese kana ga\n").unwrap();
     run_git(repo, &["add", "."]);
     run_git(repo, &["commit", "-m", "init"]);
 
     // Delete locally so only the git base tree holds the tracked non-ASCII files.
     fs::remove_file(repo.join("Tests/caf\u{00e9}_test.rs")).unwrap();
     fs::remove_file(repo.join("T\u{00eb}st/a_test.rs")).unwrap();
+    fs::remove_file(repo.join("Tests/\u{0119}_test.rs")).unwrap();
+    fs::remove_file(repo.join("Tests/\u{015f}_test.rs")).unwrap();
+    fs::remove_file(repo.join("Tests/\u{304c}_test.rs")).unwrap();
 
     let cfg = RepoConfig::default();
     let spec = ImmutableSpec {
@@ -186,6 +200,14 @@ fn non_ascii_tracked_test_deleted_locally_stays_high_risk() {
         "Te\u{0308}st/a_test.rs",
         "T\u{00cb}ST/A_test.rs",
         "t\u{00eb}st/a_test.rs",
+        // Latin Extended-A NFC/NFD variants (ę, ş) must match canonically!
+        "tests/\u{0119}_test.rs",
+        "tests/e\u{0328}_test.rs",
+        "tests/\u{015f}_test.rs",
+        "tests/s\u{0327}_test.rs",
+        // Unmapped scripts (Japanese kana dakuten) must fail closed!
+        "tests/\u{304c}_test.rs",
+        "tests/\u{304b}\u{3099}_test.rs",
     ] {
         let plan = p2_plan(candidate);
         assert!(
@@ -199,19 +221,39 @@ fn non_ascii_tracked_test_deleted_locally_stays_high_risk() {
         );
     }
 
-    // Both a brand-new ASCII test AND an unrelated non-ASCII sibling in the
-    // same directory stay Tier-S lightweight (no false Tier-L escalation).
-    for brand_new_path in ["tests/brand_new_test.rs", "Tests/na\u{00ef}ve_test.rs"] {
-        let brand_new = p2_plan(brand_new_path);
-        assert!(
-            is_tier_s_lightweight_plan_for_repo(&task, Some(&brand_new), &cfg, Some(repo)),
-            "unrelated new test `{brand_new_path}` must stay Tier-S lightweight"
-        );
-        assert_eq!(
-            classify_tier_for_repo(&task, Some(&brand_new), &cfg, Some(repo)),
-            TaskTier::M
-        );
-    }
+    // A genuinely brand-new ASCII test stays Tier-S lightweight even when the
+    // base tree contains unmapped non-ASCII files.
+    let brand_new = p2_plan("tests/brand_new_test.rs");
+    assert!(
+        is_tier_s_lightweight_plan_for_repo(&task, Some(&brand_new), &cfg, Some(repo)),
+        "unrelated new ASCII test must stay Tier-S lightweight"
+    );
+    assert_eq!(
+        classify_tier_for_repo(&task, Some(&brand_new), &cfg, Some(repo)),
+        TaskTier::M
+    );
+
+    // And in a repo with only covered Latin non-ASCII files, an unrelated
+    // non-ASCII sibling in the same directory stays Tier-S lightweight (no false Tier-L).
+    let tmp2 = tempfile::tempdir().unwrap();
+    let repo2 = tmp2.path();
+    run_git(repo2, &["init", "-b", "main"]);
+    run_git(repo2, &["config", "user.email", "test@example.com"]);
+    run_git(repo2, &["config", "user.name", "Test"]);
+    run_git(repo2, &["config", "core.ignorecase", "true"]);
+    fs::create_dir_all(repo2.join("Tests")).unwrap();
+    fs::write(repo2.join("Tests/caf\u{00e9}_test.rs"), "// tracked\n").unwrap();
+    run_git(repo2, &["add", "."]);
+    run_git(repo2, &["commit", "-m", "init"]);
+    let naive_sibling = p2_plan("Tests/na\u{00ef}ve_test.rs");
+    assert!(
+        is_tier_s_lightweight_plan_for_repo(&task, Some(&naive_sibling), &cfg, Some(repo2)),
+        "unrelated covered non-ASCII sibling must stay Tier-S lightweight"
+    );
+    assert_eq!(
+        classify_tier_for_repo(&task, Some(&naive_sibling), &cfg, Some(repo2)),
+        TaskTier::M
+    );
 }
 
 #[cfg(target_os = "macos")]

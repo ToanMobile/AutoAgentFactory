@@ -1,13 +1,19 @@
 //! Git base-tree existence checks for plan risk classification.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::Path;
 
-/// Per-plan cache of the base-tree NUL-delimited file listing so plans
-/// referencing multiple test paths invoke `git ls-tree -r -z` at most once.
+struct BaseTreeIndex {
+    keys: HashSet<String>,
+    has_unmapped_non_ascii: bool,
+}
+
+/// Per-plan cache of canonicalized base-tree path keys so plans referencing
+/// multiple test paths invoke `git ls-tree -r -z` and hash keys at most once.
 #[derive(Default)]
 pub(super) struct BaseTreeCache {
-    listing: RefCell<Option<Option<Vec<String>>>>,
+    listing: RefCell<Option<Option<BaseTreeIndex>>>,
 }
 
 impl BaseTreeCache {
@@ -48,9 +54,14 @@ impl BaseTreeCache {
         if !ignore_case {
             return true;
         }
+        // Fail closed immediately if `rel_path` contains a non-ASCII char not
+        // covered by our exact NFD table (e.g. Japanese kana dakuten).
+        let Some(rel_key) = canonical_icase_key(rel_path) else {
+            return false;
+        };
         let mut slot = self.listing.borrow_mut();
-        let entries = slot.get_or_insert_with(|| {
-            crate::git::cmd::git(
+        let cached = slot.get_or_insert_with(|| {
+            let raw = crate::git::cmd::git(
                 root,
                 &[
                     "-c",
@@ -62,72 +73,141 @@ impl BaseTreeCache {
                     sp.as_str(),
                 ],
             )
-            .ok()
-            .map(|raw| {
-                raw.split('\0')
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect()
+            .ok()?;
+            let mut set = HashSet::new();
+            let mut has_unmapped_non_ascii = false;
+            for entry in raw.split('\0').filter(|s| !s.is_empty()) {
+                match canonical_icase_key(entry) {
+                    Some(k) => {
+                        set.insert(k);
+                    }
+                    None => has_unmapped_non_ascii = true,
+                }
+            }
+            Some(BaseTreeIndex {
+                keys: set,
+                has_unmapped_non_ascii,
             })
         });
-        let Some(entries) = entries.as_ref() else {
+        let Some(index) = cached.as_ref() else {
             return false;
         };
-        let rel_key = canonical_icase_key(rel_path);
-        !entries
-            .iter()
-            .any(|entry| canonical_icase_key(entry) == rel_key)
+        if index.keys.contains(&rel_key) {
+            return false;
+        }
+        // If `rel_path` is non-ASCII and the base tree also has an unmapped
+        // non-ASCII entry, fail closed rather than risking a missed NFC/NFD hit.
+        if !rel_path.is_ascii() && index.has_unmapped_non_ascii {
+            return false;
+        }
+        true
     }
 }
 
 /// Canonical NFD + Unicode lowercase key for full relative paths (covering
-/// directory components and file names alike), so APFS NFC/NFD equivalents
-/// (e.g. `Tëst/café_test.rs` vs `Te\u{0308}st/cafe\u{0301}_test.rs`) compare
-/// equal without false-positiving on unrelated non-ASCII siblings.
-fn canonical_icase_key(path: &str) -> String {
+/// directory components and file names alike) with canonical combining-class
+/// ordering. Returns `None` (fail closed) on any non-ASCII code point outside
+/// the exact decomposition table so APFS NFC/NFD variants can never fail open.
+fn canonical_icase_key(path: &str) -> Option<String> {
     let mut out = String::with_capacity(path.len());
+    let mut marks: Vec<(u8, char)> = Vec::new();
     for ch in path.chars() {
         for lower in ch.to_lowercase() {
-            decompose_char(lower, &mut out);
+            if lower.is_ascii() {
+                flush_marks(&mut marks, &mut out);
+                out.push(lower);
+                continue;
+            }
+            if let Some(ccc) = combining_class(lower) {
+                marks.push((ccc, lower));
+                continue;
+            }
+            flush_marks(&mut marks, &mut out);
+            if let Some(nfd) = covered_nfd_lower(lower) {
+                for dc in nfd.chars() {
+                    if let Some(ccc) = combining_class(dc) {
+                        marks.push((ccc, dc));
+                    } else {
+                        flush_marks(&mut marks, &mut out);
+                        out.push(dc);
+                    }
+                }
+                continue;
+            }
+            let cp = lower as u32;
+            if (0xAC00..=0xD7A3).contains(&cp) {
+                // Algorithmic Hangul Syllable NFD (Unicode §3.12).
+                let s = cp - 0xAC00;
+                out.push(char::from_u32(0x1100 + s / 588)?);
+                out.push(char::from_u32(0x1161 + (s % 588) / 28)?);
+                let t = s % 28;
+                if t > 0 {
+                    out.push(char::from_u32(0x11A7 + t)?);
+                }
+                continue;
+            }
+            if is_non_decomposable_non_ascii(lower) {
+                out.push(lower);
+                continue;
+            }
+            return None;
         }
     }
-    out
+    flush_marks(&mut marks, &mut out);
+    Some(out)
 }
 
-/// Canonical NFD decomposition for lowercase Latin-1 (`U+00E0..=U+00FF`),
-/// Latin Extended-A/Vietnamese common precomposed letters, and algorithmic
-/// Hangul syllables (`U+AC00..=U+D7A3`) without external crates.
-fn decompose_char(c: char, out: &mut String) {
-    let cp = c as u32;
-    // Algorithmic Hangul Syllable NFD (Unicode §3.12).
-    if (0xAC00..=0xD7A3).contains(&cp) {
-        let s = cp - 0xAC00;
-        let l = 0x1100 + s / 588;
-        let v = 0x1161 + (s % 588) / 28;
-        let t = s % 28;
-        if let Some(lc) = char::from_u32(l) {
-            out.push(lc);
-        }
-        if let Some(vc) = char::from_u32(v) {
-            out.push(vc);
-        }
-        if t > 0
-            && let Some(tc) = char::from_u32(0x11A7 + t)
-        {
-            out.push(tc);
-        }
+fn flush_marks(marks: &mut Vec<(u8, char)>, out: &mut String) {
+    if marks.is_empty() {
         return;
     }
-    if let Some(nfd) = latin_nfd_lower(c) {
-        out.push_str(nfd);
-        return;
+    marks.sort_by_key(|&(ccc, _)| ccc);
+    for (_, ch) in marks.drain(..) {
+        out.push(ch);
     }
-    out.push(c);
 }
 
-fn latin_nfd_lower(c: char) -> Option<&'static str> {
+/// Canonical Combining Class (Unicode UAX #15) for combining marks produced by
+/// Latin/Vietnamese/Cyrillic NFD decompositions.
+fn combining_class(c: char) -> Option<u8> {
     Some(match c {
-        // Latin-1 lowercase precomposed vowels/consonants (U+00E0..=U+00FF)
+        '\u{031B}' => 216,              // horn (attached above right)
+        '\u{0323}' | '\u{0326}' => 220, // dot/comma below
+        '\u{0327}' | '\u{0328}' => 202, // cedilla / ogonek
+        '\u{0300}'..='\u{0304}' | '\u{0306}'..='\u{030C}' | '\u{030F}' | '\u{0311}' => 230, // marks above
+        _ => return None,
+    })
+}
+
+/// Non-ASCII letters in Latin-1 / Latin Extended-A / Hangul Jamo that have NO
+/// canonical NFD decomposition in Unicode (e.g. `ß`, `æ`, `ø`, `đ`, `ł`, `œ`).
+fn is_non_decomposable_non_ascii(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00DF}'
+            | '\u{00E6}'
+            | '\u{00F0}'
+            | '\u{00F8}'
+            | '\u{00FE}'
+            | '\u{0111}'
+            | '\u{0127}'
+            | '\u{0131}'
+            | '\u{0138}'
+            | '\u{0142}'
+            | '\u{014B}'
+            | '\u{0153}'
+            | '\u{0167}'
+            | '\u{1100}'..='\u{11FF}'
+    )
+}
+
+/// Complete lowercase canonical NFD table for ALL canonically decomposable
+/// Latin-1 (`U+00E0..=U+00FF`), ALL Latin Extended-A (`U+0100..=U+017F`),
+/// Romanian `ș`/`ț`, Vietnamese (`U+01A1`/`U+01B0`/`U+1EA1..=U+1EF9`), and
+/// Cyrillic decomposable letters (`ё`/`й`/`ѓ`/`ќ`/`ї`/`ў`).
+fn covered_nfd_lower(c: char) -> Option<&'static str> {
+    Some(match c {
+        // Latin-1 (U+00E0..=U+00FF)
         '\u{00E0}' => "a\u{0300}",
         '\u{00E1}' => "a\u{0301}",
         '\u{00E2}' => "a\u{0302}",
@@ -155,30 +235,65 @@ fn latin_nfd_lower(c: char) -> Option<&'static str> {
         '\u{00FC}' => "u\u{0308}",
         '\u{00FD}' => "y\u{0301}",
         '\u{00FF}' => "y\u{0308}",
-        // Common Latin Extended-A / Vietnamese lowercase precomposed letters
+        // Full Latin Extended-A lowercase (U+0101..=U+017E)
         '\u{0101}' => "a\u{0304}",
         '\u{0103}' => "a\u{0306}",
         '\u{0105}' => "a\u{0328}",
         '\u{0107}' => "c\u{0301}",
+        '\u{0109}' => "c\u{0302}",
+        '\u{010B}' => "c\u{0307}",
         '\u{010D}' => "c\u{030C}",
+        '\u{010F}' => "d\u{030C}",
         '\u{0113}' => "e\u{0304}",
+        '\u{0115}' => "e\u{0306}",
+        '\u{0117}' => "e\u{0307}",
+        '\u{0119}' => "e\u{0328}",
         '\u{011B}' => "e\u{030C}",
+        '\u{011D}' => "g\u{0302}",
+        '\u{011F}' => "g\u{0306}",
+        '\u{0121}' => "g\u{0307}",
+        '\u{0123}' => "g\u{0327}",
+        '\u{0125}' => "h\u{0302}",
         '\u{0129}' => "i\u{0303}",
         '\u{012B}' => "i\u{0304}",
+        '\u{012D}' => "i\u{0306}",
+        '\u{012F}' => "i\u{0328}",
+        '\u{0135}' => "j\u{0302}",
+        '\u{0137}' => "k\u{0327}",
+        '\u{013A}' => "l\u{0301}",
+        '\u{013C}' => "l\u{0327}",
+        '\u{013E}' => "l\u{030C}",
         '\u{0144}' => "n\u{0301}",
+        '\u{0146}' => "n\u{0327}",
         '\u{0148}' => "n\u{030C}",
         '\u{014D}' => "o\u{0304}",
+        '\u{014F}' => "o\u{0306}",
+        '\u{0151}' => "o\u{030B}",
+        '\u{0155}' => "r\u{0301}",
+        '\u{0157}' => "r\u{0327}",
         '\u{0159}' => "r\u{030C}",
         '\u{015B}' => "s\u{0301}",
+        '\u{015D}' => "s\u{0302}",
+        '\u{015F}' => "s\u{0327}",
         '\u{0161}' => "s\u{030C}",
+        '\u{0163}' => "t\u{0327}",
+        '\u{0165}' => "t\u{030C}",
         '\u{0169}' => "u\u{0303}",
         '\u{016B}' => "u\u{0304}",
+        '\u{016D}' => "u\u{0306}",
         '\u{016F}' => "u\u{030A}",
+        '\u{0171}' => "u\u{030B}",
+        '\u{0173}' => "u\u{0328}",
+        '\u{0175}' => "w\u{0302}",
+        '\u{0177}' => "y\u{0302}",
         '\u{017A}' => "z\u{0301}",
         '\u{017C}' => "z\u{0307}",
         '\u{017E}' => "z\u{030C}",
+        // Romanian & Vietnamese
         '\u{01A1}' => "o\u{031B}",
         '\u{01B0}' => "u\u{031B}",
+        '\u{0219}' => "s\u{0326}",
+        '\u{021B}' => "t\u{0326}",
         '\u{1EA1}' => "a\u{0323}",
         '\u{1EA3}' => "a\u{0309}",
         '\u{1EA5}' => "a\u{0302}\u{0301}",
@@ -224,6 +339,13 @@ fn latin_nfd_lower(c: char) -> Option<&'static str> {
         '\u{1EF5}' => "y\u{0323}",
         '\u{1EF7}' => "y\u{0309}",
         '\u{1EF9}' => "y\u{0303}",
+        // Cyrillic decomposable lowercase
+        '\u{0439}' => "\u{0438}\u{0306}",
+        '\u{0451}' => "\u{0435}\u{0308}",
+        '\u{0453}' => "\u{0433}\u{0301}",
+        '\u{0457}' => "\u{0456}\u{0308}",
+        '\u{045C}' => "\u{043A}\u{0301}",
+        '\u{045E}' => "\u{0443}\u{0306}",
         _ => return None,
     })
 }

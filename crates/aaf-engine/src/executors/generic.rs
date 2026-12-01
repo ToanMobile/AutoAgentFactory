@@ -463,12 +463,12 @@ impl GenericRunner {
                 };
                 let total_in = preflight_tokens.0.saturating_add(stream_in);
                 let total_out = preflight_tokens.1.saturating_add(stream_out);
+                let mut guard = log.lock().unwrap_or_else(PoisonError::into_inner);
                 if total_in > 0 || total_out > 0 {
-                    let mut guard = log.lock().unwrap_or_else(PoisonError::into_inner);
                     guard.write_usage(total_in, total_out);
-                    guard.write_generic_finish(&program, None, false, &err.to_string());
                     self.record_error_tokens(&request.run_id, (total_in, total_out));
                 }
+                guard.write_generic_finish(&program, None, false, &err.to_string());
                 return Err(err);
             }
         };

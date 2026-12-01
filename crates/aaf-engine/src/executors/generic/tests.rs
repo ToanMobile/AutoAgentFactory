@@ -373,3 +373,40 @@ fn generic_exec_error_includes_streamed_grok_tokens_in_error_tokens() {
     assert!(raw.contains("tokens_in=59"), "{raw}");
     assert!(raw.contains("tokens_out=18"), "{raw}");
 }
+
+#[test]
+fn generic_zero_token_exec_error_still_writes_stream_log_finish() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let env = ExecEnv {
+        data_dir: Some(data.to_string_lossy().into_owned()),
+        ..ExecEnv::default()
+    };
+    let runner = GenericRunner::new(
+        vec!["grok".to_string(), "-p".to_string(), "{prompt}".to_string()],
+        env,
+    )
+    .unwrap();
+    let req = AgentRequest {
+        run_id: "run-r18-zero-err".to_string(),
+        cwd: tmp.path().to_string_lossy().into_owned(),
+        prompt: "audit".to_string(),
+        account: None,
+        timeout_secs: 60,
+        sandbox: SandboxPolicy::default(),
+        json_schema: None,
+        max_turns: None,
+    };
+
+    let res = runner.run_with_hooks(
+        &req,
+        |_, _| Ok((0, 0)),
+        |_, _, _, _| Err(PortError::NotFound("missing bin".to_string())),
+    );
+    assert!(matches!(res, Err(PortError::NotFound(_))));
+    assert_eq!(runner.take_error_tokens(&req.run_id), (0, 0));
+
+    let raw = std::fs::read_to_string(data.join("streams/run-r18-zero-err.jsonl")).unwrap();
+    assert!(raw.contains("\"type\":\"start\""), "{raw}");
+    assert!(raw.contains("\"type\":\"finish\""), "{raw}");
+}

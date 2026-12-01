@@ -307,7 +307,7 @@ pub fn propose_and_apply_split(
                 let (e_in, e_out) = runner.take_error_tokens(&request.run_id);
                 let tokens = e_in.saturating_add(e_out);
                 if tokens > 0 {
-                    let _ = store.add_usage(&parent.root_id, tokens, 0, 0);
+                    store.add_usage(&parent.root_id, tokens, 0, 0)?;
                 }
             }
             return Err(err);
