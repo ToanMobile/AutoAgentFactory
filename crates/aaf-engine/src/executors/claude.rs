@@ -168,7 +168,40 @@ impl AgentRunner for ClaudeCodeRunner {
             .unwrap_or_else(PoisonError::into_inner)
             .write_start("claude", Some(&self.model));
 
-        let (mut outcome, mut meta) = self.run_once(request, &spec, &log)?;
+        let (mut outcome, mut meta) = match self.run_once(request, &spec, &log) {
+            Ok(pair) => pair,
+            Err(err) => {
+                if extra_tokens_in > 0 || extra_tokens_out > 0 {
+                    let raw = err.to_string();
+                    log.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .write_claude_finish(
+                            None,
+                            false,
+                            extra_tokens_in,
+                            extra_tokens_out,
+                            0,
+                            0,
+                            None,
+                            None,
+                        );
+                    return Ok(AgentOutcome {
+                        exit_code: None,
+                        timed_out: false,
+                        final_text: String::new(),
+                        tokens_in: extra_tokens_in,
+                        tokens_out: extra_tokens_out,
+                        limit_hit: None,
+                        infra: Some(aaf_domain::ports::InfraFailure {
+                            kind: aaf_domain::ports::InfraKind::Network,
+                            raw: raw.clone(),
+                        }),
+                        log_tail: raw,
+                    });
+                }
+                return Err(err);
+            }
+        };
         let non_json_tail = macos_oauth_refresh::non_json_lines(&outcome.log_tail);
         let keychain_err = outcome.exit_code != Some(0)
             && !outcome.timed_out
@@ -192,7 +225,18 @@ impl AgentRunner for ClaudeCodeRunner {
                     log.lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .write_event("retry", Some("claude"), Some("oauth_refreshed_on_host"));
-                    (outcome, meta) = self.run_once(request, &spec, &log)?;
+                    match self.run_once(request, &spec, &log) {
+                        Ok(pair) => (outcome, meta) = pair,
+                        Err(err) => {
+                            let raw = err.to_string();
+                            outcome.exit_code = None;
+                            outcome.log_tail = raw.clone();
+                            outcome.infra = Some(aaf_domain::ports::InfraFailure {
+                                kind: aaf_domain::ports::InfraKind::Network,
+                                raw,
+                            });
+                        }
+                    }
                 } else {
                     outcome.infra =
                         macos_oauth_refresh::reclassify_refreshed_keychain_failure(outcome.infra);

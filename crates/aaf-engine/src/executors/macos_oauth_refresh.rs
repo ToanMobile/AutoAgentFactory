@@ -491,6 +491,31 @@ where
     host::preflight_claude_with_usage(service, env, now_ms_fn, read_expiry, run_ping)
 }
 
+/// Injectable entry point exposing Claude reactive OAuth recovery together with
+/// `Stamp::Noop` preservation and billed ping token accounting.
+#[cfg(target_os = "macos")]
+pub fn refresh_claude_now_with_usage_runner<R, P>(
+    service: &str,
+    env: &ExecEnv,
+    pre_run_expiry_ms: Option<i64>,
+    now_ms_fn: &dyn Fn() -> i64,
+    read_expiry: R,
+    run_ping: P,
+) -> (bool, (u64, u64))
+where
+    R: FnMut() -> Option<(i64, bool)>,
+    P: FnMut() -> (bool, (u64, u64)),
+{
+    host::refresh_claude_now_with_usage(
+        service,
+        env,
+        pre_run_expiry_ms,
+        now_ms_fn,
+        read_expiry,
+        run_ping,
+    )
+}
+
 /// Exposes the production exit-status/output classifier used by host-side
 /// `grok` OIDC refresh pings for table-driven testing.
 #[cfg(target_os = "macos")]
