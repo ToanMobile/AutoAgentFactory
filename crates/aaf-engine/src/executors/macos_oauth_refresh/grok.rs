@@ -319,7 +319,12 @@ where
     {
         return (true, (0, 0));
     }
-    if active_backoff(lock.read_stamp(), now).is_some() {
+    let stamp = lock.read_stamp();
+    if active_backoff(stamp, now).is_some() {
+        return (false, (0, 0));
+    }
+    let already_expired = crate::executors::generic::grok_auth_needs_refresh(&auth_path, now, 0);
+    if !already_expired && in_noop_cooldown(stamp, now) {
         return (false, (0, 0));
     }
     let (res, tokens) = run_refresh();

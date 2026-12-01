@@ -1,5 +1,6 @@
 //! Runs any agent CLI from the command template in `run.executor_cmd`.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,6 +27,7 @@ const RAW_ERROR_CHARS: usize = 500;
 pub struct GenericRunner {
     template: Vec<String>,
     env: ExecEnv,
+    error_tokens: Mutex<HashMap<String, (u64, u64)>>,
 }
 
 impl GenericRunner {
@@ -49,7 +51,27 @@ impl GenericRunner {
                 "run.executor_cmd has no {PROMPT_PLACEHOLDER} argument"
             )));
         }
-        Ok(GenericRunner { template, env })
+        Ok(GenericRunner {
+            template,
+            env,
+            error_tokens: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn record_error_tokens(&self, run_id: &str, tokens: (u64, u64)) {
+        if tokens.0 == 0 && tokens.1 == 0 {
+            return;
+        }
+        let mut map = self
+            .error_tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map.len() >= 64 {
+            map.clear();
+        }
+        let entry = map.entry(run_id.to_string()).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(tokens.0);
+        entry.1 = entry.1.saturating_add(tokens.1);
     }
 
     /// The exact command a run of `request` executes (before sandboxing).
@@ -358,7 +380,7 @@ impl AgentRunner for GenericRunner {
         let feed = Arc::clone(&log);
         let grok_accum = Arc::new(Mutex::new(grok_stream::GrokStreamAccum::default()));
         let accum_feed = Arc::clone(&grok_accum);
-        let output = run_confined_with_tail(
+        let output = match run_confined_with_tail(
             spec.clone(),
             request,
             &self.env,
@@ -374,7 +396,18 @@ impl AgentRunner for GenericRunner {
                 }
             })),
             GENERIC_TAIL_BYTES,
-        )?;
+        ) {
+            Ok(out) => out,
+            Err(err) => {
+                if preflight_tokens.0 > 0 || preflight_tokens.1 > 0 {
+                    let mut guard = log.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.write_usage(preflight_tokens.0, preflight_tokens.1);
+                    guard.write_generic_finish(&program, None, false, &err.to_string());
+                    self.record_error_tokens(&request.run_id, preflight_tokens);
+                }
+                return Err(err);
+            }
+        };
         let stripped_tail = strip_aaf_notices(&output.tail);
         let (final_text, base_tokens_in, base_tokens_out, classify_input, log_tail) =
             if streaming_grok {
@@ -435,6 +468,14 @@ impl AgentRunner for GenericRunner {
             infra,
             log_tail,
         })
+    }
+
+    fn take_error_tokens(&self, run_id: &str) -> (u64, u64) {
+        self.error_tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(run_id)
+            .unwrap_or((0, 0))
     }
 
     fn reports_tokens(&self) -> bool {

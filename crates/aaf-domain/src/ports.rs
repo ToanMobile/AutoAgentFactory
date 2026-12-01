@@ -308,6 +308,13 @@ impl AgentOutcome {
 pub trait AgentRunner: Send + Sync {
     fn run(&self, request: &AgentRequest) -> PortResult<AgentOutcome>;
 
+    /// Billed tokens from any host-side preflight or refresh call when [`run`]
+    /// returned `Err(PortError)`. Drains the stored count for `run_id` so
+    /// callers persist exact usage without reclassifying the error.
+    fn take_error_tokens(&self, _run_id: &str) -> (u64, u64) {
+        (0, 0)
+    }
+
     /// Whether this runner measures and reports token usage in [`AgentOutcome`].
     /// Defaults to `true`; generic CLI runners that do not parse token counts
     /// override this to `false`.

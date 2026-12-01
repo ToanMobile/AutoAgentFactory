@@ -549,9 +549,15 @@ where
         // Only treat as recovered if a peer strictly advanced expiry since pre-run.
         return (pre_run_expiry_ms.is_some_and(|before| exp > before), (0, 0));
     }
-    if let Some(Stamp::Err(ts)) = lock.read_stamp()
-        && (now_m / 1000).saturating_sub(ts) < REACTIVE_ERR_BACKOFF_SECS
+    let now_s = now_m / 1000;
+    let stamp = lock.read_stamp();
+    if let Some(Stamp::Err(ts)) = stamp
+        && now_s.saturating_sub(ts) < REACTIVE_ERR_BACKOFF_SECS
     {
+        return (false, (0, 0));
+    }
+    let already_expired = current.is_some_and(|(exp, _)| exp <= now_m);
+    if !already_expired && in_noop_cooldown(stamp, now_s) {
         return (false, (0, 0));
     }
     let baseline = pre_run_expiry_ms.or_else(|| current.map(|(e, _)| e));
