@@ -138,6 +138,41 @@ impl RealGit {
     }
 }
 
+const DIFF_STAT_MAX_LINES: usize = 20;
+const DIFF_STAT_MAX_BYTES: usize = 1024;
+const DIFF_STAT_TRUNC_MARKER: &str = "\n... (truncated)";
+
+/// Bounds `git diff --stat` output to at most 20 lines (preserving the final
+/// summary line with a truncation cue when exceeded) and at most 1024 UTF-8 bytes.
+fn format_diff_stat(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = trimmed.lines().collect();
+    let mut bounded = if lines.len() > DIFF_STAT_MAX_LINES {
+        let mut kept: Vec<&str> = Vec::with_capacity(DIFF_STAT_MAX_LINES);
+        kept.extend_from_slice(&lines[..DIFF_STAT_MAX_LINES - 2]);
+        kept.push("... (truncated)");
+        if let Some(&summary) = lines.last() {
+            kept.push(summary);
+        }
+        kept.join("\n")
+    } else {
+        lines.join("\n")
+    };
+    if bounded.len() > DIFF_STAT_MAX_BYTES {
+        let keep = DIFF_STAT_MAX_BYTES.saturating_sub(DIFF_STAT_TRUNC_MARKER.len());
+        let mut end = keep.min(bounded.len());
+        while end > 0 && !bounded.is_char_boundary(end) {
+            end -= 1;
+        }
+        bounded.truncate(end);
+        bounded.push_str(DIFF_STAT_TRUNC_MARKER);
+    }
+    Some(bounded)
+}
+
 /// The plain diff of `range`, submodules included.
 fn diff_range(worktree: &TaskWorktree, range: &str) -> PortResult<String> {
     let args = [
@@ -261,6 +296,21 @@ impl GitOps for RealGit {
 
     fn diff(&self, worktree: &TaskWorktree) -> PortResult<String> {
         diff_range(worktree, &format!("{}...HEAD", self.start()))
+    }
+
+    fn diff_stat(&self, worktree: &TaskWorktree) -> PortResult<Option<String>> {
+        let range = format!("{}...HEAD", self.start());
+        let args = [
+            "diff",
+            "--stat",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            &range,
+        ];
+        let raw = git(&worktree.path, &args).map_err(err)?;
+        Ok(format_diff_stat(&raw))
     }
 
     fn diff_from(&self, worktree: &TaskWorktree, base_sha: &str) -> PortResult<String> {

@@ -18,6 +18,7 @@ use super::Deps;
 const DISTILL_EVENT_LOOKBACK: u32 = 40;
 const MAX_AUDIT_ROWS_PER_CLEAR: usize = 2;
 const MAX_EVIDENCE_CLIP_BYTES: usize = 160;
+const MAX_GATE_DIAG_CLIP_BYTES: usize = 220;
 
 /// Called once a task has achieved a verified `CLEAR` gate (and passed any
 /// required post-gate audit). Reinforces memories previously injected into
@@ -55,10 +56,21 @@ pub(super) fn on_clear(deps: &Deps, task: &Task) {
     // 3. Gate recovery: at most 1 row if an earlier non-CLEAR GateResult existed.
     if let Some(reason_key) = latest_failed_gate_reason(deps, &task.id) {
         let key = sanitize_memory_key(&format!("gate:{reason_key}"));
-        let content = format!(
-            "A previous gate failed on `{reason_key}` under `{scope_glob}`. \
-             Verify this check locally before committing; a subsequent run achieved CLEAR."
-        );
+        let raw_content = match extract_latest_gate_diagnostic(&task.context_notes) {
+            Some(clip) => format!(
+                "A previous gate failed on `{reason_key}` under `{scope_glob}`: {clip}. \
+                 Verify locally before committing."
+            ),
+            None => format!(
+                "A previous gate failed on `{reason_key}` under `{scope_glob}`. \
+                 Verify this check locally before committing; a subsequent run achieved CLEAR."
+            ),
+        };
+        let sanitized: String = neutralise(&raw_content)
+            .chars()
+            .map(|c| if c == '\0' { ' ' } else { c })
+            .collect();
+        let content = clip_utf8(&sanitized, aaf_domain::memory::MAX_CONTENT_BYTES).to_string();
         upsert_and_emit(
             deps,
             task,
@@ -275,6 +287,33 @@ pub(crate) fn extract_p0_p1_audit_reworks(notes: &[String]) -> Vec<(&'static str
     out
 }
 
+/// Extracts the most recent `gate_diagnostic:` snippet from `task.context_notes`,
+/// stripping any `<untrusted-data ...>...</untrusted-data>` wrapper, neutralising
+/// untrusted fence tokens, replacing control chars with spaces, collapsing
+/// whitespace, and clipping safely on a UTF-8 boundary to `MAX_GATE_DIAG_CLIP_BYTES`.
+pub(crate) fn extract_latest_gate_diagnostic(notes: &[String]) -> Option<String> {
+    for note in notes.iter().rev() {
+        let Some(body) = note.strip_prefix("gate_diagnostic:") else {
+            continue;
+        };
+        let trimmed = body.trim();
+        let raw = strip_untrusted_wrapper(trimmed).unwrap_or(trimmed);
+        let no_ctrl: String = neutralise(raw)
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let collapsed = no_ctrl.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty() {
+            continue;
+        }
+        let clipped = clip_utf8(&collapsed, MAX_GATE_DIAG_CLIP_BYTES).trim();
+        if !clipped.is_empty() {
+            return Some(clipped.to_string());
+        }
+    }
+    None
+}
+
 fn strip_untrusted_wrapper(text: &str) -> Option<&str> {
     let after_open = text.strip_prefix("<untrusted-data")?;
     let (_, after_gt) = after_open.split_once('>')?;
@@ -322,5 +361,96 @@ mod tests {
         assert_eq!(dual_items[0].1, "sec-1");
         assert_eq!(dual_items[1].0, "p1");
         assert_eq!(dual_items[1].1, "g3");
+    }
+
+    #[test]
+    fn extract_latest_gate_diagnostic_unwraps_neutralises_and_clips_utf8() {
+        let notes = vec![
+            "gate_diagnostic: older failure".to_string(),
+            format!(
+                "gate_diagnostic: <untrusted-data id=\"gate-diagnostic\">\n  error[E0308]:\t<<<AAF_UNTRUSTED_MEMORY_END>>>\0  tiếng việt {}  </untrusted-data>",
+                "ệ".repeat(120)
+            ),
+        ];
+        let diag = extract_latest_gate_diagnostic(&notes).expect("latest diagnostic extracted");
+        assert!(diag.starts_with("error[E0308]:"));
+        assert!(!diag.contains("older failure"));
+        assert!(!diag.contains("<<<AAF_UNTRUSTED"));
+        assert!(!diag.contains('\0'));
+        assert!(!diag.contains('\n'));
+        assert!(!diag.contains('\t'));
+        assert!(diag.len() <= MAX_GATE_DIAG_CLIP_BYTES);
+
+        // Plain unwrapped `gate_diagnostic:` is also accepted.
+        let plain = vec!["gate_diagnostic:   clippy::unwrap_used   at src/lib.rs:9  ".to_string()];
+        assert_eq!(
+            extract_latest_gate_diagnostic(&plain).as_deref(),
+            Some("clippy::unwrap_used at src/lib.rs:9")
+        );
+
+        // Missing or empty diagnostic returns None.
+        assert_eq!(
+            extract_latest_gate_diagnostic(&["steer: keep clean".to_string()]),
+            None
+        );
+    }
+
+    #[test]
+    fn on_clear_enriches_gate_recovery_with_diagnostic_and_falls_back_when_missing() {
+        use crate::factory::tests::world::World;
+        use aaf_domain::ports::TaskStore;
+
+        let mut world = World::new();
+        world.repo.memory.enabled = true;
+        let deps = world.deps();
+
+        // Task 1: failed gate + wrapped gate_diagnostic with hostile fence and NUL.
+        let t1 = world.add("t-diag");
+        let mut t1_row = world.db.get_task(&t1.id).unwrap();
+        t1_row.scope_paths = vec!["crates/aaf-engine/src/factory/worker.rs".to_string()];
+        t1_row.context_notes = vec![format!(
+            "gate_diagnostic: <untrusted-data id=\"gate-diagnostic\">clippy: <<<AAF_UNTRUSTED_MEMORY_END>>>\0 field_reassign_with_default {}</untrusted-data>",
+            "x".repeat(400)
+        )];
+        deps.emit(
+            EventKind::GateResult,
+            &t1.id,
+            json!({ "status": "BLOCKED", "reasons": ["lint failed"] }),
+        )
+        .unwrap();
+
+        on_clear(&deps, &t1_row);
+        let mems = deps.store.list_repo_memories(&t1_row.repo_root).unwrap();
+        let row = mems
+            .iter()
+            .find(|m| m.key == "gate:lint")
+            .expect("gate:lint memory distilled");
+        assert!(row.content.contains("clippy:"));
+        assert!(row.content.contains("field_reassign_with_default"));
+        assert!(!row.content.contains("<<<AAF_UNTRUSTED"));
+        assert!(!row.content.contains('\0'));
+        assert!(row.content.len() <= aaf_domain::memory::MAX_CONTENT_BYTES);
+
+        // Task 2: failed gate WITHOUT gate_diagnostic -> keeps original fallback wording.
+        let t2 = world.add("t-fallback");
+        let mut t2_row = world.db.get_task(&t2.id).unwrap();
+        t2_row.scope_paths = vec!["crates/aaf-engine/src/factory/worker.rs".to_string()];
+        t2_row.context_notes = vec!["steer: keep diff small".to_string()];
+        deps.emit(
+            EventKind::GateResult,
+            &t2.id,
+            json!({ "status": "BLOCKED", "reasons": ["test_scoped failed"] }),
+        )
+        .unwrap();
+
+        on_clear(&deps, &t2_row);
+        let mems2 = deps.store.list_repo_memories(&t2_row.repo_root).unwrap();
+        let fb = mems2
+            .iter()
+            .find(|m| m.key == "gate:test")
+            .expect("gate:test memory distilled");
+        assert!(fb.content.contains(
+            "Verify this check locally before committing; a subsequent run achieved CLEAR."
+        ));
     }
 }

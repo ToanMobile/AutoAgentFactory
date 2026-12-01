@@ -421,6 +421,11 @@ fn agent(
     let runner: &dyn AgentRunner = routed.map_or(&*deps.runner, |t| &*t.runner);
 
     let profile = crate::config::effective_profile(&deps.settings.repo, &worktree.path);
+    let prior_diff_stat = if has_impl_runs {
+        deps.git.diff_stat(&worktree).ok().flatten()
+    } else {
+        None
+    };
     let prepared = middleware::prepare_prompt(
         deps,
         &task,
@@ -428,6 +433,7 @@ fn agent(
         &worktree.path,
         &profile,
         converged_plan.as_ref(),
+        prior_diff_stat.as_deref(),
     );
     let clamped_timeout = match middleware::preflight(
         deps,

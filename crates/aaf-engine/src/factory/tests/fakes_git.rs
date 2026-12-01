@@ -54,6 +54,10 @@ pub struct GitState {
     pub pr_notes: Vec<(String, Option<String>)>,
     /// Optional per-worktree diff override.
     pub diffs: HashMap<PathBuf, String>,
+    /// Optional per-worktree `diff --stat` override.
+    pub diff_stats: HashMap<PathBuf, String>,
+    /// Number of times `GitOps::diff_stat` was called.
+    pub diff_stat_calls: u32,
     /// `base_sha` of every `diff_from` call.
     pub diff_from_calls: Vec<String>,
     /// Optional PR feedback snapshot returned by `pr_feedback` (keyed by PR number).
@@ -116,6 +120,11 @@ impl GitOps for FakeGit {
               fn base() {{}}\n\
              +change of {id}\n"
         ))
+    }
+    fn diff_stat(&self, worktree: &TaskWorktree) -> PortResult<Option<String>> {
+        let mut state = self.0.lock().unwrap();
+        state.diff_stat_calls += 1;
+        Ok(state.diff_stats.get(&worktree.path).cloned())
     }
     fn diff_from(&self, worktree: &TaskWorktree, base_sha: &str) -> PortResult<String> {
         self.0
