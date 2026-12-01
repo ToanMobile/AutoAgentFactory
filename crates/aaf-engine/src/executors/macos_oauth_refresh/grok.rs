@@ -277,6 +277,13 @@ where
         lock.write_stamp(Stamp::Ok(after_now));
         return true;
     }
+    let expired_after =
+        crate::executors::generic::grok_auth_needs_refresh(&auth_path, after_now, 0);
+    if res.is_ok() && !expired_after {
+        // Avoid writing a transient backoff stamp when `grok models` succeeded
+        // without mutating an already-valid auth file.
+        return false;
+    }
     let stamp = match res {
         Err(InfraKind::Auth) => Stamp::ErrAuth(after_now),
         _ => Stamp::ErrNet(after_now),

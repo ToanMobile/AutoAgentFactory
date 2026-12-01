@@ -94,11 +94,23 @@ fn adjudication_handles_non_ascii_paths_trailing_period_and_rejects_collisions()
     assert!(res_dot.surviving_issues.is_empty());
     assert_eq!(res_dot.dropped_p1_issues.len(), 1);
 
-    // 3. `.bak`, `mysrc/...`, and `crates/foo/...` collisions remain rejected.
+    // 3. `.bak`, `mysrc/...`, `crates/foo/...`, and non-ASCII prefix/suffix/combining-mark
+    // collisions remain rejected (fixes Claude & Grok R10 P2).
+    fs::create_dir_all(tmp.path().join("ng")).unwrap();
+    fs::write(tmp.path().join("ng/a.rs"), "pub fn suffix() {}\n").unwrap();
+    let non_ascii_suffix_iss = sample_issue("I3a", "src/other.rs:1", "Missing guard in ứng/a.rs.");
+    let rebut_suffix =
+        r#"{"verdicts":[{"issue_id":"I3a","decision":"REBUT","evidence":"ng/a.rs:1"}]}"#;
+    let res_suffix = evaluate_adjudication(rebut_suffix, &[non_ascii_suffix_iss], "", tmp.path());
+    assert_eq!(res_suffix.surviving_issues.len(), 1);
+
     for desc in [
         "Guard lives in src/b/helper.rs.bak only",
         "Guard lives in mysrc/b/helper.rs only",
         "Guard lives in crates/foo/src/b/helper.rs only",
+        "Guard lives in ơsrc/b/helper.rs only",
+        "Guard lives in src/b/helper.rsư only",
+        "Guard lives in src/b/helper.rs\u{0301} only",
     ] {
         let iss = sample_issue("I3", "src/other.rs:1", desc);
         let rebut =
@@ -278,6 +290,42 @@ fn grok_refresh_classifier_table_and_backoff_and_reactive_recovery() {
         },
     );
     assert!(recovered);
+
+    // Reactive Ok(()) with unchanged still-valid token MUST NOT write an ErrNet backoff stamp.
+    let valid_auth = r#"{"xai":{"auth_mode":"oidc","refresh_token":"rt-valid","expires_at":"2026-12-01T00:05:00Z","create_time":"2026-11-30T18:00:00Z"}}"#;
+    fs::write(&auth_path, valid_auth).unwrap();
+    let noop_still_valid = refresh_grok_now_with_runner(
+        &grok_dir,
+        &env,
+        Some("different-fp"),
+        &|| 1_796_083_200,
+        || Ok(()),
+    );
+    // Peer fingerprint differed and token is still valid -> true immediately without runner.
+    assert!(noop_still_valid);
+    // Same fingerprint, still-valid token, Ok(()) no-op -> false and NO ErrNet stamp written.
+    let current_fp = {
+        use sha2::{Digest, Sha256};
+        let bytes = fs::read(&auth_path).unwrap();
+        let d = Sha256::digest(&bytes);
+        d.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let noop_same = refresh_grok_now_with_runner(
+        &grok_dir,
+        &env,
+        Some(&current_fp),
+        &|| 1_796_083_200,
+        || Ok(()),
+    );
+    assert!(!noop_same);
+    // 5s later token is replaced with expired -> preflight MUST run immediately (not blocked by 15s ErrNet).
+    fs::write(&auth_path, expired_auth).unwrap();
+    let immediate_calls = Cell::new(0usize);
+    let _ = preflight_grok_with_runner(&grok_dir, &env, &|| 1_796_083_205, || {
+        immediate_calls.set(immediate_calls.get() + 1);
+        Err(InfraKind::Network)
+    });
+    assert_eq!(immediate_calls.get(), 1);
 }
 
 #[cfg(target_os = "macos")]
@@ -436,5 +484,69 @@ exit 1
             && !fail_outcome.log_tail.contains("secret_internal_code"),
         "raw JSONL thought/tool frames must not leak into log_tail: {:?}",
         fail_outcome.log_tail
+    );
+
+    // Claude & Grok R10 P1: assistant prose quoting "401 unauthorized" / "rate limit" / "quota"
+    // followed by `max_turns_reached` MUST NOT classify as Auth or LimitHit, and MUST NOT
+    // leak prose into `log_tail`.
+    fs::write(
+        &fake_grok,
+        r#"#!/bin/sh
+echo '{"type":"text","data":"Checking that the handler returns 401 unauthorized, rate limit, and quota errors."}'
+echo '{"type":"tool_call","toolName":"read_file","rawInput":{"file_path":"src/auth.rs"}}'
+echo '{"type":"max_turns_reached"}'
+echo '{"type":"end","stopReason":"max_turn_requests","usage":{"input_tokens":600,"output_tokens":50}}'
+exit 1
+"#,
+    )
+    .unwrap();
+    let prose_fail = runner.run(&req).unwrap();
+    assert_eq!(prose_fail.exit_code, Some(1));
+    assert!(
+        prose_fail.infra.is_none(),
+        "assistant prose must not trigger Auth/Network: {:?}",
+        prose_fail.infra
+    );
+    assert!(
+        prose_fail.limit_hit.is_none(),
+        "assistant prose must not trigger LimitHit: {:?}",
+        prose_fail.limit_hit
+    );
+    assert!(!prose_fail.log_tail.contains("401 unauthorized"));
+    assert!(prose_fail.log_tail.contains("Error: max turns reached"));
+
+    // Claude R10 P2-1: structured `thought` + `tool_call_update` only (no error line) MUST NOT
+    // fall back to raw PTY tail containing "429 Too Many Requests".
+    fs::write(
+        &fake_grok,
+        r#"#!/bin/sh
+echo '{"type":"thought","data":"reading test fixture"}'
+echo '{"type":"tool_call_update","content":"const ERR = \"429 Too Many Requests\";"}'
+exit 1
+"#,
+    )
+    .unwrap();
+    let thought_only = runner.run(&req).unwrap();
+    assert_eq!(thought_only.exit_code, Some(1));
+    assert!(thought_only.limit_hit.is_none());
+    assert!(thought_only.infra.is_none());
+    assert!(!thought_only.log_tail.contains("429 Too Many Requests"));
+    assert!(!thought_only.log_tail.contains("\"type\":\"thought\""));
+
+    // Claude R10 P2-2: untyped JSON object with top-level `error` is preserved for classification.
+    fs::write(
+        &fake_grok,
+        r#"#!/bin/sh
+echo '{"type":"text","data":"working"}'
+echo '{"error":{"code":429,"message":"rate limit exceeded"}}'
+exit 1
+"#,
+    )
+    .unwrap();
+    let untyped_err = runner.run(&req).unwrap();
+    assert_eq!(untyped_err.exit_code, Some(1));
+    assert!(
+        untyped_err.limit_hit.is_some(),
+        "untyped JSON 429 error must classify as LimitHit"
     );
 }

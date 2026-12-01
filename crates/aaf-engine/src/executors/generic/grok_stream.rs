@@ -36,6 +36,9 @@ impl GrokStreamAccum {
             return;
         };
         let Some(kind) = obj.get("type").and_then(Value::as_str) else {
+            if has_error_or_status_field(&obj) {
+                self.push_error_line(trimmed);
+            }
             return;
         };
         match kind {
@@ -99,7 +102,11 @@ impl GrokStreamAccum {
             "thought" | "available_commands" | "tool_call_update" => {
                 self.saw_structured_event = true;
             }
-            _ => {}
+            _ => {
+                if has_error_or_status_field(&obj) {
+                    self.push_error_line(trimmed);
+                }
+            }
         }
     }
 
@@ -124,20 +131,13 @@ impl GrokStreamAccum {
         if !self.saw_structured_event {
             return fallback_tail.to_string();
         }
-        let mut parts = Vec::new();
         if !self.error_lines.is_empty() {
-            parts.push(self.error_lines.join("\n"));
+            return self.error_lines.join("\n");
         }
-        if !self.current_turn_text.trim().is_empty() {
-            parts.push(self.current_turn_text.clone());
-        } else if !self.last_non_empty_text.trim().is_empty() {
-            parts.push(self.last_non_empty_text.clone());
-        }
-        if parts.is_empty() {
-            fallback_tail.to_string()
-        } else {
-            parts.join("\n")
-        }
+        // Never leak assistant prose (`current_turn_text`/`last_non_empty_text`)
+        // or raw JSONL `thought`/`tool_call_update` frames into failure classifiers
+        // or `log_tail`, preventing false `Auth`/`LimitHit` triggers on `max_turns`.
+        "grok streaming-json exited without structured error".to_string()
     }
 
     fn push_error_line(&mut self, line: &str) {
@@ -183,6 +183,10 @@ fn grok_usage_tokens(usage: &Value) -> (u64, u64) {
         field("input_tokens").saturating_add(field("cache_creation_input_tokens")),
         field("output_tokens"),
     )
+}
+
+fn has_error_or_status_field(obj: &serde_json::Map<String, Value>) -> bool {
+    obj.contains_key("error") || obj.contains_key("status") || obj.contains_key("status_code")
 }
 
 fn extract_error_message(obj: &serde_json::Map<String, Value>) -> Option<&str> {
