@@ -120,21 +120,85 @@ fn extract_json_object(raw: &str) -> Result<&str, String> {
         return Ok(&inner[..end]);
     }
     // Multi-turn headless CLIs (e.g. Grok `--single`) may concatenate an earlier
-    // turn's preamble line directly ahead of the final JSON object. Accept a
-    // balanced `{...}` object only when it runs cleanly to the end of the reply
-    // (fail-closed if any non-whitespace follows it).
-    let bytes = trimmed.as_bytes();
-    let mut scan = 0usize;
-    while let Some(rel) = trimmed[scan..].find('{') {
-        let start = scan + rel;
-        if let Some(end) = balanced_json_object_end(bytes, start)
-            && trimmed[end..].trim().is_empty()
-        {
-            return Ok(&trimmed[start..end]);
-        }
-        scan = start + 1;
+    // turn's preamble line directly ahead of the final JSON object. Scan once in
+    // O(n) for balanced top-level `{...}` spans, accept the final span ONLY when
+    // it runs cleanly to EOF, and fail closed if an earlier preamble object
+    // already looks like a plan contract or critique verdict.
+    let top_spans = collect_top_level_json_objects(trimmed);
+    let Some(&(last_start, last_end)) = top_spans.last() else {
+        return Err("response does not contain a JSON object".to_string());
+    };
+    if !trimmed[last_end..].trim().is_empty() {
+        return Err("response does not contain a JSON object".to_string());
     }
-    Err("response does not contain a JSON object".to_string())
+    for &(start, end) in &top_spans[..top_spans.len() - 1] {
+        if looks_like_plan_or_critique_json(&trimmed[start..end]) {
+            return Err(
+                "multiple plan/critique JSON objects found in response; refusing ambiguous tail"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(&trimmed[last_start..last_end])
+}
+
+/// Collects balanced top-level `{...}` byte spans `(start, end)` in a single
+/// O(n) string-aware pass. Unclosed leading `{` braces never cause quadratic
+/// rescanning: if the stack never returns to depth 0, the innermost balanced
+/// objects at the minimum reached depth are still recorded cleanly.
+fn collect_top_level_json_objects(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut all_closed: Vec<(usize, usize, usize)> = Vec::new();
+    let mut in_str = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => stack.push(i),
+            b'}' => {
+                if let Some(start) = stack.pop() {
+                    all_closed.push((stack.len(), start, i + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(min_depth) = all_closed.iter().map(|&(d, _, _)| d).min() else {
+        return Vec::new();
+    };
+    all_closed
+        .into_iter()
+        .filter(|&(d, _, _)| d == min_depth)
+        .map(|(_, s, e)| (s, e))
+        .collect()
+}
+
+fn looks_like_plan_or_critique_json(slice: &str) -> bool {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(slice)
+    else {
+        return false;
+    };
+    const SCHEMA_KEYS: [&str; 7] = [
+        "checklist",
+        "verdict",
+        "issues",
+        "resolved_from_previous",
+        "files_to_change",
+        "red_green_tests",
+        "summary",
+    ];
+    SCHEMA_KEYS.iter().any(|k| map.contains_key(*k))
 }
 
 /// Computes the deterministic SHA-256 hex digest of a canonical [`PlanContract`].

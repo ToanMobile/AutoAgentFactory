@@ -235,6 +235,8 @@ pub(crate) fn drain_stop_reason(summary: &RunSummary) -> &'static str {
         "blocked"
     } else if summary.cost_paused {
         "cost_paused"
+    } else if summary.proof_device_paused {
+        "proof_device_paused"
     } else if summary.waiting_for_review_cap > 0 {
         "waiting_for_review_cap"
     } else if summary.waiting_for_account > 0 {

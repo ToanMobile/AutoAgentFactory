@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::seatbelt::{build_host_sandbox_cmd, lookup_env, validate_host_bin};
 use super::{ExecEnv, claude_keychain_service, parse_claude_oauth_expiry_ms, sha256_prefix_hex};
 use crate::process::run_with_timeout;
+use aaf_domain::ports::{InfraFailure, InfraKind};
 
 /// Refresh Claude OAuth proactively when the Keychain access token expires
 /// within 4 minutes (safely inside Claude Code CLI's ~5m auto-refresh window).
@@ -565,4 +566,105 @@ pub(super) fn refresh_agy_now_impl(
         Stamp::Err(now_secs())
     });
     changed
+}
+
+const GROK_REFRESH_SKEW_SECS: i64 = 900;
+const GROK_REFRESH_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn run_grok_models_host(
+    grok_bin: &str,
+    env: &ExecEnv,
+    home: &Path,
+    task_cwd: &str,
+    grok_config_dir: &Path,
+) -> bool {
+    let Some(validated_bin) =
+        super::seatbelt::validate_grok_host_bin(grok_bin, env, home, task_cwd)
+    else {
+        return false;
+    };
+    let Some(tmp) = EmptyTempDir::new(env) else {
+        return false;
+    };
+    let Some(cmd) = super::seatbelt::build_grok_refresh_cmd(
+        &validated_bin,
+        env,
+        home,
+        task_cwd,
+        tmp.path(),
+        grok_config_dir,
+    ) else {
+        return false;
+    };
+    run_with_timeout(cmd, GROK_REFRESH_TIMEOUT, false)
+        .ok()
+        .is_some_and(|fin| fin.status.is_some_and(|st| st.success()))
+}
+
+pub(super) fn preflight_grok_impl(
+    grok_bin: &str,
+    env: &ExecEnv,
+    task_cwd: &str,
+    grok_config_dir: &Path,
+) -> Result<(), InfraFailure> {
+    let auth_path = grok_config_dir.join("auth.json");
+    let now = now_secs();
+    if !crate::executors::generic::grok_auth_needs_refresh(&auth_path, now, GROK_REFRESH_SKEW_SECS)
+    {
+        return Ok(());
+    }
+    let Some(home) = matches_real_host_home(env) else {
+        return Ok(());
+    };
+    let lock_name = format!(
+        "grok-{}.lock",
+        sha256_prefix_hex(&grok_config_dir.to_string_lossy(), 8)
+    );
+    let Some(mut lock) =
+        CrossProcessLock::acquire_with_timeout(env, &lock_name, REACTIVE_LOCK_TIMEOUT)
+    else {
+        return Ok(());
+    };
+    // Re-check after acquiring the cross-process lock so parallel Grok turns
+    // never duplicate a refresh that a peer just completed.
+    let now = now_secs();
+    if !crate::executors::generic::grok_auth_needs_refresh(&auth_path, now, GROK_REFRESH_SKEW_SECS)
+    {
+        return Ok(());
+    }
+    let already_expired = crate::executors::generic::grok_auth_needs_refresh(&auth_path, now, 0);
+    if let Some(Stamp::Err(ts)) = lock.read_stamp()
+        && now.saturating_sub(ts) < FAILED_ATTEMPT_BACKOFF_SECS
+    {
+        return if already_expired {
+            Err(InfraFailure {
+                kind: InfraKind::Auth,
+                raw: "grok OIDC token expired (recent pre-flight refresh failed; in backoff)"
+                    .to_string(),
+            })
+        } else {
+            Ok(())
+        };
+    }
+    let ok = run_grok_models_host(grok_bin, env, &home, task_cwd, grok_config_dir);
+    let after_now = now_secs();
+    let refreshed = ok
+        && !crate::executors::generic::grok_auth_needs_refresh(
+            &auth_path,
+            after_now,
+            GROK_REFRESH_SKEW_SECS,
+        );
+    lock.write_stamp(if refreshed {
+        Stamp::Ok(after_now)
+    } else {
+        Stamp::Err(after_now)
+    });
+    if !refreshed && crate::executors::generic::grok_auth_needs_refresh(&auth_path, after_now, 0) {
+        return Err(InfraFailure {
+            kind: InfraKind::Auth,
+            raw: "grok OIDC token expired and confined pre-flight refresh failed; run `grok login`"
+                .to_string(),
+        });
+    }
+    Ok(())
 }

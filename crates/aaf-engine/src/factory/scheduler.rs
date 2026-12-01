@@ -348,7 +348,13 @@ impl<'a> Scheduler<'a> {
             let waiting = if paused || frozen {
                 0
             } else {
-                self.state.jobs.len() + parked + if capped { 0 } else { board.candidates.len() }
+                self.state.jobs.len()
+                    + parked
+                    + if capped || self.summary.proof_device_paused {
+                        0
+                    } else {
+                        board.candidates.len()
+                    }
             };
             if !halted && !stopping {
                 self.summary.waiting_for_account = u32::try_from(waiting).unwrap_or(u32::MAX);

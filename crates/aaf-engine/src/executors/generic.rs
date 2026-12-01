@@ -1,12 +1,9 @@
 //! Runs any agent CLI from the command template in `run.executor_cmd`.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aaf_domain::account::ProviderKind;
 use aaf_domain::ports::{
     AgentOutcome, AgentRequest, AgentRunner, InfraFailure, InfraKind, LimitHit, PortError,
     PortResult,
@@ -22,8 +19,6 @@ use super::{AccountPaths, ExecEnv, open_stream_log, run_confined_with_tail};
 
 const PROMPT_PLACEHOLDER: &str = "{prompt}";
 const RAW_ERROR_CHARS: usize = 500;
-const GROK_REFRESH_SKEW_SECS: i64 = 900;
-const GROK_REFRESH_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug)]
 pub struct GenericRunner {
@@ -315,8 +310,24 @@ impl AgentRunner for GenericRunner {
             .and_then(OsStr::to_str)
             .unwrap_or(&spec.program)
             .to_string();
-        if program == "grok" && request.sandbox.enabled {
-            maybe_refresh_grok_oidc(&spec.program, request, &self.env);
+        if program == "grok"
+            && request.sandbox.enabled
+            && let Err(infra) =
+                super::macos_oauth_refresh::preflight_grok(&spec.program, &self.env, request)
+        {
+            let mut log = open_stream_log(&self.env, request);
+            log.write_start(&program, None);
+            log.write_generic_finish(&program, Some(1), false, &infra.raw);
+            return Ok(AgentOutcome {
+                exit_code: Some(1),
+                timed_out: false,
+                final_text: String::new(),
+                tokens_in: 0,
+                tokens_out: 0,
+                limit_hit: None,
+                log_tail: infra.raw.clone(),
+                infra: Some(infra),
+            });
         }
         let mut log = open_stream_log(&self.env, request);
         log.write_start(&program, None);
@@ -586,8 +597,10 @@ fn parse_rfc3339_utc_secs(raw: &str) -> Option<i64> {
     Some(secs)
 }
 
-/// Returns `true` when a Grok `auth.json` file contains an OIDC entry with a
-/// `refresh_token` whose `expires_at` is expired or within `skew_secs` of `now`.
+/// Returns `true` when a Grok `auth.json` file contains at least one OIDC entry
+/// with a `refresh_token` and EVERY such OIDC entry's `expires_at` is expired or
+/// within `skew_secs` of `now` (so a stale unused scope alongside a fresh active
+/// OIDC scope never triggers endless refreshes).
 pub fn grok_auth_needs_refresh(auth_json_path: &Path, now_epoch_secs: i64, skew_secs: i64) -> bool {
     let Ok(raw) = std::fs::read_to_string(auth_json_path) else {
         return false;
@@ -596,9 +609,11 @@ pub fn grok_auth_needs_refresh(auth_json_path: &Path, now_epoch_secs: i64, skew_
         return false;
     };
     let threshold = now_epoch_secs.saturating_add(skew_secs);
-    entries.values().any(|entry| {
+    let mut saw_oidc = false;
+    let mut has_fresh_oidc = false;
+    for entry in entries.values() {
         let Some(obj) = entry.as_object() else {
-            return false;
+            continue;
         };
         let is_oidc = obj
             .get("auth_mode")
@@ -608,61 +623,21 @@ pub fn grok_auth_needs_refresh(auth_json_path: &Path, now_epoch_secs: i64, skew_
             .get("refresh_token")
             .and_then(Value::as_str)
             .is_some_and(|t| !t.trim().is_empty());
-        let expiring = obj
+        let Some(exp) = obj
             .get("expires_at")
             .and_then(Value::as_str)
             .and_then(parse_rfc3339_utc_secs)
-            .is_some_and(|exp| exp <= threshold);
-        is_oidc && has_refresh && expiring
-    })
-}
-
-fn grok_config_dir(request: &AgentRequest, env: &ExecEnv) -> Option<PathBuf> {
-    if let Some(acc) = &request.account
-        && acc.provider == ProviderKind::Grok
-        && !acc.config_dir.trim().is_empty()
-    {
-        return Some(PathBuf::from(&acc.config_dir));
+        else {
+            continue;
+        };
+        if is_oidc && has_refresh {
+            saw_oidc = true;
+            if exp > threshold {
+                has_fresh_oidc = true;
+            }
+        }
     }
-    env.home
-        .as_deref()
-        .filter(|h| !h.trim().is_empty())
-        .map(|h| Path::new(h).join(".grok"))
-}
-
-/// Host-side pre-flight OIDC refresh for sandboxed `grok` runs: because Seatbelt
-/// keeps `~/.grok/auth.json` and its `.lock` files non-writable, an expired OIDC
-/// access token causes `grok` to spin for 300s until `headless retry deadline`.
-/// When `auth.json` is expired or near expiry, run a zero-LLM-token `grok models`
-/// on the trusted host (outside the task repo) so Grok refreshes its token before
-/// entering the sandbox.
-fn maybe_refresh_grok_oidc(program: &str, request: &AgentRequest, env: &ExecEnv) {
-    let Some(dir) = grok_config_dir(request, env) else {
-        return;
-    };
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs().min(i64::MAX as u64) as i64)
-        .unwrap_or(0);
-    if !grok_auth_needs_refresh(&dir.join("auth.json"), now, GROK_REFRESH_SKEW_SECS) {
-        return;
-    }
-    let mut cmd = Command::new(program);
-    cmd.arg("models")
-        .current_dir(std::env::temp_dir())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(home) = env.home.as_deref().filter(|h| !h.trim().is_empty()) {
-        cmd.env("HOME", home);
-    }
-    if let Some(acc) = &request.account
-        && acc.provider == ProviderKind::Grok
-        && !acc.config_dir.trim().is_empty()
-    {
-        cmd.env("GROK_HOME", &acc.config_dir);
-    }
-    let _ = crate::process::run_with_timeout(cmd, GROK_REFRESH_TIMEOUT, false);
+    saw_oidc && !has_fresh_oidc
 }
 
 #[cfg(test)]

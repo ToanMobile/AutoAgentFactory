@@ -16,6 +16,8 @@ use crate::output::{CmdError, CmdOutput};
 
 pub(crate) const FROZEN_SUFFIX: &str = "; factory is FROZEN: aaf board unfreeze";
 pub(crate) const COST_PAUSED_SUFFIX: &str = "; factory is COST PAUSED (daily_token_cap reached)";
+pub(crate) const PROOF_DEVICE_PAUSED_SUFFIX: &str =
+    "; coding paused (proof device/emulator offline)";
 
 pub(super) fn report(
     summary: &RunSummary,
@@ -28,6 +30,9 @@ pub(super) fn report(
     }
     if summary.cost_paused {
         suffix.push_str(COST_PAUSED_SUFFIX);
+    }
+    if summary.proof_device_paused {
+        suffix.push_str(PROOF_DEVICE_PAUSED_SUFFIX);
     }
     let mut text = format!(
         "{} agent run(s), {} gate run(s): {} done, {} in review, {} blocked, {} back to ready, \
@@ -221,5 +226,39 @@ pub(super) fn full_gate_tick(deps: &aaf_engine::factory::Deps) {
             "aaf: full gate: {sha} is red, task {task_id} opened; auto-merge held until green"
         ),
         Err(e) => eprintln!("aaf: full gate: {e}"),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod proof_device_pause_report_tests {
+    use super::*;
+    use aaf_domain::config::AccountSelection;
+
+    #[test]
+    fn report_surfaces_proof_device_paused_stop_reason_and_text() {
+        let summary = RunSummary {
+            proof_device_paused: true,
+            ..RunSummary::default()
+        };
+        let binding = BindingView {
+            selection: AccountSelection::Sticky,
+            source: None,
+            account: None,
+            cooldown_until: None,
+            settings_account: None,
+            settings_account_known: false,
+        };
+        let out = report(&summary, &[], &binding).unwrap();
+        assert_eq!(
+            out.fields.get("drain_stop_reason"),
+            Some(&json!("proof_device_paused"))
+        );
+        assert_eq!(out.fields.get("waiting_for_account"), Some(&json!(0)));
+        assert!(
+            out.text.contains(PROOF_DEVICE_PAUSED_SUFFIX),
+            "expected proof device pause suffix in text: {}",
+            out.text
+        );
     }
 }
