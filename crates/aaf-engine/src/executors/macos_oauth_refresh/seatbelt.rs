@@ -472,6 +472,7 @@ pub(super) fn build_grok_refresh_profile(
          (deny file-write* (literal \"{cwd_s}\"))\n\
          (allow file-write* \
          (regex #\"^{grok_re}/auth\\.json(\\.(lock|commit\\.lock|tmp[^/]*|new[^/]*))?$\") \
+         (regex #\"^{grok_re}/\\.tmp[^/]+$\") \
          (regex #\"^{grok_re}/models_cache\\.json(\\.(lock|tmp[^/]*))?$\") \
          (regex #\"^{grok_re}/active_sessions\\.(json|lock)$\") \
          (subpath \"{grok_s}/logs\") \

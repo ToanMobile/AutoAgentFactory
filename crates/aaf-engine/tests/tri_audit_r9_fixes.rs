@@ -348,10 +348,13 @@ fn grok_host_refresh_validates_binary_clears_env_and_confines_writes() {
     let grok_canon = fs::canonicalize(&grok_dir).unwrap();
     let data_canon = fs::canonicalize(&data_dir).unwrap();
     let probe = format!(
-        "touch \"{}/auth.json.lock\" && \
-         (! echo bad >> \"{}/config.toml\" 2>/dev/null) && \
-         (! cat \"{}/receipt.key\" 2>/dev/null)",
-        grok_canon.display(),
+        "touch \"{0}/auth.json.lock\" && \
+         printf '{{}}' > \"{0}/.tmpAbCd12\" && \
+         mv \"{0}/.tmpAbCd12\" \"{0}/auth.json\" && \
+         printf 'bad' > \"{0}/.tmpBad123\" && \
+         (! mv \"{0}/.tmpBad123\" \"{0}/config.toml\" 2>/dev/null) && \
+         (! echo bad >> \"{0}/config.toml\" 2>/dev/null) && \
+         (! cat \"{1}/receipt.key\" 2>/dev/null)",
         grok_canon.display(),
         data_canon.display()
     );
