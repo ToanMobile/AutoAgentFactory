@@ -636,6 +636,7 @@ fn proof_device_pause_allows_plan_debate_while_pausing_coding_and_sets_summary()
     };
     let sum = run_with_router(&deps, None, Some(&router), Mode::Once, &hooks).unwrap();
     assert!(sum.proof_device_paused);
+    assert_eq!(sum.waiting_for_account, 0);
     assert_eq!(author.call_count(), 1, "Plan Author must run during pause");
     assert_eq!(
         challenger.call_count(),

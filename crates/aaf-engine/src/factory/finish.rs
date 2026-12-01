@@ -317,7 +317,7 @@ pub(crate) fn settle(
     match judged.verdict {
         Verdict::Clear(receipt) => {
             if deps.settings.repo.proof.required {
-                let _ = ladder::clear_proof_device_pause(&*deps.store, &deps.settings.repo_root);
+                ladder::clear_proof_device_pause(&*deps.store, &deps.settings.repo_root)?;
             }
             let needs_audit = post_audit::needs_post_gate_audit(deps, job, &receipt);
             if !(needs_audit && already_emitted_clear_gate(deps, &task.id, &receipt)) {
@@ -383,8 +383,7 @@ pub(crate) fn settle(
                 && crate::proof::classify_proof_env_block(&receipt.reasons)
                     == Some(crate::proof::ProofBlockKind::DeviceUnavailable)
             {
-                let _ =
-                    ladder::pause_proof_device(&*deps.store, &deps.settings.repo_root, deps.now());
+                ladder::pause_proof_device(&*deps.store, &deps.settings.repo_root, deps.now())?;
                 let why = crate::proof::proof_only_block_message(&receipt.reasons, true)
                     .unwrap_or_else(|| receipt.reasons.join("; "));
                 return Ok(Resolution::Retry(GateRetryKind::ProofDeviceUnavailable {

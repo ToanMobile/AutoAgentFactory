@@ -335,6 +335,75 @@ pub(crate) fn refresh_agy_now(
     macos_impl::refresh_agy_now_impl(agy_bin, env, &request.cwd, pre_run_mdat)
 }
 
+/// Runs a confined, lock-coordinated host-side `grok models` refresh when
+/// `<grok_config_dir>/auth.json` has expired/near-expiry OIDC tokens.
+/// Returns `Err(InfraFailure { kind: InfraKind::Auth, .. })` when tokens are
+/// already expired and the refresh fails so callers skip a doomed 300s run.
+pub(crate) fn preflight_grok(
+    grok_bin: &str,
+    env: &ExecEnv,
+    request: &AgentRequest,
+) -> Result<(), InfraFailure> {
+    if !request.sandbox.enabled {
+        return Ok(());
+    }
+    let Some(grok_dir) = grok_config_dir_for(request, env) else {
+        return Ok(());
+    };
+    macos_impl::preflight_grok_impl(grok_bin, env, &request.cwd, &grok_dir)
+}
+
+fn grok_config_dir_for(request: &AgentRequest, env: &ExecEnv) -> Option<std::path::PathBuf> {
+    if let Some(acc) = &request.account
+        && acc.provider == aaf_domain::account::ProviderKind::Grok
+        && !acc.config_dir.trim().is_empty()
+    {
+        return Some(std::path::PathBuf::from(&acc.config_dir));
+    }
+    env.home
+        .as_deref()
+        .filter(|h| !h.trim().is_empty())
+        .map(|h| std::path::Path::new(h).join(".grok"))
+}
+
+/// Builds the confined Seatbelt profile for host-side `grok models` OIDC refresh.
+#[cfg(target_os = "macos")]
+pub fn host_grok_refresh_profile(
+    env: &ExecEnv,
+    home: &std::path::Path,
+    task_cwd: &str,
+    empty_cwd: &std::path::Path,
+    grok_config_dir: &std::path::Path,
+) -> Option<String> {
+    seatbelt::build_grok_refresh_profile(env, home, task_cwd, empty_cwd, grok_config_dir)
+}
+
+/// Validates that a candidate `grok` binary matches the trusted host binary
+/// resolved via `PATH`/`~/.grok/bin/grok` and does not live in a forbidden dir.
+#[cfg(target_os = "macos")]
+pub fn validate_grok_refresh_bin(
+    bin: &str,
+    env: &ExecEnv,
+    home: &std::path::Path,
+    task_cwd: &str,
+) -> Option<std::path::PathBuf> {
+    seatbelt::validate_grok_host_bin(bin, env, home, task_cwd)
+}
+
+/// Builds the full confined Seatbelt command (`sandbox-exec -p ... -- <grok> models`)
+/// used for host-side Grok OIDC refresh, exposed for launch-setup testing.
+#[cfg(target_os = "macos")]
+pub fn host_grok_refresh_command(
+    bin: &std::path::Path,
+    env: &ExecEnv,
+    home: &std::path::Path,
+    task_cwd: &str,
+    empty_cwd: &std::path::Path,
+    grok_config_dir: &std::path::Path,
+) -> Option<std::process::Command> {
+    seatbelt::build_grok_refresh_cmd(bin, env, home, task_cwd, empty_cwd, grok_config_dir)
+}
+
 /// Builds the minimal Seatbelt profile used by host-side OAuth refresh:
 /// denies `data_dir`, `~/.ssh`, `~/.aws`, `~/.gnupg`, and `task_cwd` FIRST
 /// (failing closed if any path cannot be quoted), then reopens ONLY `empty_cwd`
@@ -395,5 +464,13 @@ mod macos_impl {
     }
     pub(super) fn refresh_agy_now_impl(_: &str, _: &ExecEnv, _: &str, _: Option<&str>) -> bool {
         false
+    }
+    pub(super) fn preflight_grok_impl(
+        _: &str,
+        _: &ExecEnv,
+        _: &str,
+        _: &std::path::Path,
+    ) -> Result<(), InfraFailure> {
+        Ok(())
     }
 }

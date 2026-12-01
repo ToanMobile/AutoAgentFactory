@@ -36,7 +36,6 @@ fn strip_line_suffix(loc: &str) -> &str {
 }
 
 fn path_matches_issue_context(norm: &str, iss: &ReviewIssue, hunks: &DiffHunks) -> bool {
-    let norm_lower = norm.to_ascii_lowercase();
     if hunks.keys().any(|k| {
         normalize_repo_path(k)
             .ok()
@@ -45,20 +44,19 @@ fn path_matches_issue_context(norm: &str, iss: &ReviewIssue, hunks: &DiffHunks) 
         return true;
     }
     let iss_loc_path = strip_line_suffix(&iss.location);
-    if let Ok(iss_norm) = normalize_repo_path(iss_loc_path) {
-        if iss_norm.eq_ignore_ascii_case(norm) {
-            return true;
-        }
-        // Allow citations in the same directory/module as the disputed location.
-        if let (Some((d1, _)), Some((d2, _))) = (iss_norm.rsplit_once('/'), norm.rsplit_once('/'))
-            && d1.eq_ignore_ascii_case(d2)
-        {
-            return true;
-        }
+    if let Ok(iss_norm) = normalize_repo_path(iss_loc_path)
+        && iss_norm.eq_ignore_ascii_case(norm)
+    {
+        return true;
     }
-    let desc_lower = iss.description.to_ascii_lowercase();
-    let base_lower = norm_lower.rsplit('/').next().unwrap_or(&norm_lower);
-    desc_lower.contains(&norm_lower) || (base_lower.len() >= 4 && desc_lower.contains(base_lower))
+    // Outside the diff and issue file itself, only allow a full repo-relative
+    // path (containing `/`) explicitly named in the issue description.
+    if norm.contains('/') {
+        let norm_lower = norm.to_ascii_lowercase();
+        let desc_lower = iss.description.to_ascii_lowercase();
+        return desc_lower.contains(&norm_lower);
+    }
+    false
 }
 
 fn verify_rebut_citation(
@@ -168,24 +166,49 @@ pub fn evaluate_adjudication(
     }
 }
 
+fn normalize_decision_word(raw: &str) -> String {
+    raw.trim_matches(|c: char| {
+        c.is_ascii_whitespace() || matches!(c, '.' | '!' | ',' | ';' | ':' | '"' | '\'' | '*' | '`')
+    })
+    .to_ascii_lowercase()
+}
+
+fn is_word_boundary(bytes: &[u8], idx: usize) -> bool {
+    bytes
+        .get(idx)
+        .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
+}
+
 fn text_has_concur_decision(segment: &str) -> bool {
     let lower = segment.to_ascii_lowercase();
-    for key in ["\"decision\"", "decision:", "\"verdict\"", "verdict:"] {
+    let bytes = lower.as_bytes();
+    for key in ["decision", "verdict"] {
         let mut pos = 0;
-        while let Some(idx) = lower[pos..].find(key) {
-            let after = &lower[pos + idx + key.len()..];
-            let trimmed = after.trim_start_matches(|c: char| {
-                c.is_ascii_whitespace() || matches!(c, ':' | '=' | '"' | '\'')
-            });
-            if trimmed.starts_with("concur")
-                && trimmed
-                    .as_bytes()
-                    .get(6)
-                    .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
-            {
-                return true;
+        while let Some(rel) = lower[pos..].find(key) {
+            let start = pos + rel;
+            let key_end = start + key.len();
+            let before_ok = start == 0 || is_word_boundary(bytes, start - 1);
+            let after_ok = is_word_boundary(bytes, key_end);
+            if before_ok && after_ok {
+                let after = &lower[key_end..];
+                // Skip closing quotes/markdown emphasis, separator (`:` or `=`),
+                // then opening quotes/markdown emphasis before the value token.
+                let after_key_decor = after.trim_start_matches(|c: char| {
+                    c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '*' | '_' | '`')
+                });
+                if let Some(after_sep) = after_key_decor
+                    .strip_prefix(':')
+                    .or_else(|| after_key_decor.strip_prefix('='))
+                {
+                    let val = after_sep.trim_start_matches(|c: char| {
+                        c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '*' | '_' | '`')
+                    });
+                    if val.starts_with("concur") && is_word_boundary(val.as_bytes(), 6) {
+                        return true;
+                    }
+                }
             }
-            pos += idx + key.len();
+            pos = key_end;
         }
     }
     false
@@ -253,14 +276,17 @@ fn parse_own_object_verdict_fields(obj: &str) -> (Option<String>, Option<String>
         while idx < end {
             let b = bytes[idx];
             if esc {
-                out.push(b as char);
+                let ch = obj[idx..end].chars().next()?;
+                out.push(ch);
+                idx += ch.len_utf8();
                 esc = false;
+                continue;
             } else if b == b'\\' {
                 esc = true;
             } else if b == b'"' {
                 return Some((out, idx + 1));
             } else {
-                let ch = obj[idx..].chars().next()?;
+                let ch = obj[idx..end].chars().next()?;
                 out.push(ch);
                 idx += ch.len_utf8();
                 continue;
@@ -360,8 +386,8 @@ fn parse_own_object_verdict_fields(obj: &str) -> (Option<String>, Option<String>
                 issue_id = Some(val.trim().to_string());
             } else if matches!(key_lower.as_str(), "decision" | "verdict") && !val.trim().is_empty()
             {
-                let v = val.trim().to_ascii_lowercase();
-                if decision.as_deref() != Some("concur") {
+                let v = normalize_decision_word(&val);
+                if !v.is_empty() && decision.as_deref() != Some("concur") {
                     decision = Some(v);
                 }
             }

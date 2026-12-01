@@ -294,3 +294,196 @@ pub(super) fn build_host_sandbox_cmd(
         .args(args);
     Some(cmd)
 }
+
+/// Validates a host `grok` binary before running pre-flight OIDC refresh:
+/// resolves `bin` (either absolute or via `PATH`) and requires its canonical
+/// path to match the trusted `grok` binary from [`crate::executors::registry::resolve_binary_with_home`],
+/// while rejecting any binary living under `task_cwd`, temp dirs, worktrees,
+/// `data_dir`, or build caches. Blocks Tier-2 `executor_cmd` spoofing.
+pub(super) fn validate_grok_host_bin(
+    bin: &str,
+    env: &ExecEnv,
+    home: &Path,
+    task_cwd: &str,
+) -> Option<PathBuf> {
+    let desc = crate::executors::registry::find_descriptor("grok")?;
+    let path_str = lookup_env(env, "PATH").unwrap_or_default();
+    let trusted = crate::executors::registry::resolve_binary_with_home(
+        desc,
+        std::ffi::OsStr::new(&path_str),
+        Some(home),
+    )?;
+    let trusted_canon = fs::canonicalize(&trusted).ok()?;
+    let candidate = if Path::new(bin).is_absolute() {
+        PathBuf::from(bin)
+    } else if !bin.contains('/') && bin == "grok" {
+        trusted.clone()
+    } else {
+        return None;
+    };
+    let canon = fs::canonicalize(&candidate).ok()?;
+    if canon != trusted_canon || !canon.is_file() {
+        return None;
+    }
+    let mut forbidden: Vec<PathBuf> = vec![
+        home.join(".claude"),
+        home.join(".gemini"),
+        home.join(DEFAULT_WORKTREES_REL),
+        PathBuf::from("/tmp"),
+        PathBuf::from("/var/tmp"),
+        std::env::temp_dir(),
+    ];
+    for cache in BUILD_CACHE_DIRS {
+        forbidden.push(home.join(cache));
+    }
+    if let Some(d) = env.data_dir.as_deref().filter(|s| !s.trim().is_empty()) {
+        forbidden.push(PathBuf::from(d));
+    }
+    if let Some(wt_root) = env
+        .worktrees_root
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        forbidden.push(PathBuf::from(wt_root));
+    }
+    if !task_cwd.trim().is_empty() {
+        forbidden.push(PathBuf::from(task_cwd));
+    }
+    for tmp in &env.temp_dirs {
+        forbidden.push(PathBuf::from(tmp));
+    }
+    for bad in forbidden {
+        if let Ok(c_bad) = fs::canonicalize(&bad)
+            && canon.starts_with(&c_bad)
+        {
+            return None;
+        }
+    }
+    Some(canon)
+}
+
+/// Builds a minimal Seatbelt profile for host-side `grok models` OIDC refresh:
+/// denies `data_dir`, `task_cwd`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
+/// `~/.claude`, `~/.gemini`, macOS TCC personal dirs, and Grok's own
+/// hooks/plugins/rules/skills/agents; opens writes ONLY to `empty_cwd` and the
+/// exact Grok auth/cache/log targets under `grok_config_dir`.
+pub(super) fn build_grok_refresh_profile(
+    env: &ExecEnv,
+    home: &Path,
+    task_cwd: &str,
+    empty_cwd: &Path,
+    grok_config_dir: &Path,
+) -> Option<String> {
+    let (cwd_canon, cwd_s) = sbpl_clean_canon(empty_cwd)?;
+    let (grok_canon, grok_s) = sbpl_clean_canon(grok_config_dir)?;
+    let (home_canon, _) = sbpl_clean_canon(home)?;
+    if grok_canon.parent().is_none()
+        || grok_canon == home_canon
+        || home_canon.starts_with(&grok_canon)
+    {
+        return None;
+    }
+    let mut owned_denied: Vec<PathBuf> = vec![
+        home.join(".ssh"),
+        home.join(".aws"),
+        home.join(".gnupg"),
+        home.join(".kube"),
+        home.join(".claude"),
+        home.join(".claude.json"),
+        home.join(".gemini"),
+        home.join(".config/autofactory/ui-service.token"),
+        home.join(".local/share/autofactory/ui-service.token"),
+    ];
+    for tcc in MACOS_TCC_PERSONAL_DIRS {
+        owned_denied.push(home.join(tcc));
+    }
+    if let Some(d) = env.data_dir.as_deref().filter(|d| !d.trim().is_empty()) {
+        owned_denied.push(PathBuf::from(d));
+    }
+    if !task_cwd.trim().is_empty() {
+        owned_denied.push(PathBuf::from(task_cwd));
+    }
+    let mut p = String::from(
+        "(version 1)\n(allow default)\n(deny file-write*)\n\
+         (deny process-exec (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\"))\n\
+         (allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") \
+         (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") \
+         (regex #\"^/dev/fd/[0-9]+$\"))\n",
+    );
+    let mut denied_canon = Vec::with_capacity(owned_denied.len());
+    for denied in &owned_denied {
+        let (canon, s) = sbpl_clean_canon(denied)?;
+        p.push_str(&format!(
+            "(deny file-read* file-write* (subpath \"{s}\"))\n"
+        ));
+        denied_canon.push(canon);
+    }
+    if overlaps_any(&grok_canon, &denied_canon) {
+        return None;
+    }
+    if let Some(d) = env.data_dir.as_deref().filter(|d| !d.trim().is_empty())
+        && let Some((data_canon, _)) = sbpl_clean_canon(Path::new(d))
+        && cwd_canon.starts_with(&data_canon)
+    {
+        let mut ancestors = Vec::new();
+        let mut cur = cwd_canon.parent();
+        while let Some(dir) = cur {
+            if !dir.starts_with(&data_canon) {
+                break;
+            }
+            ancestors.push(dir);
+            if dir == data_canon {
+                break;
+            }
+            cur = dir.parent();
+        }
+        for dir in ancestors.into_iter().rev() {
+            if let Some((_, dir_s)) = sbpl_clean_canon(dir) {
+                p.push_str(&format!(
+                    "(allow file-read-metadata (literal \"{dir_s}\"))\n"
+                ));
+            }
+        }
+    }
+    let grok_re = sandbox::regex_escape(&grok_s);
+    p.push_str(&format!(
+        "(deny file-read* file-write* \
+         (subpath \"{grok_s}/hooks\") \
+         (subpath \"{grok_s}/hooks-paths\") \
+         (subpath \"{grok_s}/installed-plugins\") \
+         (subpath \"{grok_s}/rules\") \
+         (subpath \"{grok_s}/skills\") \
+         (subpath \"{grok_s}/agents\"))\n\
+         (allow file-read* file-write* (subpath \"{cwd_s}\"))\n\
+         (deny file-write* (literal \"{cwd_s}\"))\n\
+         (allow file-write* \
+         (regex #\"^{grok_re}/auth\\.json(\\.(lock|commit\\.lock|tmp[^/]*|new[^/]*))?$\") \
+         (regex #\"^{grok_re}/models_cache\\.json(\\.(lock|tmp[^/]*))?$\") \
+         (regex #\"^{grok_re}/active_sessions\\.(json|lock)$\") \
+         (subpath \"{grok_s}/logs\") \
+         (subpath \"{grok_s}/sessions\"))\n"
+    ));
+    Some(p)
+}
+
+pub(super) fn build_grok_refresh_cmd(
+    bin: &Path,
+    env: &ExecEnv,
+    home: &Path,
+    task_cwd: &str,
+    empty_cwd: &Path,
+    grok_config_dir: &Path,
+) -> Option<Command> {
+    let profile = build_grok_refresh_profile(env, home, task_cwd, empty_cwd, grok_config_dir)?;
+    let mut cmd = Command::new(SANDBOX_EXEC);
+    apply_clean_host_env(&mut cmd, env, empty_cwd, home);
+    cmd.env("GROK_HOME", grok_config_dir)
+        .current_dir(empty_cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .args(["-p", &profile, "--"])
+        .arg(bin)
+        .arg("models");
+    Some(cmd)
+}
