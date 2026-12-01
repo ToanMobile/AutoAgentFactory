@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::host::{
     CrossProcessLock, EmptyTempDir, FAILED_ATTEMPT_BACKOFF_SECS, REACTIVE_LOCK_TIMEOUT, Stamp,
-    matches_real_host_home, now_secs,
+    in_noop_cooldown, matches_real_host_home, now_secs,
 };
 use super::{ExecEnv, sha256_prefix_hex};
 use crate::process::run_with_timeout;
@@ -20,10 +20,6 @@ const GROK_REFRESH_TIMEOUT: Duration = Duration::from_secs(25);
 /// retries (15s -> 30s -> 60s) actually retry once connectivity recovers, while
 /// `Stamp::ErrAuth` keeps the full 5-minute `FAILED_ATTEMPT_BACKOFF_SECS`.
 pub(super) const GROK_NET_BACKOFF_SECS: i64 = 15;
-/// Cooldown after a no-op refresh ping on a still-valid near-expiry token so
-/// consecutive runs inside the skew window do not repeat redundant LLM pings.
-/// Bypassed immediately once `auth.json` actually expires.
-pub(super) const GROK_NOOP_COOLDOWN_SECS: i64 = 120;
 
 /// Classifies the result of running the confined host-side `grok` zero-tools
 /// 1-turn OIDC refresh ping.
@@ -80,13 +76,6 @@ fn active_backoff(stamp: Option<Stamp>, now: i64) -> Option<InfraKind> {
         }
         _ => None,
     }
-}
-
-fn in_noop_cooldown(stamp: Option<Stamp>, now: i64) -> bool {
-    matches!(
-        stamp,
-        Some(Stamp::Noop(ts)) if now.saturating_sub(ts) < GROK_NOOP_COOLDOWN_SECS
-    )
 }
 
 fn run_grok_refresh_ping(

@@ -31,7 +31,9 @@ use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
 use aaf_engine::config::{self, ConfigInputs, ConfigOverlay};
 use aaf_engine::db::Db;
 use aaf_engine::factory::adapters::WebhookNotifier;
-use aaf_engine::factory::stage_router::is_tier_s_lightweight_plan;
+use aaf_engine::factory::stage_router::{
+    is_tier_s_lightweight_plan, is_tier_s_lightweight_plan_for_repo,
+};
 use aaf_engine::factory::{
     AccountPool, Deps, GateRunner, GitOps, Grant, Hooks, Integration, Mode, Settings, StageRouter,
     StageTarget, run_with_router,
@@ -421,6 +423,99 @@ fn tiered_challenger_resolution_uses_1_for_tier_s_and_all_for_tier_m_l_and_p0_p1
             .unwrap();
         assert_eq!(resolved.len(), 2);
     }
+
+    // P2 Tier-S plan adding 1 prod file + 1 BRAND-NEW test file (absent on disk)
+    // qualifies for lightweight 1-challenger debate against repo_root, whereas
+    // modifying an EXISTING test file or touching security/config paths keeps 2 challengers.
+    let repo_dir = TempDir::new().unwrap();
+    fs::create_dir_all(repo_dir.path().join("src")).unwrap();
+    fs::create_dir_all(repo_dir.path().join("test")).unwrap();
+    fs::write(
+        repo_dir.path().join("src/slug.js"),
+        "export function slugify() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo_dir.path().join("test/existing.test.js"),
+        "// existing\n",
+    )
+    .unwrap();
+
+    let p2_new_test = mk_task(
+        "t-new-test",
+        repo_dir.path().to_str().unwrap(),
+        Priority::P2,
+        &["src/slug.js", "test/slug-options.test.js"],
+        &["AC-1"],
+    );
+    let plan_new_test = mk_plan(
+        "S",
+        &[("src/slug.js", false), ("test/slug-options.test.js", false)],
+        "test/slug-options.test.js",
+    );
+    assert!(is_tier_s_lightweight_plan_for_repo(
+        &p2_new_test,
+        Some(&plan_new_test),
+        &cfg,
+        Some(repo_dir.path()),
+    ));
+    let resolved_new_test = router
+        .resolve_plan_challengers_for_repo(
+            &p2_new_test,
+            Some(&plan_new_test),
+            &cfg,
+            false,
+            Some(repo_dir.path()),
+        )
+        .unwrap();
+    assert_eq!(resolved_new_test.len(), 1);
+    assert_eq!(resolved_new_test[0].0, "antigravity");
+
+    // Existing test file on disk -> fail closed (2 challengers).
+    let p2_existing_test = mk_task(
+        "t-existing-test",
+        repo_dir.path().to_str().unwrap(),
+        Priority::P2,
+        &["src/slug.js", "test/existing.test.js"],
+        &["AC-1"],
+    );
+    let plan_existing_test = mk_plan(
+        "S",
+        &[("src/slug.js", false), ("test/existing.test.js", false)],
+        "test/existing.test.js",
+    );
+    assert!(!is_tier_s_lightweight_plan_for_repo(
+        &p2_existing_test,
+        Some(&plan_existing_test),
+        &cfg,
+        Some(repo_dir.path()),
+    ));
+    assert_eq!(
+        router
+            .resolve_plan_challengers_for_repo(
+                &p2_existing_test,
+                Some(&plan_existing_test),
+                &cfg,
+                false,
+                Some(repo_dir.path()),
+            )
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Brand-new test file with high-risk security keyword (`auth`) -> still 2 challengers!
+    let plan_auth_test = mk_plan(
+        "S",
+        &[("src/slug.js", false), ("test/auth.test.js", false)],
+        "test/auth.test.js",
+    );
+    assert!(!is_tier_s_lightweight_plan_for_repo(
+        &p2_new_test,
+        Some(&plan_auth_test),
+        &cfg,
+        Some(repo_dir.path()),
+    ));
 }
 
 #[test]

@@ -56,6 +56,11 @@ const AGY_REFRESH_INTERVAL_SECS: i64 = 40 * 60;
 /// stall every worker run.
 pub(super) const FAILED_ATTEMPT_BACKOFF_SECS: i64 = 5 * 60;
 
+/// Cooldown after a no-op refresh ping on a still-valid near-expiry token so
+/// consecutive runs inside the refresh lead window do not repeat paid pings.
+/// Bypassed immediately once the token actually expires.
+pub(super) const NOOP_COOLDOWN_SECS: i64 = 120;
+
 /// Shorter backoff on reactive refresh after a failed host attempt so N
 /// concurrent workers never stampede on a revoked token or outage.
 const REACTIVE_ERR_BACKOFF_SECS: i64 = 60;
@@ -315,18 +320,33 @@ fn read_agy_keychain_mdat() -> Option<String> {
         .map(|line| line.trim().to_string())
 }
 
+pub(super) fn in_noop_cooldown(stamp: Option<Stamp>, now: i64) -> bool {
+    matches!(
+        stamp,
+        Some(Stamp::Noop(ts)) if now.saturating_sub(ts) < NOOP_COOLDOWN_SECS
+    )
+}
+
+/// Parses billed `(tokens_in, tokens_out)` from `claude -p --output-format json`
+/// host refresh ping stdout using the production Claude stream parser.
+pub fn parse_claude_ping_usage(stdout: &[u8]) -> (u64, u64) {
+    let text = String::from_utf8_lossy(stdout);
+    let summary = crate::executors::claude::parse_stream(&text);
+    (summary.tokens_in, summary.tokens_out)
+}
+
 fn run_claude_host_ping(
     claude_bin: &str,
     env: &ExecEnv,
     home: &Path,
     task_cwd: &str,
     config_dir: Option<&str>,
-) -> bool {
+) -> (bool, (u64, u64)) {
     if !validate_host_bin(claude_bin, env, home, task_cwd, config_dir) {
-        return false;
+        return (false, (0, 0));
     }
     let Some(tmp) = EmptyTempDir::new(env) else {
-        return false;
+        return (false, (0, 0));
     };
     let cfg_path = config_dir
         .filter(|s| !s.trim().is_empty())
@@ -351,6 +371,8 @@ fn run_claude_host_ping(
             "--permission-mode",
             "plan",
             "--no-session-persistence",
+            "--output-format",
+            "json",
             "Reply OK",
         ],
         env,
@@ -359,7 +381,7 @@ fn run_claude_host_ping(
         tmp.path(),
         Some(&cfg_path),
     ) else {
-        return false;
+        return (false, (0, 0));
     };
     cmd.env("CLAUDE_CODE_SAFE_MODE", "1")
         .env("DISABLE_AUTOUPDATER", "1")
@@ -367,9 +389,75 @@ fn run_claude_host_ping(
     if let Some(dir) = config_dir.filter(|s| !s.trim().is_empty()) {
         cmd.env("CLAUDE_CONFIG_DIR", dir);
     }
-    run_with_timeout(cmd, CLAUDE_REFRESH_TIMEOUT, false)
-        .ok()
-        .is_some_and(|fin| fin.status.is_some_and(|st| st.success()))
+    match run_with_timeout(cmd, CLAUDE_REFRESH_TIMEOUT, true) {
+        Ok(fin) => {
+            let ok = fin.status.is_some_and(|st| st.success());
+            let tokens = parse_claude_ping_usage(&fin.stdout);
+            (ok, tokens)
+        }
+        Err(_) => (false, (0, 0)),
+    }
+}
+
+pub(super) fn preflight_claude_with_usage<R, P>(
+    service: &str,
+    env: &ExecEnv,
+    now_ms_fn: &dyn Fn() -> i64,
+    mut read_expiry: R,
+    mut run_ping: P,
+) -> (Option<i64>, (u64, u64))
+where
+    R: FnMut() -> Option<(i64, bool)>,
+    P: FnMut() -> (bool, (u64, u64)),
+{
+    let Some((expires_at, has_refresh)) = read_expiry() else {
+        return (None, (0, 0));
+    };
+    let now_m = now_ms_fn();
+    if !has_refresh || expires_at > now_m.saturating_add(CLAUDE_REFRESH_LEAD_MS) {
+        return (Some(expires_at), (0, 0));
+    }
+    let lock_name = format!("claude-{}.lock", sha256_prefix_hex(service, 8));
+    let Some(mut lock) =
+        CrossProcessLock::acquire_with_timeout(env, &lock_name, REACTIVE_LOCK_TIMEOUT)
+    else {
+        return (Some(expires_at), (0, 0));
+    };
+    let now_m = now_ms_fn();
+    let now_s = now_m / 1000;
+    let stamp = lock.read_stamp();
+    if let Some(Stamp::Err(ts)) = stamp
+        && now_s.saturating_sub(ts) < FAILED_ATTEMPT_BACKOFF_SECS
+    {
+        return (Some(expires_at), (0, 0));
+    }
+    let before_pair = read_expiry();
+    let before = before_pair.map(|(e, _)| e);
+    if before.is_some_and(|e| e > now_m.saturating_add(CLAUDE_REFRESH_LEAD_MS)) {
+        return (before, (0, 0));
+    }
+    let already_expired = before.is_some_and(|e| e <= now_m);
+    if !already_expired && in_noop_cooldown(stamp, now_s) {
+        return (before, (0, 0));
+    }
+    let (ping_ok, tokens) = run_ping();
+    let after_pair = read_expiry();
+    let after = after_pair.map(|(e, _)| e);
+    let after_now_m = now_ms_fn();
+    let after_now_s = after_now_m / 1000;
+    let still_valid =
+        after.is_some_and(|e| e > after_now_m.saturating_add(CLAUDE_REFRESH_MIN_VALID_MS));
+    let refreshed = still_valid && before.is_none_or(|b| after.is_some_and(|e| e > b));
+    if refreshed {
+        lock.write_stamp(Stamp::Ok(after_now_s));
+    } else if ping_ok && still_valid {
+        // Record a short no-op cooldown so consecutive runs while still valid
+        // do not repeat paid haiku pings; bypassed immediately upon expiry.
+        lock.write_stamp(Stamp::Noop(after_now_s));
+    } else {
+        lock.write_stamp(Stamp::Err(after_now_s));
+    }
+    (after, tokens)
 }
 
 pub(super) fn read_claude_oauth_expiry_for_dir(config_dir: Option<&str>) -> Option<i64> {
@@ -401,50 +489,35 @@ pub(super) fn preflight_claude_impl(
     env: &ExecEnv,
     task_cwd: &str,
     config_dir: Option<&str>,
-) -> Option<i64> {
-    let home = matches_real_host_home(env)?;
+) -> (Option<i64>, (u64, u64)) {
+    let Some(home) = matches_real_host_home(env) else {
+        return (None, (0, 0));
+    };
     if config_dir.is_none() && !home.join(".claude").is_dir() {
-        return None;
+        return (None, (0, 0));
     }
     let service = claude_keychain_service(config_dir);
-    let (expires_at, has_refresh) = read_claude_expiry_ms(env, &service)?;
-    update_expiry_cache(&service, has_refresh.then_some(expires_at));
-    if !has_refresh || expires_at > now_ms().saturating_add(CLAUDE_REFRESH_LEAD_MS) {
-        return Some(expires_at);
+    let mut pinged = false;
+    let (after, tokens) = preflight_claude_with_usage(
+        &service,
+        env,
+        &now_ms,
+        || {
+            let pair = read_claude_expiry_ms(env, &service);
+            update_expiry_cache(&service, pair.and_then(|(e, r)| r.then_some(e)));
+            pair
+        },
+        || {
+            pinged = true;
+            let res = run_claude_host_ping(claude_bin, env, &home, task_cwd, config_dir);
+            invalidate_expiry_cache(&service);
+            res
+        },
+    );
+    if !pinged && after.is_none() {
+        update_expiry_cache(&service, None);
     }
-    let lock_name = format!("claude-{}.lock", sha256_prefix_hex(&service, 8));
-    let Some(mut lock) =
-        CrossProcessLock::acquire_with_timeout(env, &lock_name, REACTIVE_LOCK_TIMEOUT)
-    else {
-        return Some(expires_at);
-    };
-    if let Some(Stamp::Err(ts)) = lock.read_stamp()
-        && now_secs().saturating_sub(ts) < FAILED_ATTEMPT_BACKOFF_SECS
-    {
-        return Some(expires_at);
-    }
-    let before_pair = read_claude_expiry_ms(env, &service);
-    let before = before_pair.map(|(e, _)| e);
-    if before.is_some_and(|e| e > now_ms().saturating_add(CLAUDE_REFRESH_LEAD_MS)) {
-        update_expiry_cache(&service, before_pair.and_then(|(e, r)| r.then_some(e)));
-        return before;
-    }
-    let ping_ok = run_claude_host_ping(claude_bin, env, &home, task_cwd, config_dir);
-    invalidate_expiry_cache(&service);
-    let after_pair = read_claude_expiry_ms(env, &service);
-    let after = after_pair.map(|(e, _)| e);
-    update_expiry_cache(&service, after_pair.and_then(|(e, r)| r.then_some(e)));
-    let now = now_ms();
-    let still_valid = after.is_some_and(|e| e > now.saturating_add(CLAUDE_REFRESH_MIN_VALID_MS));
-    let refreshed = still_valid && before.is_none_or(|b| after.is_some_and(|e| e > b));
-    if refreshed {
-        lock.write_stamp(Stamp::Ok(now_secs()));
-    } else if !(ping_ok && still_valid) {
-        // Avoid poisoning preflight with a 5m Err backoff when Claude CLI exited 0
-        // on a still-valid token whose own refresh threshold had not been crossed yet.
-        lock.write_stamp(Stamp::Err(now_secs()));
-    }
-    after
+    (after, tokens)
 }
 
 pub(super) fn refresh_claude_now_impl(
@@ -453,16 +526,16 @@ pub(super) fn refresh_claude_now_impl(
     task_cwd: &str,
     config_dir: Option<&str>,
     pre_run_expiry_ms: Option<i64>,
-) -> bool {
+) -> (bool, (u64, u64)) {
     let Some(home) = matches_real_host_home(env) else {
-        return false;
+        return (false, (0, 0));
     };
     let service = claude_keychain_service(config_dir);
     let lock_name = format!("claude-{}.lock", sha256_prefix_hex(&service, 8));
     let Some(mut lock) =
         CrossProcessLock::acquire_with_timeout(env, &lock_name, REACTIVE_LOCK_TIMEOUT)
     else {
-        return false;
+        return (false, (0, 0));
     };
     let current = read_claude_expiry_ms(env, &service);
     let lead_cut = now_ms().saturating_add(CLAUDE_REFRESH_LEAD_MS);
@@ -471,17 +544,17 @@ pub(super) fn refresh_claude_now_impl(
     {
         update_expiry_cache(&service, Some(exp));
         // Only treat as recovered if a peer strictly advanced expiry since pre-run.
-        return pre_run_expiry_ms.is_some_and(|before| exp > before);
+        return (pre_run_expiry_ms.is_some_and(|before| exp > before), (0, 0));
     }
     if let Some(Stamp::Err(ts)) = lock.read_stamp()
         && now_secs().saturating_sub(ts) < REACTIVE_ERR_BACKOFF_SECS
     {
-        return false;
+        return (false, (0, 0));
     }
     let baseline = pre_run_expiry_ms.or_else(|| current.map(|(e, _)| e));
     // Re-read Keychain regardless of ping exit code: Claude may have saved the
     // refreshed token before a subsequent inference call failed.
-    let _ = run_claude_host_ping(claude_bin, env, &home, task_cwd, config_dir);
+    let (_ping_ok, tokens) = run_claude_host_ping(claude_bin, env, &home, task_cwd, config_dir);
     invalidate_expiry_cache(&service);
     let after = read_claude_expiry_ms(env, &service);
     update_expiry_cache(&service, after.and_then(|(e, r)| r.then_some(e)));
@@ -494,7 +567,7 @@ pub(super) fn refresh_claude_now_impl(
     } else {
         Stamp::Err(now_secs())
     });
-    refreshed
+    (refreshed, tokens)
 }
 
 fn is_real_agy_keychain_env(env: &ExecEnv) -> Option<(PathBuf, String)> {

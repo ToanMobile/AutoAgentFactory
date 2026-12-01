@@ -116,6 +116,14 @@ fn adjudication_handles_non_ascii_paths_trailing_period_and_rejects_collisions()
         "Guard lives in src/b/helper.rs\u{FE0F} only",
         "Guard lives in src/b/helper.rs\u{00AD} only",
         "Guard lives in src/b/helper.rs\u{200B} only",
+        "Guard lives in src/b/helper.rs\u{09CD} only",
+        "Guard lives in src/b/helper.rs\u{0A4D} only",
+        "Guard lives in src/b/helper.rs\u{0BCD} only",
+        "Guard lives in src/b/helper.rs\u{0D4D} only",
+        "Guard lives in src/b/helper.rs\u{2066} only",
+        "Guard lives in src/b/helper.rs\u{2067} only",
+        "Guard lives in src/b/helper.rs\u{2068} only",
+        "Guard lives in src/b/helper.rs\u{2069} only",
     ] {
         let iss = sample_issue("I3", "src/other.rs:1", desc);
         let rebut =
@@ -127,6 +135,24 @@ fn adjudication_handles_non_ascii_paths_trailing_period_and_rejects_collisions()
             "collision must fail closed for desc={desc:?}"
         );
         assert!(res.dropped_p1_issues.is_empty());
+    }
+
+    // Valid prose delimiters around the exact path still allow grounded rebuttals.
+    for valid_desc in [
+        "Guard lives in (src/b/helper.rs) already",
+        "Guard lives in `src/b/helper.rs` already",
+        "Guard lives in “src/b/helper.rs” already",
+        "Guard lives in src/b/helper.rs — verified",
+    ] {
+        let iss = sample_issue("I4", "src/other.rs:1", valid_desc);
+        let rebut =
+            r#"{"verdicts":[{"issue_id":"I4","decision":"REBUT","evidence":"src/b/helper.rs:1"}]}"#;
+        let res = evaluate_adjudication(rebut, &[iss], "", tmp.path());
+        assert!(
+            res.surviving_issues.is_empty(),
+            "valid delimiter must allow rebuttal for {valid_desc:?}"
+        );
+        assert_eq!(res.dropped_p1_issues.len(), 1);
     }
 }
 
@@ -619,4 +645,76 @@ exit 1
         auth_status.infra.as_ref().map(|i| i.kind),
         Some(InfraKind::Auth)
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn claude_host_refresh_meters_usage_and_applies_noop_cooldown_bypassed_on_expiry() {
+    use aaf_engine::executors::macos_oauth_refresh::{
+        parse_claude_ping_usage, preflight_claude_with_usage_runner,
+    };
+
+    // 1. Live `claude -p --model haiku ... --output-format json "Reply OK"` usage shape.
+    let ping_stdout = br#"{"type":"result","subtype":"success","is_error":false,"result":"OK","usage":{"input_tokens":2,"cache_creation_input_tokens":5876,"cache_read_input_tokens":649,"output_tokens":203}}"#;
+    assert_eq!(parse_claude_ping_usage(ping_stdout), (5878, 203));
+
+    // 2. Near-expiry still-valid token runs ping once, returns usage, and writes Stamp::Noop
+    // (skipping redundant pings for 120s while unexpired, bypassed immediately on expiry).
+    let tmp = TempDir::new().unwrap();
+    let env = ExecEnv {
+        data_dir: Some(tmp.path().join("data").to_string_lossy().into_owned()),
+        ..ExecEnv::default()
+    };
+    let expiry_cell = Cell::new(1_800_000_200_000_i64); // 200s ahead of base (within 4m lead)
+    let now_cell = Cell::new(1_800_000_000_000_i64);
+    let calls = Cell::new(0usize);
+
+    let (exp1, tok1) = preflight_claude_with_usage_runner(
+        "Claude Code-credentials-test",
+        &env,
+        &|| now_cell.get(),
+        || Some((expiry_cell.get(), true)),
+        || {
+            calls.set(calls.get() + 1);
+            (true, (5878, 203))
+        },
+    );
+    assert_eq!(exp1, Some(1_800_000_200_000));
+    assert_eq!(tok1, (5878, 203));
+    assert_eq!(calls.get(), 1);
+
+    // 30s later (still unexpired, inside 120s Stamp::Noop cooldown): skips paid ping!
+    now_cell.set(1_800_000_030_000);
+    let (exp2, tok2) = preflight_claude_with_usage_runner(
+        "Claude Code-credentials-test",
+        &env,
+        &|| now_cell.get(),
+        || Some((expiry_cell.get(), true)),
+        || {
+            calls.set(calls.get() + 1);
+            (true, (5878, 203))
+        },
+    );
+    assert_eq!(exp2, Some(1_800_000_200_000));
+    assert_eq!(tok2, (0, 0));
+    assert_eq!(calls.get(), 1);
+
+    // Token now expired (`expiry <= now`, even though only 90s elapsed since Stamp::Noop!):
+    // Stamp::Noop MUST be bypassed immediately, rotating expiry and returning ping tokens.
+    expiry_cell.set(1_800_000_080_000);
+    now_cell.set(1_800_000_090_000);
+    let (exp3, tok3) = preflight_claude_with_usage_runner(
+        "Claude Code-credentials-test",
+        &env,
+        &|| now_cell.get(),
+        || Some((expiry_cell.get(), true)),
+        || {
+            calls.set(calls.get() + 1);
+            expiry_cell.set(1_800_028_800_000); // rotated +8h
+            (true, (6100, 180))
+        },
+    );
+    assert_eq!(exp3, Some(1_800_028_800_000));
+    assert_eq!(tok3, (6100, 180));
+    assert_eq!(calls.get(), 2);
 }
