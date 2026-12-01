@@ -652,6 +652,7 @@ exit 1
 fn claude_host_refresh_meters_usage_and_applies_noop_cooldown_bypassed_on_expiry() {
     use aaf_engine::executors::macos_oauth_refresh::{
         parse_claude_ping_usage, preflight_claude_with_usage_runner,
+        refresh_claude_now_with_usage_runner,
     };
 
     // 1. Live `claude -p --model haiku ... --output-format json "Reply OK"` usage shape.
@@ -717,4 +718,37 @@ fn claude_host_refresh_meters_usage_and_applies_noop_cooldown_bypassed_on_expiry
     assert_eq!(exp3, Some(1_800_028_800_000));
     assert_eq!(tok3, (6100, 180));
     assert_eq!(calls.get(), 2);
+
+    // 3. Grok R13 P2-1: reactive ping succeeding on a still-valid token without
+    // advancing expiry writes Stamp::Noop (not Stamp::Err), and an already-expired
+    // token bypasses prior preflight Stamp::Err backoff immediately.
+    let reactive_exp = Cell::new(1_800_000_200_000_i64);
+    let reactive_now = Cell::new(1_800_000_000_000_i64);
+    let (rec, rtok) = refresh_claude_now_with_usage_runner(
+        "Claude Code-credentials-reactive-noop",
+        &env,
+        Some(1_800_000_200_000),
+        &|| reactive_now.get(),
+        || Some((reactive_exp.get(), true)),
+        || (true, (1000, 50)),
+    );
+    assert!(!rec);
+    assert_eq!(rtok, (1000, 50));
+    // 10s later token actually expires: preflight MUST run immediately (not blocked by Err).
+    reactive_exp.set(1_800_000_005_000);
+    reactive_now.set(1_800_000_010_000);
+    let exp_calls = Cell::new(0usize);
+    let (exp_after, _) = preflight_claude_with_usage_runner(
+        "Claude Code-credentials-reactive-noop",
+        &env,
+        &|| reactive_now.get(),
+        || Some((reactive_exp.get(), true)),
+        || {
+            exp_calls.set(exp_calls.get() + 1);
+            reactive_exp.set(1_800_028_800_000);
+            (true, (2000, 60))
+        },
+    );
+    assert_eq!(exp_calls.get(), 1);
+    assert_eq!(exp_after, Some(1_800_028_800_000));
 }

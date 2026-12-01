@@ -405,7 +405,20 @@ impl StageRouter {
         plan: Option<&PlanContract>,
         cfg: &RepoConfig,
     ) -> (&StageTarget, TaskTier, bool) {
-        let tier = classify_tier(task, plan, cfg);
+        self.resolve_implementer_for_repo(task, plan, cfg, None)
+    }
+
+    /// Like [`resolve_implementer`], resolving `classify_tier_for_repo` against
+    /// `repo_root` so Tier-S plans adding a brand-new test file are consistent
+    /// between plan-debate routing and implementer escalation.
+    pub fn resolve_implementer_for_repo(
+        &self,
+        task: &Task,
+        plan: Option<&PlanContract>,
+        cfg: &RepoConfig,
+        repo_root: Option<&Path>,
+    ) -> (&StageTarget, TaskTier, bool) {
+        let tier = classify_tier_for_repo(task, plan, cfg, repo_root);
         let reworks = rework_count(task);
         let threshold = cfg.pipeline.escalate_implementer_after_reworks;
         let use_escalated = tier == TaskTier::L || reworks >= threshold;
@@ -647,24 +660,44 @@ pub fn is_tier_s_lightweight_plan_for_repo(
                 && task.spec.acceptance.len() <= 2
                 && task.scope_paths.len() <= 2
                 && p.files_to_change.len() <= 2
-                && !p
-                    .files_to_change
-                    .iter()
-                    .any(|f| is_high_risk_plan_path(&f.path, &cfg.gate.head_lock_globs, repo_root)))
+                && !p.files_to_change.iter().any(|f| {
+                    is_high_risk_plan_path(
+                        &f.path,
+                        &cfg.gate.head_lock_globs,
+                        repo_root,
+                        &cfg.gate.base_ref,
+                    )
+                }))
     })
 }
 
 /// Deterministically classifies `task` into `TaskTier::{S, M, L}` (§D.3.2).
 pub fn classify_tier(task: &Task, plan: Option<&PlanContract>, cfg: &RepoConfig) -> TaskTier {
+    classify_tier_for_repo(task, plan, cfg, None)
+}
+
+/// Like [`classify_tier`], exempting pure brand-new test files absent from the
+/// repository's git base tree so implementer tiering matches lightweight debate.
+pub fn classify_tier_for_repo(
+    task: &Task,
+    plan: Option<&PlanContract>,
+    cfg: &RepoConfig,
+    repo_root: Option<&Path>,
+) -> TaskTier {
     if is_tier_s_skip_debate(task, cfg) && plan.is_none() {
         return TaskTier::S;
     }
     let plan_high_risk = plan.is_some_and(|p| {
         p.tier_assessment.trim().eq_ignore_ascii_case("L")
             || p.files_to_change.len() > 5
-            || p.files_to_change
-                .iter()
-                .any(|f| is_high_risk_path(&f.path, &cfg.gate.head_lock_globs))
+            || p.files_to_change.iter().any(|f| {
+                is_high_risk_plan_path(
+                    &f.path,
+                    &cfg.gate.head_lock_globs,
+                    repo_root,
+                    &cfg.gate.base_ref,
+                )
+            })
     });
     if task.priority == Priority::P0 || plan_high_risk {
         TaskTier::L
@@ -676,49 +709,62 @@ pub fn classify_tier(task: &Task, plan: Option<&PlanContract>, cfg: &RepoConfig)
 /// True when `norm_path` matches a head-lock/agent-config glob, invalid path,
 /// or high-risk security/concurrency keyword.
 pub fn is_high_risk_path(norm_path: &str, head_lock_globs: &[String]) -> bool {
-    is_high_risk_plan_path(norm_path, head_lock_globs, None)
+    is_high_risk_plan_path(norm_path, head_lock_globs, None, "auto")
+}
+
+/// True ONLY when `rel_path` is proven absent from the git base tree (failing
+/// closed on git errors); falls back to `symlink_metadata` on non-git fixtures.
+fn is_absent_from_base_tree(root: &Path, base_ref: &str, rel_path: &str) -> bool {
+    if root.join(".git").exists() {
+        let Ok(base) = crate::factory::resolve_base(root, base_ref) else {
+            return false;
+        };
+        let sp = base.start_point();
+        let args = ["ls-tree", "--name-only", sp.as_str(), "--", rel_path];
+        return crate::git::cmd::git(root, &args).is_ok_and(|out| out.trim().is_empty());
+    }
+    std::fs::symlink_metadata(root.join(rel_path)).is_err()
 }
 
 fn is_high_risk_plan_path(
     norm_path: &str,
     head_lock_globs: &[String],
     repo_root: Option<&Path>,
+    base_ref: &str,
 ) -> bool {
     let Ok(cleaned) = normalize_repo_path(norm_path) else {
         return true;
     };
-    let mut non_test_builder = GlobSetBuilder::new();
-    let mut test_builder = GlobSetBuilder::new();
+    let (mut non_test, mut test_only) = (GlobSetBuilder::new(), GlobSetBuilder::new());
     for g in head_lock_globs
         .iter()
         .map(String::as_str)
         .chain(AGENT_CONFIG_GLOBS.iter().copied())
     {
-        let is_test_glob = TEST_FILE_GLOBS.contains(&g);
+        let is_test = TEST_FILE_GLOBS.contains(&g);
         let Ok(compiled) = GlobBuilder::new(g)
             .literal_separator(true)
-            .case_insensitive(!is_test_glob)
+            .case_insensitive(!is_test)
             .build()
         else {
             return true;
         };
-        if is_test_glob {
-            test_builder.add(compiled);
+        if is_test {
+            test_only.add(compiled);
         } else {
-            non_test_builder.add(compiled);
+            non_test.add(compiled);
         }
     }
-    let (Ok(non_test_set), Ok(test_set)) = (non_test_builder.build(), test_builder.build()) else {
+    let (Ok(non_test_set), Ok(test_set)) = (non_test.build(), test_only.build()) else {
         return true;
     };
     if non_test_set.is_match(&cleaned) {
         return true;
     }
-    if test_set.is_match(&cleaned) {
-        let is_brand_new_test = repo_root.is_some_and(|root| !root.join(&cleaned).exists());
-        if !is_brand_new_test {
-            return true;
-        }
+    if test_set.is_match(&cleaned)
+        && !repo_root.is_some_and(|root| is_absent_from_base_tree(root, base_ref, &cleaned))
+    {
+        return true;
     }
     let lower = cleaned.to_ascii_lowercase();
     HIGH_RISK_KEYWORDS.iter().any(|kw| lower.contains(kw))

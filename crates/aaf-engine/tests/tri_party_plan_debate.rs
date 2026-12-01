@@ -32,7 +32,7 @@ use aaf_engine::config::{self, ConfigInputs, ConfigOverlay};
 use aaf_engine::db::Db;
 use aaf_engine::factory::adapters::WebhookNotifier;
 use aaf_engine::factory::stage_router::{
-    is_tier_s_lightweight_plan, is_tier_s_lightweight_plan_for_repo,
+    classify_tier_for_repo, is_tier_s_lightweight_plan, is_tier_s_lightweight_plan_for_repo,
 };
 use aaf_engine::factory::{
     AccountPool, Deps, GateRunner, GitOps, Grant, Hooks, Integration, Mode, Settings, StageRouter,
@@ -516,6 +516,105 @@ fn tiered_challenger_resolution_uses_1_for_tier_s_and_all_for_tier_m_l_and_p0_p1
         &cfg,
         Some(repo_dir.path()),
     ));
+
+    // Claude R13 P2-1 & P2-2: classify_tier_for_repo agrees with lightweight debate
+    // (does NOT escalate a Tier-S new-test plan to TaskTier::L), AND in a real git
+    // repo a tracked base test file deleted locally is STILL treated as existing!
+    assert_eq!(
+        classify_tier_for_repo(
+            &p2_new_test,
+            Some(&plan_new_test),
+            &cfg,
+            Some(repo_dir.path())
+        ),
+        aaf_domain::pipeline::TaskTier::M
+    );
+    assert_eq!(
+        classify_tier_for_repo(
+            &p2_existing_test,
+            Some(&plan_existing_test),
+            &cfg,
+            Some(repo_dir.path())
+        ),
+        aaf_domain::pipeline::TaskTier::L
+    );
+
+    let git_dir = TempDir::new().unwrap();
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(git_dir.path())
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    fs::create_dir_all(git_dir.path().join("src")).unwrap();
+    fs::create_dir_all(git_dir.path().join("test")).unwrap();
+    fs::write(git_dir.path().join("src/a.js"), "export const a = 1;\n").unwrap();
+    fs::write(git_dir.path().join("test/tracked.test.js"), "// base\n").unwrap();
+    run_git(&["init", "--quiet", "-b", "main"]);
+    run_git(&["config", "user.name", "aaf"]);
+    run_git(&["config", "user.email", "aaf@example.invalid"]);
+    run_git(&["config", "commit.gpgsign", "false"]);
+    run_git(&["add", "-A"]);
+    run_git(&["commit", "--quiet", "-m", "init"]);
+    // Delete tracked test locally in working tree — still present in base tree!
+    fs::remove_file(git_dir.path().join("test/tracked.test.js")).unwrap();
+
+    let p2_tracked_deleted = mk_task(
+        "t-tracked-del",
+        git_dir.path().to_str().unwrap(),
+        Priority::P2,
+        &["src/a.js", "test/tracked.test.js"],
+        &["AC-1"],
+    );
+    let plan_tracked_del = mk_plan(
+        "S",
+        &[("src/a.js", false), ("test/tracked.test.js", false)],
+        "test/tracked.test.js",
+    );
+    assert!(!is_tier_s_lightweight_plan_for_repo(
+        &p2_tracked_deleted,
+        Some(&plan_tracked_del),
+        &cfg,
+        Some(git_dir.path()),
+    ));
+    assert_eq!(
+        classify_tier_for_repo(
+            &p2_tracked_deleted,
+            Some(&plan_tracked_del),
+            &cfg,
+            Some(git_dir.path())
+        ),
+        aaf_domain::pipeline::TaskTier::L
+    );
+
+    // Genuinely untracked brand-new test absent from base tree -> lightweight & non-L!
+    let p2_git_new = mk_task(
+        "t-git-new",
+        git_dir.path().to_str().unwrap(),
+        Priority::P2,
+        &["src/a.js", "test/brand_new.test.js"],
+        &["AC-1"],
+    );
+    let plan_git_new = mk_plan(
+        "S",
+        &[("src/a.js", false), ("test/brand_new.test.js", false)],
+        "test/brand_new.test.js",
+    );
+    assert!(is_tier_s_lightweight_plan_for_repo(
+        &p2_git_new,
+        Some(&plan_git_new),
+        &cfg,
+        Some(git_dir.path()),
+    ));
+    assert_eq!(
+        classify_tier_for_repo(&p2_git_new, Some(&plan_git_new), &cfg, Some(git_dir.path())),
+        aaf_domain::pipeline::TaskTier::M
+    );
 }
 
 #[test]

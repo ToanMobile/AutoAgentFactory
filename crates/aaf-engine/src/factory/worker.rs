@@ -365,8 +365,14 @@ fn agent(
 ) -> PortResult<Next> {
     let task = deps.store.get_task(task_id)?;
     let converged_plan = plan_job::latest_converged_plan(deps, &task.id)?.map(|(p, _)| p);
-    let resolved =
-        router.map(|r| r.resolve_implementer(&task, converged_plan.as_ref(), &deps.settings.repo));
+    let resolved = router.map(|r| {
+        r.resolve_implementer_for_repo(
+            &task,
+            converged_plan.as_ref(),
+            &deps.settings.repo,
+            Some(std::path::Path::new(&deps.settings.repo_root)),
+        )
+    });
     let routed = resolved.map(|(t, _, _)| t);
     let budget = ensure_budget(deps, &task.root_id)?.check();
     if budget != BudgetCheck::Ok {

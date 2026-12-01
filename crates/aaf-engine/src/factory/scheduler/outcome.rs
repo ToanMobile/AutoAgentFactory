@@ -639,7 +639,12 @@ impl<'a> Scheduler<'a> {
     {
         let task = &board.candidates[idx];
         let (provider, pool) = if let Some(router) = self.router {
-            let (target, _, _) = router.resolve_implementer(task, plan, &self.deps.settings.repo);
+            let (target, _, _) = router.resolve_implementer_for_repo(
+                task,
+                plan,
+                &self.deps.settings.repo,
+                Some(std::path::Path::new(&self.deps.settings.repo_root)),
+            );
             (target.provider_key.clone(), Arc::clone(&target.accounts))
         } else {
             (

@@ -426,19 +426,21 @@ where
     let now_m = now_ms_fn();
     let now_s = now_m / 1000;
     let stamp = lock.read_stamp();
-    if let Some(Stamp::Err(ts)) = stamp
-        && now_s.saturating_sub(ts) < FAILED_ATTEMPT_BACKOFF_SECS
-    {
-        return (Some(expires_at), (0, 0));
-    }
     let before_pair = read_expiry();
     let before = before_pair.map(|(e, _)| e);
     if before.is_some_and(|e| e > now_m.saturating_add(CLAUDE_REFRESH_LEAD_MS)) {
         return (before, (0, 0));
     }
     let already_expired = before.is_some_and(|e| e <= now_m);
-    if !already_expired && in_noop_cooldown(stamp, now_s) {
-        return (before, (0, 0));
+    if !already_expired {
+        if let Some(Stamp::Err(ts)) = stamp
+            && now_s.saturating_sub(ts) < FAILED_ATTEMPT_BACKOFF_SECS
+        {
+            return (before, (0, 0));
+        }
+        if in_noop_cooldown(stamp, now_s) {
+            return (before, (0, 0));
+        }
     }
     let (ping_ok, tokens) = run_ping();
     let after_pair = read_expiry();
@@ -520,6 +522,61 @@ pub(super) fn preflight_claude_impl(
     (after, tokens)
 }
 
+pub(super) fn refresh_claude_now_with_usage<R, P>(
+    service: &str,
+    env: &ExecEnv,
+    pre_run_expiry_ms: Option<i64>,
+    now_ms_fn: &dyn Fn() -> i64,
+    mut read_expiry: R,
+    mut run_ping: P,
+) -> (bool, (u64, u64))
+where
+    R: FnMut() -> Option<(i64, bool)>,
+    P: FnMut() -> (bool, (u64, u64)),
+{
+    let lock_name = format!("claude-{}.lock", sha256_prefix_hex(service, 8));
+    let Some(mut lock) =
+        CrossProcessLock::acquire_with_timeout(env, &lock_name, REACTIVE_LOCK_TIMEOUT)
+    else {
+        return (false, (0, 0));
+    };
+    let current = read_expiry();
+    let now_m = now_ms_fn();
+    let lead_cut = now_m.saturating_add(CLAUDE_REFRESH_LEAD_MS);
+    if let Some((exp, _)) = current
+        && exp > lead_cut
+    {
+        // Only treat as recovered if a peer strictly advanced expiry since pre-run.
+        return (pre_run_expiry_ms.is_some_and(|before| exp > before), (0, 0));
+    }
+    if let Some(Stamp::Err(ts)) = lock.read_stamp()
+        && (now_m / 1000).saturating_sub(ts) < REACTIVE_ERR_BACKOFF_SECS
+    {
+        return (false, (0, 0));
+    }
+    let baseline = pre_run_expiry_ms.or_else(|| current.map(|(e, _)| e));
+    // Re-read Keychain regardless of ping exit code: Claude may have saved the
+    // refreshed token before a subsequent inference call failed.
+    let (ping_ok, tokens) = run_ping();
+    let after = read_expiry();
+    let after_now_m = now_ms_fn();
+    let after_now_s = after_now_m / 1000;
+    let min_valid = after_now_m.saturating_add(CLAUDE_REFRESH_MIN_VALID_MS);
+    let still_valid = after.is_some_and(|(after_ms, _)| after_ms > min_valid);
+    let refreshed = still_valid
+        && after.is_some_and(|(after_ms, _)| baseline.map_or(current.is_none(), |b| after_ms > b));
+    lock.write_stamp(if refreshed {
+        Stamp::Ok(after_now_s)
+    } else if ping_ok && still_valid {
+        // Avoid writing a 5m Err backoff when the reactive ping succeeded on a
+        // still-valid token without strictly advancing expiry.
+        Stamp::Noop(after_now_s)
+    } else {
+        Stamp::Err(after_now_s)
+    });
+    (refreshed, tokens)
+}
+
 pub(super) fn refresh_claude_now_impl(
     claude_bin: &str,
     env: &ExecEnv,
@@ -531,43 +588,22 @@ pub(super) fn refresh_claude_now_impl(
         return (false, (0, 0));
     };
     let service = claude_keychain_service(config_dir);
-    let lock_name = format!("claude-{}.lock", sha256_prefix_hex(&service, 8));
-    let Some(mut lock) =
-        CrossProcessLock::acquire_with_timeout(env, &lock_name, REACTIVE_LOCK_TIMEOUT)
-    else {
-        return (false, (0, 0));
-    };
-    let current = read_claude_expiry_ms(env, &service);
-    let lead_cut = now_ms().saturating_add(CLAUDE_REFRESH_LEAD_MS);
-    if let Some((exp, _)) = current
-        && exp > lead_cut
-    {
-        update_expiry_cache(&service, Some(exp));
-        // Only treat as recovered if a peer strictly advanced expiry since pre-run.
-        return (pre_run_expiry_ms.is_some_and(|before| exp > before), (0, 0));
-    }
-    if let Some(Stamp::Err(ts)) = lock.read_stamp()
-        && now_secs().saturating_sub(ts) < REACTIVE_ERR_BACKOFF_SECS
-    {
-        return (false, (0, 0));
-    }
-    let baseline = pre_run_expiry_ms.or_else(|| current.map(|(e, _)| e));
-    // Re-read Keychain regardless of ping exit code: Claude may have saved the
-    // refreshed token before a subsequent inference call failed.
-    let (_ping_ok, tokens) = run_claude_host_ping(claude_bin, env, &home, task_cwd, config_dir);
-    invalidate_expiry_cache(&service);
-    let after = read_claude_expiry_ms(env, &service);
-    update_expiry_cache(&service, after.and_then(|(e, r)| r.then_some(e)));
-    let min_valid = now_ms().saturating_add(CLAUDE_REFRESH_MIN_VALID_MS);
-    let refreshed = after.is_some_and(|(after_ms, _)| {
-        after_ms > min_valid && baseline.map_or(current.is_none(), |b| after_ms > b)
-    });
-    lock.write_stamp(if refreshed {
-        Stamp::Ok(now_secs())
-    } else {
-        Stamp::Err(now_secs())
-    });
-    (refreshed, tokens)
+    refresh_claude_now_with_usage(
+        &service,
+        env,
+        pre_run_expiry_ms,
+        &now_ms,
+        || {
+            let pair = read_claude_expiry_ms(env, &service);
+            update_expiry_cache(&service, pair.and_then(|(e, r)| r.then_some(e)));
+            pair
+        },
+        || {
+            let res = run_claude_host_ping(claude_bin, env, &home, task_cwd, config_dir);
+            invalidate_expiry_cache(&service);
+            res
+        },
+    )
 }
 
 fn is_real_agy_keychain_env(env: &ExecEnv) -> Option<(PathBuf, String)> {
