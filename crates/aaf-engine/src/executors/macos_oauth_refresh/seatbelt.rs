@@ -496,6 +496,18 @@ pub(super) fn build_grok_refresh_cmd(
         .stdin(std::process::Stdio::null())
         .args(["-p", &profile, "--"])
         .arg(bin)
-        .arg("models");
+        .args([
+            "--permission-mode",
+            "plan",
+            "--no-memory",
+            "--no-subagents",
+            "--tools",
+            "",
+            "--max-turns",
+            "1",
+            "--output-format",
+            "text",
+            "--single=Reply with only: OK",
+        ]);
     Some(cmd)
 }
