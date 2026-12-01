@@ -172,3 +172,55 @@ fn a_heuristic_auditor_429_cools_the_account_for_the_default_pause() {
         Some(1_000 + crate::factory::scheduler::DEFAULT_RATE_LIMIT_COOLDOWN_SECS)
     );
 }
+
+#[test]
+fn invoke_runner_persists_error_tokens_without_reclassifying_port_error() {
+    use aaf_domain::ports::{AgentRequest, AgentRunner, BudgetStore, PortError, PortResult};
+    use aaf_domain::run::RunStatus;
+
+    struct FailingTokenRunner;
+    impl AgentRunner for FailingTokenRunner {
+        fn run(&self, _: &AgentRequest) -> PortResult<AgentOutcome> {
+            Err(PortError::NotFound("missing cwd".to_string()))
+        }
+
+        fn take_error_tokens(&self, _run_id: &str) -> (u64, u64) {
+            (23, 7)
+        }
+
+        fn reports_tokens(&self) -> bool {
+            true
+        }
+    }
+
+    let world = World::new();
+    world.add("t1");
+    let deps = world.deps();
+    let task = world.task("t1");
+    let wt = deps.git.task_worktree(&task.id).unwrap();
+    let grant = crate::factory::Grant::new(None, None);
+    let open = crate::factory::worker::begin_run_with(
+        &deps,
+        &task,
+        &wt,
+        "claude_code",
+        None,
+        &grant,
+        false,
+        &*deps.accounts,
+    )
+    .unwrap();
+    let err = crate::factory::worker::invoke_runner_with(&deps, &FailingTokenRunner, &task, &open)
+        .unwrap_err();
+    assert!(
+        matches!(err, PortError::NotFound(ref m) if m == "missing cwd"),
+        "deterministic PortError must propagate unchanged, got {err:?}"
+    );
+    let runs = world.db.runs_for_task("t1").unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, RunStatus::Failed);
+    assert_eq!(runs[0].tokens_in, 23);
+    assert_eq!(runs[0].tokens_out, 7);
+    let budget = world.db.get_budget(&task.root_id).unwrap();
+    assert_eq!(budget.tokens_used, 30);
+}

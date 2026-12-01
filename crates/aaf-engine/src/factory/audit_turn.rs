@@ -267,8 +267,14 @@ pub(crate) fn run_auditor_turn_with_oracle_red(
         repair_req.json_schema = use_schema.then_some(schema_str);
         // Fall back to the latest Inconclusive verdict if the runner errors
         // on the retry (e.g. transient port failure or single-shot test mock).
-        let Ok(repair_out) = runner.run(&repair_req) else {
-            break;
+        let repair_out = match runner.run(&repair_req) {
+            Ok(o) => o,
+            Err(_) => {
+                let (e_in, e_out) = runner.take_error_tokens(&repair_req.run_id);
+                report.tokens_in = report.tokens_in.saturating_add(e_in);
+                report.tokens_out = report.tokens_out.saturating_add(e_out);
+                break;
+            }
         };
         report.tokens_in = report.tokens_in.saturating_add(repair_out.tokens_in);
         report.tokens_out = report.tokens_out.saturating_add(repair_out.tokens_out);

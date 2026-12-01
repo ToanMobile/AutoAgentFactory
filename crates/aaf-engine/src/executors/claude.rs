@@ -1,5 +1,6 @@
 //! Runs Claude Code headless and reads its `stream-json` output.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -23,6 +24,7 @@ pub struct ClaudeCodeRunner {
     model: String,
     effort: String,
     allow_unsandboxed_bypass: bool,
+    error_tokens: Mutex<HashMap<String, (u64, u64)>>,
 }
 
 impl ClaudeCodeRunner {
@@ -33,7 +35,24 @@ impl ClaudeCodeRunner {
             model: String::new(),
             effort: String::new(),
             allow_unsandboxed_bypass: false,
+            error_tokens: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn record_error_tokens(&self, run_id: &str, tokens: (u64, u64)) {
+        if tokens.0 == 0 && tokens.1 == 0 {
+            return;
+        }
+        let mut map = self
+            .error_tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map.len() >= 64 {
+            map.clear();
+        }
+        let entry = map.entry(run_id.to_string()).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(tokens.0);
+        entry.1 = entry.1.saturating_add(tokens.1);
     }
 
     #[must_use]
@@ -159,20 +178,62 @@ struct ClaudeFinishMeta {
 impl AgentRunner for ClaudeCodeRunner {
     fn run(&self, request: &AgentRequest) -> PortResult<AgentOutcome> {
         let spec = self.command(request)?;
+        self.run_with_hooks(
+            request,
+            &spec,
+            || macos_oauth_refresh::preflight_claude(&self.bin, &self.env, request, &spec.env),
+            |pre_run_expiry| {
+                macos_oauth_refresh::refresh_claude_now(
+                    &self.bin,
+                    &self.env,
+                    request,
+                    &spec.env,
+                    pre_run_expiry,
+                )
+            },
+            |log| self.run_once(request, &spec, log),
+        )
+    }
+
+    fn take_error_tokens(&self, run_id: &str) -> (u64, u64) {
+        self.error_tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(run_id)
+            .unwrap_or((0, 0))
+    }
+
+    fn reports_tokens(&self) -> bool {
+        true
+    }
+}
+
+impl ClaudeCodeRunner {
+    fn run_with_hooks<P, R, F>(
+        &self,
+        request: &AgentRequest,
+        _spec: &CommandSpec,
+        preflight: P,
+        reactive_refresh: R,
+        mut exec_once: F,
+    ) -> PortResult<AgentOutcome>
+    where
+        P: FnOnce() -> (Option<i64>, (u64, u64)),
+        R: FnOnce(Option<i64>) -> (bool, (u64, u64)),
+        F: FnMut(&Arc<Mutex<StreamLog>>) -> PortResult<(AgentOutcome, ClaudeFinishMeta)>,
+    {
         // Refresh expired/near-expiry macOS Keychain OAuth tokens on the host
         // before entering Seatbelt (which keeps ~/Library/Keychains read-only).
-        let (pre_run_expiry, (mut extra_tokens_in, mut extra_tokens_out)) =
-            macos_oauth_refresh::preflight_claude(&self.bin, &self.env, request, &spec.env);
+        let (pre_run_expiry, (mut extra_tokens_in, mut extra_tokens_out)) = preflight();
         let log = Arc::new(Mutex::new(open_stream_log(&self.env, request)));
         log.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .write_start("claude", Some(&self.model));
 
-        let (mut outcome, mut meta) = match self.run_once(request, &spec, &log) {
+        let (mut outcome, mut meta) = match exec_once(&log) {
             Ok(pair) => pair,
             Err(err) => {
                 if extra_tokens_in > 0 || extra_tokens_out > 0 {
-                    let raw = err.to_string();
                     log.lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .write_claude_finish(
@@ -185,19 +246,7 @@ impl AgentRunner for ClaudeCodeRunner {
                             None,
                             None,
                         );
-                    return Ok(AgentOutcome {
-                        exit_code: None,
-                        timed_out: false,
-                        final_text: String::new(),
-                        tokens_in: extra_tokens_in,
-                        tokens_out: extra_tokens_out,
-                        limit_hit: None,
-                        infra: Some(aaf_domain::ports::InfraFailure {
-                            kind: aaf_domain::ports::InfraKind::Network,
-                            raw: raw.clone(),
-                        }),
-                        log_tail: raw,
-                    });
+                    self.record_error_tokens(&request.run_id, (extra_tokens_in, extra_tokens_out));
                 }
                 return Err(err);
             }
@@ -211,13 +260,7 @@ impl AgentRunner for ClaudeCodeRunner {
                 &non_json_tail,
             );
         if keychain_err {
-            let (refreshed, (r_in, r_out)) = macos_oauth_refresh::refresh_claude_now(
-                &self.bin,
-                &self.env,
-                request,
-                &spec.env,
-                pre_run_expiry,
-            );
+            let (refreshed, (r_in, r_out)) = reactive_refresh(pre_run_expiry);
             extra_tokens_in = extra_tokens_in.saturating_add(r_in);
             extra_tokens_out = extra_tokens_out.saturating_add(r_out);
             if refreshed {
@@ -225,16 +268,25 @@ impl AgentRunner for ClaudeCodeRunner {
                     log.lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .write_event("retry", Some("claude"), Some("oauth_refreshed_on_host"));
-                    match self.run_once(request, &spec, &log) {
+                    match exec_once(&log) {
                         Ok(pair) => (outcome, meta) = pair,
                         Err(err) => {
-                            let raw = err.to_string();
-                            outcome.exit_code = None;
-                            outcome.log_tail = raw.clone();
-                            outcome.infra = Some(aaf_domain::ports::InfraFailure {
-                                kind: aaf_domain::ports::InfraKind::Network,
-                                raw,
-                            });
+                            let total_in = outcome.tokens_in.saturating_add(extra_tokens_in);
+                            let total_out = outcome.tokens_out.saturating_add(extra_tokens_out);
+                            log.lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .write_claude_finish(
+                                    None,
+                                    false,
+                                    total_in,
+                                    total_out,
+                                    meta.peak_context_tokens,
+                                    meta.cache_read_tokens,
+                                    meta.effective_model.as_deref(),
+                                    meta.ctx_pct,
+                                );
+                            self.record_error_tokens(&request.run_id, (total_in, total_out));
+                            return Err(err);
                         }
                     }
                 } else {
@@ -260,12 +312,6 @@ impl AgentRunner for ClaudeCodeRunner {
         Ok(outcome)
     }
 
-    fn reports_tokens(&self) -> bool {
-        true
-    }
-}
-
-impl ClaudeCodeRunner {
     fn run_once(
         &self,
         request: &AgentRequest,
@@ -392,5 +438,110 @@ impl ClaudeCodeRunner {
             },
             meta,
         ))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use aaf_domain::ports::{InfraFailure, InfraKind, SandboxPolicy};
+
+    fn test_request(run_id: &str, cwd: &Path) -> AgentRequest {
+        AgentRequest {
+            run_id: run_id.to_string(),
+            prompt: "hi".to_string(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            account: None,
+            timeout_secs: 30,
+            sandbox: SandboxPolicy::default(),
+            json_schema: None,
+            max_turns: None,
+        }
+    }
+
+    #[test]
+    fn first_run_once_error_preserves_port_error_and_records_ping_tokens() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let env = ExecEnv {
+            data_dir: Some(data.to_string_lossy().into_owned()),
+            ..ExecEnv::default()
+        };
+        let runner = ClaudeCodeRunner::new("claude", env);
+        let req = test_request("run-r15-err-1", tmp.path());
+        let spec = runner.command(&req).unwrap();
+
+        let res = runner.run_with_hooks(
+            &req,
+            &spec,
+            || (Some(1_000), (17, 5)),
+            |_| unreachable!("reactive refresh must not run on run_once Err"),
+            |_| Err(PortError::NotFound("missing cwd".to_string())),
+        );
+        assert!(matches!(res, Err(PortError::NotFound(ref m)) if m == "missing cwd"));
+        assert_eq!(runner.take_error_tokens(&req.run_id), (17, 5));
+        assert_eq!(runner.take_error_tokens(&req.run_id), (0, 0));
+
+        let raw = fs::read_to_string(data.join("streams/run-r15-err-1.jsonl")).unwrap();
+        assert!(raw.contains("tokens_in=17"), "{raw}");
+        assert!(raw.contains("tokens_out=5"), "{raw}");
+    }
+
+    #[test]
+    fn retry_run_once_error_preserves_port_error_and_records_combined_tokens() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let env = ExecEnv {
+            data_dir: Some(data.to_string_lossy().into_owned()),
+            ..ExecEnv::default()
+        };
+        let runner = ClaudeCodeRunner::new("claude", env);
+        let req = test_request("run-r15-err-2", tmp.path());
+        let spec = runner.command(&req).unwrap();
+        let mut calls = 0u32;
+
+        let res = runner.run_with_hooks(
+            &req,
+            &spec,
+            || (Some(1_000), (10, 3)),
+            |_| (true, (8, 2)),
+            |_| {
+                calls += 1;
+                if calls == 1 {
+                    Ok((
+                        AgentOutcome {
+                            exit_code: Some(1),
+                            timed_out: false,
+                            final_text: String::new(),
+                            tokens_in: 0,
+                            tokens_out: 0,
+                            limit_hit: None,
+                            infra: Some(InfraFailure {
+                                kind: InfraKind::Auth,
+                                raw: "OAuth token has expired".to_string(),
+                            }),
+                            log_tail: "OAuth token has expired".to_string(),
+                        },
+                        ClaudeFinishMeta {
+                            peak_context_tokens: 0,
+                            cache_read_tokens: 0,
+                            effective_model: None,
+                            ctx_pct: None,
+                        },
+                    ))
+                } else {
+                    Err(PortError::Invalid("bad run_id".to_string()))
+                }
+            },
+        );
+        assert_eq!(calls, 2);
+        assert!(matches!(res, Err(PortError::Invalid(ref m)) if m == "bad run_id"));
+        assert_eq!(runner.take_error_tokens(&req.run_id), (18, 5));
+        assert_eq!(runner.take_error_tokens(&req.run_id), (0, 0));
+
+        let raw = fs::read_to_string(data.join("streams/run-r15-err-2.jsonl")).unwrap();
+        assert!(raw.contains("tokens_in=18"), "{raw}");
+        assert!(raw.contains("tokens_out=5"), "{raw}");
     }
 }

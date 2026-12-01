@@ -690,14 +690,16 @@ fn execute_runner(
     let outcome = match ctx.target.runner.run(&run.request) {
         Ok(o) => o,
         Err(err) => {
+            let tok = ctx.target.runner.take_error_tokens(&run.request.run_id);
+            let measured = (tok.0 > 0 || tok.1 > 0) && ctx.target.runner.reports_tokens();
             worker::end_run(
                 ctx.deps,
                 ctx.task,
                 &run,
                 RunStatus::Failed,
                 None,
-                (0, 0),
-                false,
+                tok,
+                measured,
                 false,
             )?;
             return Err(err);

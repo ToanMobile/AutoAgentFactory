@@ -636,7 +636,18 @@ pub(super) fn invoke_runner_with(
     let outcome = match runner.run(&run.request) {
         Ok(outcome) => outcome,
         Err(err) => {
-            fail_run(deps, task, run)?;
+            let tok = runner.take_error_tokens(&run.request.run_id);
+            let measured = (tok.0 > 0 || tok.1 > 0) && runner.reports_tokens();
+            end_run(
+                deps,
+                task,
+                run,
+                RunStatus::Failed,
+                None,
+                tok,
+                measured,
+                false,
+            )?;
             return Err(err);
         }
     };

@@ -712,18 +712,31 @@ pub fn is_high_risk_path(norm_path: &str, head_lock_globs: &[String]) -> bool {
     is_high_risk_plan_path(norm_path, head_lock_globs, None, "auto")
 }
 
-/// True ONLY when `rel_path` is proven absent from the git base tree (failing
-/// closed on git errors); falls back to `symlink_metadata` on non-git fixtures.
+/// True ONLY when `rel_path` is absent from both the working tree and git base
+/// tree (failing closed on git errors or case-only collisions on APFS/Windows).
 fn is_absent_from_base_tree(root: &Path, base_ref: &str, rel_path: &str) -> bool {
-    if root.join(".git").exists() {
-        let Ok(base) = crate::factory::resolve_base(root, base_ref) else {
-            return false;
-        };
-        let sp = base.start_point();
-        let args = ["ls-tree", "--name-only", sp.as_str(), "--", rel_path];
-        return crate::git::cmd::git(root, &args).is_ok_and(|out| out.trim().is_empty());
+    if std::fs::symlink_metadata(root.join(rel_path)).is_ok() {
+        return false;
     }
-    std::fs::symlink_metadata(root.join(rel_path)).is_err()
+    if !root.join(".git").exists() {
+        return true;
+    }
+    let Ok(base) = crate::factory::resolve_base(root, base_ref) else {
+        return false;
+    };
+    let sp = base.start_point();
+    let ignore_case = cfg!(any(target_os = "macos", target_os = "windows"))
+        || crate::git::cmd::git(root, &["config", "--bool", "core.ignorecase"])
+            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    if ignore_case {
+        return crate::git::cmd::git(root, &["ls-tree", "-r", "--name-only", sp.as_str()])
+            .is_ok_and(|o| !o.lines().any(|p| p.trim().eq_ignore_ascii_case(rel_path)));
+    }
+    crate::git::cmd::git(
+        root,
+        &["ls-tree", "--name-only", sp.as_str(), "--", rel_path],
+    )
+    .is_ok_and(|o| o.trim().is_empty())
 }
 
 fn is_high_risk_plan_path(
