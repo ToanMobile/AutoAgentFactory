@@ -335,3 +335,57 @@ fn idle_timeout_ignores_supervisor_paused_duration() {
     assert_eq!(done.exit_code, Some(0));
     assert!(String::from_utf8_lossy(&done.output).contains("done"));
 }
+
+#[test]
+fn seatbelt_reopen_warm_slot_allows_canonicalize_and_keeps_data_dir_denied() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let slot_dir = data_dir.join("warm-slots/oracle/repo123/slot-0");
+    fs::create_dir_all(&slot_dir).unwrap();
+    fs::write(data_dir.join("aaf.db"), "secret-db").unwrap();
+    fs::write(data_dir.join("receipt.key"), "secret-key").unwrap();
+    fs::write(slot_dir.join("marker.txt"), "ok").unwrap();
+
+    let profile = super::shell::build_seatbelt_profile(&data_dir, &slot_dir).unwrap();
+    let data_canon = fs::canonicalize(&data_dir).unwrap();
+    let oracle_parent = fs::canonicalize(data_dir.join("warm-slots/oracle/repo123")).unwrap();
+    assert!(
+        profile.contains(&format!(
+            "(allow file-read-metadata (literal \"{}\"))",
+            data_canon.display()
+        )),
+        "expected file-read-metadata literal for data_dir:\n{profile}"
+    );
+    assert!(
+        profile.contains(&format!(
+            "(allow file-read-metadata (literal \"{}\"))",
+            oracle_parent.display()
+        )),
+        "expected file-read-metadata literal for oracle repo ancestor:\n{profile}"
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        let script = format!(
+            "python3 -c 'import os; p = os.path.realpath(\".\"); assert os.path.isfile(os.path.join(p, \"marker.txt\"))' && \
+             (! cat \"{}/receipt.key\" 2>/dev/null) && \
+             (! ls \"{}\" >/dev/null 2>&1)",
+            data_canon.display(),
+            data_canon.display()
+        );
+        let (argv, _mode) = super::shell::shell_argv(&script, &slot_dir, Some(&data_dir)).unwrap();
+        let out = Command::new(&argv[0])
+            .args(&argv[1..])
+            .current_dir(&slot_dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "confined warm-slot probe failed: status={:?}\nstdout={}\nstderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}

@@ -1,9 +1,12 @@
 //! Runs any agent CLI from the command template in `run.executor_cmd`.
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aaf_domain::account::ProviderKind;
 use aaf_domain::ports::{
     AgentOutcome, AgentRequest, AgentRunner, InfraFailure, InfraKind, LimitHit, PortError,
     PortResult,
@@ -19,6 +22,8 @@ use super::{AccountPaths, ExecEnv, open_stream_log, run_confined_with_tail};
 
 const PROMPT_PLACEHOLDER: &str = "{prompt}";
 const RAW_ERROR_CHARS: usize = 500;
+const GROK_REFRESH_SKEW_SECS: i64 = 900;
+const GROK_REFRESH_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug)]
 pub struct GenericRunner {
@@ -195,6 +200,12 @@ fn apply_sandbox_cli_flags(
                     args.splice(0..0, ["--permission-mode".to_string(), mode.to_string()]);
                 }
             }
+            let has_max_turns = template_args
+                .iter()
+                .any(|a| a == "--max-turns" || a.starts_with("--max-turns="));
+            if !has_max_turns && let Some(max_turns) = request.max_turns.filter(|&n| n > 0) {
+                args.splice(0..0, ["--max-turns".to_string(), max_turns.to_string()]);
+            }
         }
         _ => {}
     }
@@ -304,6 +315,9 @@ impl AgentRunner for GenericRunner {
             .and_then(OsStr::to_str)
             .unwrap_or(&spec.program)
             .to_string();
+        if program == "grok" && request.sandbox.enabled {
+            maybe_refresh_grok_oidc(&spec.program, request, &self.env);
+        }
         let mut log = open_stream_log(&self.env, request);
         log.write_start(&program, None);
         let log = Arc::new(Mutex::new(log));
@@ -360,7 +374,7 @@ const LIMIT_NEEDLES: [&str; 15] = [
     "exceeded your current quota",
 ];
 
-const AUTH_NEEDLES: [&str; 19] = [
+const AUTH_NEEDLES: [&str; 21] = [
     "http 401",
     "status 401",
     "status: 401",
@@ -377,18 +391,21 @@ const AUTH_NEEDLES: [&str; 19] = [
     "invalid_api_key",
     "invalid api key",
     "invalid credentials",
+    "invalid or expired credentials",
+    "token expired",
     "invalid_grant",
     "not logged in",
     "login required",
 ];
 
 #[rustfmt::skip]
-const NET_NEEDLES: [&str; 31] = [
+const NET_NEEDLES: [&str; 33] = [
     "http 500", "http 502", "http 503", "http 504",
     "status 500", "status 502", "status 503", "status 504",
     "502 bad gateway", "503 service unavailable", "504 gateway timeout",
     "bad gateway", "service unavailable", "gateway timeout",
     "overloaded_error", "server_error",
+    "headless retry deadline", "retry_deadline",
     "connection refused", "connection reset", "connection timed out",
     "econnrefused", "econnreset", "enotfound", "eai_again", "etimedout", "ehostunreach",
     "can't reach the api server", "unable to connect to api",
@@ -488,6 +505,164 @@ fn strip_aaf_notices(tail: &str) -> String {
         }
     }
     lines.join("\n").trim().to_string()
+}
+
+/// Parses an RFC 3339 UTC/offset timestamp (`YYYY-MM-DDTHH:MM:SS[.frac](Z|+HH:MM|-HH:MM)`)
+/// into Unix epoch seconds without external dependencies.
+fn parse_rfc3339_utc_secs(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.len() < 20 {
+        return None;
+    }
+    let b = s.as_bytes();
+    if b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't' | b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let parse_u = |range: std::ops::Range<usize>| -> Option<i64> {
+        let slice = s.get(range)?;
+        if !slice.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        slice.parse::<i64>().ok()
+    };
+    let year = parse_u(0..4)?;
+    let month = parse_u(5..7)?;
+    let day = parse_u(8..10)?;
+    let hour = parse_u(11..13)?;
+    let min = parse_u(14..16)?;
+    let sec = parse_u(17..19)?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
+    let mut rest = s.get(19..)?;
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let frac_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if frac_len == 0 {
+            return None;
+        }
+        rest = after_dot.get(frac_len..)?;
+    }
+    let tz_offset_secs = if rest == "Z" || rest == "z" {
+        0i64
+    } else if rest.len() == 6
+        && matches!(rest.as_bytes()[0], b'+' | b'-')
+        && rest.as_bytes()[3] == b':'
+    {
+        let sign = if rest.as_bytes()[0] == b'+' {
+            1i64
+        } else {
+            -1i64
+        };
+        let th = rest.get(1..3)?.parse::<i64>().ok()?;
+        let tm = rest.get(4..6)?.parse::<i64>().ok()?;
+        if !(0..=23).contains(&th) || !(0..=59).contains(&tm) {
+            return None;
+        }
+        sign * (th * 3600 + tm * 60)
+    } else {
+        return None;
+    };
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m_adj = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * m_adj + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + min * 60 + sec)?
+        .checked_sub(tz_offset_secs)?;
+    Some(secs)
+}
+
+/// Returns `true` when a Grok `auth.json` file contains an OIDC entry with a
+/// `refresh_token` whose `expires_at` is expired or within `skew_secs` of `now`.
+pub fn grok_auth_needs_refresh(auth_json_path: &Path, now_epoch_secs: i64, skew_secs: i64) -> bool {
+    let Ok(raw) = std::fs::read_to_string(auth_json_path) else {
+        return false;
+    };
+    let Ok(Value::Object(entries)) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let threshold = now_epoch_secs.saturating_add(skew_secs);
+    entries.values().any(|entry| {
+        let Some(obj) = entry.as_object() else {
+            return false;
+        };
+        let is_oidc = obj
+            .get("auth_mode")
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.eq_ignore_ascii_case("oidc"));
+        let has_refresh = obj
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .is_some_and(|t| !t.trim().is_empty());
+        let expiring = obj
+            .get("expires_at")
+            .and_then(Value::as_str)
+            .and_then(parse_rfc3339_utc_secs)
+            .is_some_and(|exp| exp <= threshold);
+        is_oidc && has_refresh && expiring
+    })
+}
+
+fn grok_config_dir(request: &AgentRequest, env: &ExecEnv) -> Option<PathBuf> {
+    if let Some(acc) = &request.account
+        && acc.provider == ProviderKind::Grok
+        && !acc.config_dir.trim().is_empty()
+    {
+        return Some(PathBuf::from(&acc.config_dir));
+    }
+    env.home
+        .as_deref()
+        .filter(|h| !h.trim().is_empty())
+        .map(|h| Path::new(h).join(".grok"))
+}
+
+/// Host-side pre-flight OIDC refresh for sandboxed `grok` runs: because Seatbelt
+/// keeps `~/.grok/auth.json` and its `.lock` files non-writable, an expired OIDC
+/// access token causes `grok` to spin for 300s until `headless retry deadline`.
+/// When `auth.json` is expired or near expiry, run a zero-LLM-token `grok models`
+/// on the trusted host (outside the task repo) so Grok refreshes its token before
+/// entering the sandbox.
+fn maybe_refresh_grok_oidc(program: &str, request: &AgentRequest, env: &ExecEnv) {
+    let Some(dir) = grok_config_dir(request, env) else {
+        return;
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs().min(i64::MAX as u64) as i64)
+        .unwrap_or(0);
+    if !grok_auth_needs_refresh(&dir.join("auth.json"), now, GROK_REFRESH_SKEW_SECS) {
+        return;
+    }
+    let mut cmd = Command::new(program);
+    cmd.arg("models")
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(home) = env.home.as_deref().filter(|h| !h.trim().is_empty()) {
+        cmd.env("HOME", home);
+    }
+    if let Some(acc) = &request.account
+        && acc.provider == ProviderKind::Grok
+        && !acc.config_dir.trim().is_empty()
+    {
+        cmd.env("GROK_HOME", &acc.config_dir);
+    }
+    let _ = crate::process::run_with_timeout(cmd, GROK_REFRESH_TIMEOUT, false);
 }
 
 #[cfg(test)]

@@ -185,6 +185,29 @@ pub(super) fn build_seatbelt_profile(data_dir: &Path, cwd: &Path) -> Result<Stri
          (allow file-read* (regex #\"^{escaped_data}/locks/heavy\\.[0-9]+\\.token$\"))\n"
     ));
     if let Some(reopen) = reopen_cwd {
+        // Allow `stat`/`lstat` (`file-read-metadata` only — NEVER directory listing
+        // or file contents) on exact ancestor dirs from `data_canon` down to
+        // `reopen.parent()`, so macOS `realpath()` / `std::fs::canonicalize()`
+        // (used by `cargo` on dep-info files inside `<data_dir>/warm-slots/oracle/`)
+        // succeeds while `aaf.db`, `receipt.key`, and dir listings stay denied.
+        let mut ancestors = Vec::new();
+        let mut cur = reopen.parent();
+        while let Some(dir) = cur {
+            if !dir.starts_with(&data_canon) {
+                break;
+            }
+            ancestors.push(dir);
+            if dir == data_canon {
+                break;
+            }
+            cur = dir.parent();
+        }
+        for dir in ancestors.into_iter().rev() {
+            let dir_str = validate_path_str(dir, "reopen_cwd ancestor")?;
+            profile.push_str(&format!(
+                "(allow file-read-metadata (literal \"{dir_str}\"))\n"
+            ));
+        }
         let cwd_str = validate_path_str(&reopen, "cwd")?;
         profile.push_str(&format!(
             "(allow file-read* file-write* (subpath \"{cwd_str}\"))\n"
