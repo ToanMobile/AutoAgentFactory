@@ -154,6 +154,9 @@ impl GrokStreamAccum {
         } else {
             trimmed
         };
+        if self.error_lines.last().map(String::as_str) == Some(clipped) {
+            return;
+        }
         let added = clipped.len() + 1;
         while self.error_bytes.saturating_add(added) > MAX_ERROR_TAIL_BYTES
             && !self.error_lines.is_empty()

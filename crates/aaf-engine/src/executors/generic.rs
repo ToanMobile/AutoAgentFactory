@@ -369,20 +369,31 @@ impl AgentRunner for GenericRunner {
             GENERIC_TAIL_BYTES,
         )?;
         let stripped_tail = strip_aaf_notices(&output.tail);
-        let (final_text, tokens_in, tokens_out, classify_input) = if streaming_grok {
+        let (final_text, tokens_in, tokens_out, classify_input, log_tail) = if streaming_grok {
             let accum = grok_accum.lock().unwrap_or_else(PoisonError::into_inner);
             let (t_in, t_out) = accum.tokens();
             let text = strip_aaf_notices(&accum.final_text(&stripped_tail));
             let ctx = accum.failure_context(&output.tail);
-            (text, t_in, t_out, ctx)
+            let clean_tail = if ctx.trim().is_empty() {
+                output.tail.clone()
+            } else {
+                ctx.clone()
+            };
+            (text, t_in, t_out, ctx, clean_tail)
         } else {
-            (stripped_tail, 0, 0, output.tail.clone())
+            (
+                stripped_tail,
+                0,
+                0,
+                output.tail.clone(),
+                output.tail.clone(),
+            )
         };
         let mut guard = log.lock().unwrap_or_else(PoisonError::into_inner);
         if streaming_grok {
             guard.write_usage(tokens_in, tokens_out);
         }
-        guard.write_generic_finish(&program, output.exit_code, output.timed_out, &output.tail);
+        guard.write_generic_finish(&program, output.exit_code, output.timed_out, &log_tail);
         let (limit_hit, mut infra) =
             classify_generic_failure(output.exit_code, output.timed_out, &classify_input);
         if program == "grok"
@@ -408,7 +419,7 @@ impl AgentRunner for GenericRunner {
             tokens_out,
             limit_hit,
             infra,
-            log_tail: output.tail,
+            log_tail,
         })
     }
 
