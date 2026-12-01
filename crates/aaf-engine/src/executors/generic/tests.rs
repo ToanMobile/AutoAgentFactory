@@ -322,3 +322,54 @@ fn generic_error_tokens_evicts_oldest_fifo_without_clearing_active() {
     assert_eq!(runner.take_error_tokens("run-1"), (2, 1));
     assert_eq!(runner.take_error_tokens("run-64"), (65, 1));
 }
+
+#[test]
+fn generic_exec_error_includes_streamed_grok_tokens_in_error_tokens() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let env = ExecEnv {
+        data_dir: Some(data.to_string_lossy().into_owned()),
+        ..ExecEnv::default()
+    };
+    let runner = GenericRunner::new(
+        vec![
+            "grok".to_string(),
+            "--output-format".to_string(),
+            "streaming-json".to_string(),
+            "-p".to_string(),
+            "{prompt}".to_string(),
+        ],
+        env,
+    )
+    .unwrap();
+    let req = AgentRequest {
+        run_id: "run-r17-generic-stream-err".to_string(),
+        cwd: tmp.path().to_string_lossy().into_owned(),
+        prompt: "audit".to_string(),
+        account: None,
+        timeout_secs: 60,
+        sandbox: SandboxPolicy {
+            enabled: true,
+            ..SandboxPolicy::default()
+        },
+        json_schema: None,
+        max_turns: None,
+    };
+
+    let res = runner.run_with_hooks(
+        &req,
+        |_, _| Ok((19, 6)),
+        |_, _, _, mut on_line| {
+            on_line(r#"{"type":"usage","usage":{"input_tokens":40,"output_tokens":12}}"#);
+            Err(PortError::Io("stream aborted mid-run".to_string()))
+        },
+    );
+    assert!(matches!(res, Err(PortError::Io(ref m)) if m == "stream aborted mid-run"));
+    assert_eq!(runner.take_error_tokens(&req.run_id), (59, 18));
+    assert_eq!(runner.take_error_tokens(&req.run_id), (0, 0));
+
+    let raw =
+        std::fs::read_to_string(data.join("streams/run-r17-generic-stream-err.jsonl")).unwrap();
+    assert!(raw.contains("tokens_in=59"), "{raw}");
+    assert!(raw.contains("tokens_out=18"), "{raw}");
+}

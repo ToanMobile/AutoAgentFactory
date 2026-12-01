@@ -152,14 +152,17 @@ fn non_ascii_tracked_test_deleted_locally_stays_high_risk() {
 
     fs::create_dir_all(repo.join("src")).unwrap();
     fs::create_dir_all(repo.join("Tests")).unwrap();
+    fs::create_dir_all(repo.join("T\u{00eb}st")).unwrap();
     fs::write(repo.join("src/foo.js"), "export const x = 1;\n").unwrap();
-    // NFC tracked non-ASCII test path that git C-quotes unless core.quotePath=false.
+    // NFC tracked non-ASCII file AND NFC tracked non-ASCII directory.
     fs::write(repo.join("Tests/caf\u{00e9}_test.rs"), "// tracked\n").unwrap();
+    fs::write(repo.join("T\u{00eb}st/a_test.rs"), "// tracked dir\n").unwrap();
     run_git(repo, &["add", "."]);
     run_git(repo, &["commit", "-m", "init"]);
 
-    // Delete locally so only the git base tree holds the tracked non-ASCII file.
+    // Delete locally so only the git base tree holds the tracked non-ASCII files.
     fs::remove_file(repo.join("Tests/caf\u{00e9}_test.rs")).unwrap();
+    fs::remove_file(repo.join("T\u{00eb}st/a_test.rs")).unwrap();
 
     let cfg = RepoConfig::default();
     let spec = ImmutableSpec {
@@ -179,6 +182,10 @@ fn non_ascii_tracked_test_deleted_locally_stays_high_risk() {
         "Tests/caf\u{00e9}_test.rs",
         "tests/CAF\u{00c9}_test.rs",
         "tests/cafe\u{0301}_test.rs",
+        // NFD & uppercase parent directory variants must ALSO fail closed!
+        "Te\u{0308}st/a_test.rs",
+        "T\u{00cb}ST/A_test.rs",
+        "t\u{00eb}st/a_test.rs",
     ] {
         let plan = p2_plan(candidate);
         assert!(
@@ -192,14 +199,19 @@ fn non_ascii_tracked_test_deleted_locally_stays_high_risk() {
         );
     }
 
-    // A genuinely brand-new ASCII test still stays Tier-S lightweight.
-    let brand_new = p2_plan("tests/brand_new_test.rs");
-    assert!(is_tier_s_lightweight_plan_for_repo(
-        &task,
-        Some(&brand_new),
-        &cfg,
-        Some(repo)
-    ));
+    // Both a brand-new ASCII test AND an unrelated non-ASCII sibling in the
+    // same directory stay Tier-S lightweight (no false Tier-L escalation).
+    for brand_new_path in ["tests/brand_new_test.rs", "Tests/na\u{00ef}ve_test.rs"] {
+        let brand_new = p2_plan(brand_new_path);
+        assert!(
+            is_tier_s_lightweight_plan_for_repo(&task, Some(&brand_new), &cfg, Some(repo)),
+            "unrelated new test `{brand_new_path}` must stay Tier-S lightweight"
+        );
+        assert_eq!(
+            classify_tier_for_repo(&task, Some(&brand_new), &cfg, Some(repo)),
+            TaskTier::M
+        );
+    }
 }
 
 #[cfg(target_os = "macos")]

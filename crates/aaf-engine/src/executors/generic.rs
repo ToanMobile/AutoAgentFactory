@@ -453,11 +453,21 @@ impl GenericRunner {
         ) {
             Ok(out) => out,
             Err(err) => {
-                if preflight_tokens.0 > 0 || preflight_tokens.1 > 0 {
+                let (stream_in, stream_out) = if streaming_grok {
+                    grok_accum
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .tokens()
+                } else {
+                    (0, 0)
+                };
+                let total_in = preflight_tokens.0.saturating_add(stream_in);
+                let total_out = preflight_tokens.1.saturating_add(stream_out);
+                if total_in > 0 || total_out > 0 {
                     let mut guard = log.lock().unwrap_or_else(PoisonError::into_inner);
-                    guard.write_usage(preflight_tokens.0, preflight_tokens.1);
+                    guard.write_usage(total_in, total_out);
                     guard.write_generic_finish(&program, None, false, &err.to_string());
-                    self.record_error_tokens(&request.run_id, preflight_tokens);
+                    self.record_error_tokens(&request.run_id, (total_in, total_out));
                 }
                 return Err(err);
             }

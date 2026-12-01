@@ -610,3 +610,60 @@ fn validate_split_plans_in_scope_rejects_paths_outside_parent_scope() {
     let ok = validate_split_plans_in_scope(good, MAX_SPLIT_SUBTASKS, &parent_scope).unwrap();
     assert_eq!(ok.len(), 2);
 }
+
+#[test]
+fn propose_and_apply_split_charges_error_tokens_on_err_unless_dry_run() {
+    struct ErrTokenRunner;
+    impl AgentRunner for ErrTokenRunner {
+        fn run(&self, _: &AgentRequest) -> PortResult<AgentOutcome> {
+            Err(PortError::NotFound("missing split cwd".to_string()))
+        }
+        fn take_error_tokens(&self, _: &str) -> (u64, u64) {
+            (13, 5)
+        }
+    }
+
+    let cfg = UnblockerConfig::default();
+
+    // Non-dry-run charges billed error tokens to the parent root budget.
+    let dir1 = tempfile::tempdir().unwrap();
+    let db1 = Db::open(&dir1.path().join("state.db")).unwrap();
+    let p1 = root_task("t-split-err-live", TaskState::Ready);
+    db1.insert_task(&p1).unwrap();
+    let err1 = propose_and_apply_split(
+        &ErrTokenRunner,
+        &db1,
+        &p1,
+        &base_request(),
+        &cfg,
+        4,
+        600,
+        false,
+    )
+    .unwrap_err();
+    assert!(matches!(err1, PortError::NotFound(ref m) if m == "missing split cwd"));
+    let budget1 = db1.get_budget(&p1.root_id).unwrap();
+    assert_eq!(budget1.tokens_used, 18);
+
+    // Dry-run does not create or charge a budget row.
+    let dir2 = tempfile::tempdir().unwrap();
+    let db2 = Db::open(&dir2.path().join("state.db")).unwrap();
+    let p2 = root_task("t-split-err-dry", TaskState::Ready);
+    db2.insert_task(&p2).unwrap();
+    let err2 = propose_and_apply_split(
+        &ErrTokenRunner,
+        &db2,
+        &p2,
+        &base_request(),
+        &cfg,
+        4,
+        601,
+        true,
+    )
+    .unwrap_err();
+    assert!(matches!(err2, PortError::NotFound(ref m) if m == "missing split cwd"));
+    assert!(matches!(
+        db2.get_budget(&p2.root_id),
+        Err(PortError::NotFound(_))
+    ));
+}
