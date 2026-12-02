@@ -210,5 +210,9 @@ fn a_line_callback_that_asks_to_stop_ends_the_run_early() {
     .unwrap();
     assert!(started.elapsed() < Duration::from_secs(20), "{out:?}");
     assert!(!out.tail.contains("never"), "{}", out.tail);
-    assert!(out.tail.contains("stopped by its output watcher"), "{}", out.tail);
+    assert!(
+        out.tail.contains("stopped by its output watcher"),
+        "{}",
+        out.tail
+    );
 }
