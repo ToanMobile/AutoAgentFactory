@@ -22,6 +22,12 @@ pub(crate) fn wrap_up_prompt(cap: u32) -> String {
     )
 }
 
+/// Tool attempts the wrap-up turn may make before it is stopped. Every tool
+/// is denied there; a denied attempt streams as a tool step (ACTIVE, then
+/// ERROR) and the model then answers (verified live), so one or two are let
+/// through and only a model that keeps trying is stopped.
+pub(crate) const WRAP_UP_DENIED_TOOLS: u32 = 2;
+
 /// The least time a wrap-up turn gets, even when the stopped run used up
 /// (nearly) all of the request's time.
 pub(crate) const WRAP_UP_FLOOR_SECS: u64 = 60;
