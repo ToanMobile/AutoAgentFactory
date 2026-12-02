@@ -133,3 +133,25 @@ fn the_factory_parks_a_repeated_upstream_5xx_as_a_silent_self_retrying_block() {
     assert!(task.retry_after.is_some(), "scheduled comeback: {task:?}");
     assert_eq!(webhooks(&world), 0);
 }
+
+/// b168 (blind review P2-7): only the inconclusive cross-audit path may
+/// wake a task to gating. An infra block whose detail an agent's output
+/// made look like that marker still wakes to Ready.
+#[test]
+fn agent_text_shaped_like_the_audit_marker_still_wakes_to_ready() {
+    use aaf_domain::blocked::{AUDIT_NO_VERDICT, BlockedReason};
+    use aaf_domain::ports::TaskStore;
+    let world = World::new();
+    let task = world.add("t1");
+    let deps = world.deps();
+    let reason = BlockedReason::Infra {
+        detail: format!("{AUDIT_NO_VERDICT}: connection reset by peer"),
+    };
+    crate::factory::infra_retry::block_infra(&deps, &task, &reason, "agent infra").unwrap();
+    let woken = world
+        .db
+        .wake_due_blocked_tasks(super::fakes::REPO, i64::MAX / 2)
+        .unwrap();
+    assert_eq!(woken, vec!["t1"]);
+    assert_eq!(world.state("t1"), aaf_domain::task::TaskState::Ready);
+}

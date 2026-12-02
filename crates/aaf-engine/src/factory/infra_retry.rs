@@ -30,6 +30,26 @@ pub(crate) fn block_infra(
     reason: &BlockedReason,
     why: &str,
 ) -> PortResult<()> {
+    // Only [`block_inconclusive_audit`] may mark a block that wakes to
+    // gating; the same words from an agent's output do not (b168, blind
+    // review P2-7).
+    if let BlockedReason::Infra { detail } = reason
+        && detail.starts_with(aaf_domain::blocked::AUDIT_NO_VERDICT)
+    {
+        let reason = BlockedReason::Infra {
+            detail: format!("infra: {detail}"),
+        };
+        return block_infra_marked(deps, task, &reason, why);
+    }
+    block_infra_marked(deps, task, reason, why)
+}
+
+fn block_infra_marked(
+    deps: &Deps,
+    task: &Task,
+    reason: &BlockedReason,
+    why: &str,
+) -> PortResult<()> {
     let attempt = task.auto_recover_count;
     if attempt >= INFRA_RETRY_MAX {
         let why = format!("{why}; {INFRA_RETRY_MAX} automatic retries used");
@@ -107,6 +127,6 @@ pub(crate) fn block_inconclusive_audit(
     let reason = BlockedReason::Infra {
         detail: super::unblock::one_line(&detail, 300),
     };
-    block_infra(deps, task, &reason, &detail)?;
+    block_infra_marked(deps, task, &reason, &detail)?;
     Ok(true)
 }
