@@ -164,6 +164,19 @@ fn verified_runtime_subdir(
     Ok(cur)
 }
 
+/// `agy` has no `--max-turns` flag, so a turn cap on the request is stated
+/// in the prompt; without it an uncapped run read 571k input tokens.
+fn budgeted_prompt(request: &AgentRequest) -> String {
+    match request.max_turns.filter(|&n| n > 0) {
+        Some(n) => format!(
+            "Tool budget: at most {n} tool calls in this run. Read only what the task needs; \
+             when the budget is spent, stop exploring and give your final answer from what you have.\n\n{}",
+            request.prompt
+        ),
+        None => request.prompt.clone(),
+    }
+}
+
 fn validate_account(request: &AgentRequest) -> PortResult<()> {
     if let Some(acc) = &request.account
         && acc.provider != ProviderKind::Antigravity
@@ -206,7 +219,8 @@ impl AgyRunner {
             return Err(PortError::Invalid("empty prompt".to_string()));
         }
         validate_account(request)?;
-        if cfg!(target_os = "linux") && request.prompt.len() > LINUX_MAX_PROMPT_BYTES {
+        let prompt = budgeted_prompt(request);
+        if cfg!(target_os = "linux") && prompt.len() > LINUX_MAX_PROMPT_BYTES {
             return Err(PortError::Invalid(
                 "prompt exceeds Linux MAX_ARG_STRLEN safe limit for agy -p=".to_string(),
             ));
@@ -243,7 +257,7 @@ impl AgyRunner {
         {
             args.extend(["--json-schema".to_string(), schema.to_string()]);
         }
-        args.push(format!("-p={}", request.prompt));
+        args.push(format!("-p={prompt}"));
         Ok(CommandSpec {
             program: self.bin.clone(),
             args,
