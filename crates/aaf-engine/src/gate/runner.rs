@@ -316,7 +316,8 @@ pub(crate) fn run_command_confined(
             timed_out: done.timed_out,
             duration_ms: u64::try_from(done.duration.as_millis()).unwrap_or(u64::MAX),
             log_tail: String::from_utf8_lossy(&done.output).into_owned(),
-            slot_wait_ms: u64::try_from(slot_wait.as_millis()).unwrap_or(u64::MAX),
+            slot_wait_ms: u64::try_from(slot_wait.waited.as_millis()).unwrap_or(u64::MAX),
+            slot_waiting_at_kill: done.timed_out && slot_wait.waiting_at_kill,
         },
         mode,
     ))
@@ -485,6 +486,7 @@ pub(crate) fn run_heavy(
             duration_ms: u64::try_from(run.duration.as_millis()).unwrap_or(u64::MAX),
             log_tail: String::from_utf8_lossy(&run.output).into_owned(),
             slot_wait_ms: 0,
+            slot_waiting_at_kill: false,
         },
         mode,
     ))

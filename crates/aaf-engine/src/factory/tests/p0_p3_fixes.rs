@@ -447,13 +447,22 @@ fn a_timeout_after_a_late_slot_admission_is_slot_starvation() {
         duration_ms: 1_800_509,
         log_tail: "aaf slot: ./gradlew: waiting for a heavy slot, 1800s\n".into(),
         slot_wait_ms: 1_800_000,
+        slot_waiting_at_kill: true,
     });
     assert!(is_transient_slot_starvation(&starved));
+
+    // b168 (blind review P2-1): a long wait, then the slot was granted and
+    // the command hung for its whole budget: its own timeout, not the queue.
+    let mut admitted = starved.clone();
+    admitted.commands[0].slot_wait_ms = 1_620_000;
+    admitted.commands[0].slot_waiting_at_kill = false;
+    assert!(!is_transient_slot_starvation(&admitted));
 
     // A command that got its budget after a short wait is the change's own
     // timeout.
     let mut slow = starved.clone();
     slow.commands[0].slot_wait_ms = 30_000;
+    slow.commands[0].slot_waiting_at_kill = false;
     assert!(!is_transient_slot_starvation(&slow));
 
     // Reviewers (R21 plan): what the command printed is the repository's to

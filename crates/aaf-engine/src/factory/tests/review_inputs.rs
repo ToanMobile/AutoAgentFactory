@@ -78,6 +78,7 @@ fn lock_only_receipt() -> Receipt {
         duration_ms: 1,
         log_tail: String::new(),
         slot_wait_ms: 0,
+        slot_waiting_at_kill: false,
     }];
     r
 }

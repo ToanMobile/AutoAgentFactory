@@ -60,7 +60,9 @@ fn parse(listing: &str) -> Vec<Proc> {
 
 /// Pids of `aaf slot` processes in the tree of process group `root_pgid`
 /// that are still waiting: running or sleeping, and without a child.
-/// `is_this_aaf` confirms the executable by file identity.
+/// `is_this_aaf` confirms the executable by file identity. Empty unless the
+/// waiters and their ancestors are all that runs in the tree: a waiter left
+/// in the background beside real work does not stop that work's clock.
 pub(crate) fn waiting_slot_pids(
     listing: &str,
     root_pgid: u32,
@@ -86,7 +88,7 @@ pub(crate) fn waiting_slot_pids(
             }
         }
     }
-    procs
+    let waiters: Vec<u32> = procs
         .iter()
         .filter(|p| tree.contains(&p.pid))
         .filter(|p| p.argv0_name == "aaf" && p.argv1.as_deref() == Some("slot"))
@@ -94,7 +96,23 @@ pub(crate) fn waiting_slot_pids(
         .filter(|p| children.get(&p.pid).is_none_or(Vec::is_empty))
         .filter(|p| is_this_aaf(p.pid))
         .map(|p| p.pid)
-        .collect()
+        .collect();
+    let parent: HashMap<u32, u32> = procs.iter().map(|p| (p.pid, p.ppid)).collect();
+    let mut covered: HashSet<u32> = HashSet::new();
+    for &w in &waiters {
+        let mut pid = w;
+        while tree.contains(&pid) && covered.insert(pid) {
+            match parent.get(&pid) {
+                Some(&up) => pid = up,
+                None => break,
+            }
+        }
+    }
+    let other_work = procs
+        .iter()
+        .filter(|p| tree.contains(&p.pid) && !p.stat.starts_with('Z'))
+        .any(|p| !covered.contains(&p.pid));
+    if other_work { Vec::new() } else { waiters }
 }
 
 #[cfg(target_os = "linux")]
@@ -120,6 +138,16 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// What the host saw of a command's slot wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct SlotWaitReport {
+    /// Time the clock was paused for a waiting `aaf slot`.
+    pub waited: Duration,
+    /// An `aaf slot` below the command was still waiting when the command
+    /// was killed for its timeout: it never got its slot.
+    pub waiting_at_kill: bool,
+}
+
 /// Light-command supervisor: [`RelaySupervisor`] plus the slot-wait pause.
 pub(crate) struct SlotWaitSupervisor {
     relay: RelaySupervisor,
@@ -129,6 +157,7 @@ pub(crate) struct SlotWaitSupervisor {
     last_tick: Option<Duration>,
     waiting: bool,
     waited: Duration,
+    waiting_at_kill: bool,
     /// Tests: stands in for the process-tree probe.
     fake_probe: Option<Box<dyn FnMut(u32) -> bool + Send>>,
 }
@@ -151,14 +180,18 @@ impl SlotWaitSupervisor {
             last_tick: None,
             waiting: false,
             waited: Duration::ZERO,
+            waiting_at_kill: false,
             fake_probe: None,
         }
     }
 
-    /// Time the clock was paused for a waiting `aaf slot`.
-    pub(crate) fn finish(self) -> Duration {
+    /// What was seen of the slot wait.
+    pub(crate) fn finish(self) -> SlotWaitReport {
         self.relay.finish();
-        self.waited
+        SlotWaitReport {
+            waited: self.waited,
+            waiting_at_kill: self.waiting_at_kill,
+        }
     }
 
     fn probe(&mut self, pgid: u32) -> bool {
@@ -198,5 +231,12 @@ impl crate::confine_core::proc::Supervise for SlotWaitSupervisor {
             self.waiting = false;
         }
         self.waiting
+    }
+
+    fn before_kill(&mut self, pgid: u32) {
+        self.relay.before_kill(pgid);
+        // One fresh look, past the cap too: still waiting means the command
+        // never got its slot (blind review P2-1).
+        self.waiting_at_kill = self.probe(pgid);
     }
 }
