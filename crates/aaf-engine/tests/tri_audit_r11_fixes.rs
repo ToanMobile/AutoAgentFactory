@@ -317,12 +317,20 @@ fn grok_refresh_classifier_table_and_backoff_and_reactive_recovery() {
     let no_change =
         refresh_grok_now_with_runner(&grok_dir, &env, Some(old_fp), &|| 1_800_000_100, || Ok(()));
     assert!(!no_change);
-    // Advance past 15s net backoff and rotate auth.json to a valid future token -> true!
+    // That clean ping left the token expired: a dead refresh token (Auth, 5 min
+    // backoff, as the preflight since b155), not a network blip (15 s). Within
+    // the Auth backoff no new ping is sent.
+    let in_backoff =
+        refresh_grok_now_with_runner(&grok_dir, &env, Some(old_fp), &|| 1_800_000_120, || {
+            panic!("no refresh ping inside the Auth backoff")
+        });
+    assert!(!in_backoff);
+    // Past the Auth backoff, rotate auth.json to a valid future token -> true!
     let recovered = refresh_grok_now_with_runner(
         &grok_dir,
         &env,
         Some(old_fp),
-        &|| 1_800_000_120,
+        &|| 1_800_000_100 + 5 * 60 + 1,
         || {
             fs::write(
                 &auth_path,
