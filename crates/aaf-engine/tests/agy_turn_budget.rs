@@ -168,7 +168,10 @@ fn a_wrap_up_turn_that_tries_a_tool_is_stopped_too() {
     use aaf_domain::ports::AgentRunner;
     let tmp = tempfile::tempdir().unwrap();
     let mut body = String::from("case \"$*\" in *--conversation*)\n");
-    body.push_str(&tool_line(9, "ACTIVE"));
+    for i in 9..13 {
+        body.push_str(&tool_line(i, "ACTIVE"));
+        body.push_str(&tool_line(i, "ERROR"));
+    }
     body.push_str("  sleep 30; exit 0;;\nesac\n");
     body.push_str(INIT);
     for i in 1..4 {
@@ -213,4 +216,38 @@ fn a_capped_run_without_a_result_keeps_the_usage_of_its_finished_steps() {
         .unwrap();
     assert!(out.timed_out, "{out:?}");
     assert_eq!((out.tokens_in, out.tokens_out), (100, 5), "{out:?}");
+}
+
+/// Live probe of b174 (real `agy`): a tool the wrap-up tries is denied, it
+/// streams as a tool step ACTIVE then ERROR, and the model then answers.
+/// A zero-tool watch killed that wrap-up on the attempt, turning an answer
+/// into a timeout; a denied attempt or two is let through.
+#[cfg(unix)]
+#[test]
+fn a_wrap_up_that_tries_a_denied_tool_once_still_answers() {
+    use aaf_domain::ports::AgentRunner;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut body = String::from("case \"$*\" in *--conversation*)\n");
+    body.push_str(&tool_line(11, "ACTIVE"));
+    body.push_str("  sleep 1\n");
+    body.push_str(&tool_line(11, "ERROR"));
+    body.push_str(r#"  printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"from what I read","usage":{"input_tokens":900,"output_tokens":9}}}'
+"#);
+    body.push_str("  exit 0;;\nesac\n");
+    body.push_str(INIT);
+    for i in 1..4 {
+        body.push_str(&tool_line(i, "ACTIVE"));
+        body.push_str(&tool_line(i, "DONE"));
+    }
+    body.push_str("sleep 30\n");
+    let script = script_in(tmp.path(), &body);
+    let mut req = request(Some(1), true);
+    req.cwd = tmp.path().to_string_lossy().into_owned();
+    req.sandbox.enabled = false;
+    let out = AgyRunner::new(script.to_string_lossy(), ExecEnv::default())
+        .run(&req)
+        .unwrap();
+    assert!(out.succeeded(), "{out:?}");
+    assert_eq!(out.final_text, "from what I read");
+    assert_eq!(out.tokens_in, 900);
 }

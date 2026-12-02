@@ -573,12 +573,14 @@ impl AgyRunner {
             return Ok(streamed_outcome(out, &seen, expect_structured));
         };
         // The wrap-up gets what is left of the request's time (and its run
-        // deadline), and a budget of no tool at all.
+        // deadline); its tools are all denied, and a model that keeps trying
+        // them is stopped.
         let mut wrap_request = request.clone();
         wrap_request.timeout_secs =
             budget::wrap_up_secs(request.timeout_secs, started.elapsed().as_secs());
         let resume = self.resume_command(request, &conversation, cap)?;
-        let (wrap, wrap_seen) = self.run_streamed(resume, &wrap_request, account, 0)?;
+        let (wrap, wrap_seen) =
+            self.run_streamed(resume, &wrap_request, account, budget::WRAP_UP_DENIED_TOOLS)?;
         let mut outcome = streamed_outcome(wrap, &wrap_seen, expect_structured);
         // The resumed result's usage covers the whole conversation (verified
         // live); never report less than the stopped run's finished steps.
