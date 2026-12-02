@@ -3,6 +3,7 @@
 //! the factory loop of `aaf_engine::factory`.
 
 mod adopt_wiring;
+pub(crate) mod antigravity_guard;
 mod audit_reserve;
 pub(crate) mod binary_watch;
 mod deps;
@@ -356,6 +357,12 @@ pub fn run(args: &RunArgs, ctx: &Ctx) -> CmdResult {
             .field("refused_kind", json!("busy"))
             .field("reason", json!(text)));
     };
+    cfg.warnings.extend(antigravity_guard::install_warning(
+        &repo,
+        &ctx.home,
+        &ctx.path_var,
+        crate::ctx::current_exe().as_deref(),
+    ));
 
     let created_task_id = if let Some(raw_goal) = &args.goal {
         match goal::create_goal_task(
