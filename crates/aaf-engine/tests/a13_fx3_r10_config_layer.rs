@@ -50,7 +50,21 @@ fn load_over_repo_layers_env_and_local_over_the_given_tier_two_only() {
     )
     .unwrap();
 
-    assert_eq!(cfg.repo.gate.head_lock_globs, ["base/**", "local/**"]);
+    // Besides the agent/runner floor every tier keeps (b166).
+    let floor: Vec<&str> = aaf_domain::head_lock_globs::AGENT_CONFIG_GLOBS
+        .iter()
+        .chain(aaf_domain::head_lock_globs::RUNNER_CONFIG_GLOBS)
+        .copied()
+        .collect();
+    let listed: Vec<&str> = cfg
+        .repo
+        .gate
+        .head_lock_globs
+        .iter()
+        .map(String::as_str)
+        .filter(|g| !floor.contains(g))
+        .collect();
+    assert_eq!(listed, ["base/**", "local/**"]);
     assert_eq!(cfg.repo.gate.red_green_oracle, OracleMode::Block);
     assert!(!cfg.repo.gate.docs_fast_path, "tighten-only: stays off");
     assert!(cfg.repo.cross_audit.require_different_provider);

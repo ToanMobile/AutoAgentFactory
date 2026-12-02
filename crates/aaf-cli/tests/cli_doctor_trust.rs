@@ -104,22 +104,22 @@ fn doctor_fails_when_the_local_settings_file_overrides_the_hooks() {
 }
 
 #[test]
-fn doctor_warns_when_the_repo_list_does_not_lock_the_agents_own_files() {
+fn an_old_repo_list_still_locks_the_agents_own_files() {
     let sb = Sandbox::new();
-    // As an `aaf init` before these globs existed wrote it.
+    // As an `aaf init` before these globs existed wrote it: the floor (b166)
+    // still locks them, so the effective list is clear.
     write(
         &sb.repo.join(".autofactory/config.toml"),
         "[gate]\nhead_lock_globs = [\"**/tests/**\"]\n",
     );
     let (_, out) = sb.json(&["doctor"]);
-    let c = check(&out, "head_lock_agent_files");
-    assert_eq!(c["ok"], json!(false), "{out}");
-    assert_eq!(c["required"], json!(false), "{out}");
-    let detail = c["detail"].as_str().unwrap();
-    assert!(detail.contains("**/.claude/**"), "{detail}");
-    assert!(detail.contains("**/CLAUDE.md"), "{detail}");
+    assert_eq!(
+        check(&out, "head_lock_agent_files")["ok"],
+        json!(true),
+        "{out}"
+    );
 
-    // The defaults (no key in the file) lock them.
+    // The defaults (no key in the file) lock them too.
     write(
         &sb.repo.join(".autofactory/config.toml"),
         "[gate]\ncommand_timeout_secs = 60\n",
@@ -138,7 +138,7 @@ fn doctor_warns_when_the_repo_list_does_not_lock_the_agents_own_files() {
 }
 
 #[test]
-fn doctor_warns_when_the_repo_list_misses_runner_config_globs() {
+fn an_old_repo_list_still_locks_the_runner_configs() {
     let sb = Sandbox::new();
     write(
         &sb.repo.join(".autofactory/config.toml"),
@@ -146,12 +146,8 @@ fn doctor_warns_when_the_repo_list_misses_runner_config_globs() {
     );
     let (_, out) = sb.json(&["doctor"]);
     let c = check(&out, "head_lock_runner_configs");
-    assert_eq!(c["ok"], json!(false), "{out}");
+    assert_eq!(c["ok"], json!(true), "{out}");
     assert_eq!(c["required"], json!(false), "{out}");
-    let detail = c["detail"].as_str().unwrap();
-    assert!(detail.contains("**/.cargo/config*"), "{detail}");
-    assert!(detail.contains("**/pyproject.toml"), "{detail}");
-    assert!(detail.contains("**/gradlew"), "{detail}");
 }
 
 /// A `git` first on PATH that answers `--version` and fails everything else

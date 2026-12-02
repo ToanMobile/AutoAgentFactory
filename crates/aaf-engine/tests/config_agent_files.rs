@@ -68,12 +68,14 @@ fn the_default_head_lock_covers_what_claude_code_loads_from_the_repository() {
 }
 
 #[test]
-fn a_repo_list_written_before_the_agent_globs_is_kept_as_it_is() {
-    // Written by an earlier `aaf init`: the key is set, so the list is the
-    // repository's own and the new defaults do not reach it (`aaf doctor`
-    // says so: `head_lock_agent_files`).
+fn a_repo_list_written_before_the_agent_globs_still_locks_them() {
+    // Written by an earlier `aaf init`: the key is set, but the agent files
+    // are a floor no tier drops (b166); the repository's own entry stays.
     let cfg = load_tiers(None, "[gate]\nhead_lock_globs = [\"**/tests/**\"]\n");
-    assert_eq!(cfg.repo.gate.head_lock_globs, ["**/tests/**"]);
+    assert_eq!(cfg.repo.gate.head_lock_globs[0], "**/tests/**");
+    for glob in AGENT_CONFIG_GLOBS {
+        assert!(cfg.repo.gate.head_lock_globs.iter().any(|g| g == glob));
+    }
 
     // A config that leaves the key alone gets them.
     let cfg = load_tiers(None, "[gate]\ncommand_timeout_secs = 60\n");
