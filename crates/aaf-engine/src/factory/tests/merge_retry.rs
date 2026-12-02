@@ -311,6 +311,12 @@ fn a_pr_merge_land_refused_for_a_conflict_goes_to_the_unblock_ladder() {
     // Rebased, gated and reviewed again, then the same PR merged.
     assert_eq!(world.state("t1"), TaskState::Done);
     assert_eq!(merge_calls(&world), 2);
+    // b168 (blind review P2-10): the base is fetched before the rebase, or
+    // a stale remote ref makes the rebase a no-op.
+    let ops = world.git.0.lock().unwrap().ops.clone();
+    let refused = ops.iter().position(|o| *o == "merge_pr").unwrap();
+    let rebase = refused + ops[refused..].iter().position(|o| *o == "rebase").unwrap();
+    assert!(ops[refused..rebase].contains(&"fetch"), "{ops:?}");
     let steps = world
         .db
         .events_for_task_by_kinds("t1", &[EventKind::UnblockStep], 10)

@@ -358,6 +358,11 @@ pub(crate) fn handle_with_opt(
                     deps.move_to(task_id, TaskState::Ready, None, &why)?;
                     return Ok(Next::Ready);
                 };
+                // A stale remote ref would make the rebase a no-op and waste
+                // a gate and review on the same refusal (b168, P2-10).
+                if let Err(err) = deps.git.fetch_base() {
+                    eprintln!("aaf: {task_id}: fetch before rebase: {err}");
+                }
                 let files = deps.git.rebase(worktree)?;
                 if files.is_empty() {
                     return regate(deps, &task, Some(worktree), &why);
