@@ -306,9 +306,10 @@ impl AgyRunner {
             )));
         }
         let mut spec = self.command(request)?;
+        // Streamed so the host stops the wrap-up too if it tries a tool.
         let mut args = vec![
             "--output-format".to_string(),
-            "json".to_string(),
+            "stream-json".to_string(),
             "--disable-slash-commands".to_string(),
             "--mode".to_string(),
             "plan".to_string(),
@@ -562,17 +563,48 @@ impl AgyRunner {
             )?;
             return Ok(outcome_from(out, None, expect_structured));
         };
+        let started = std::time::Instant::now();
+        let (out, seen) = self.run_streamed(spec.clone(), request, account.clone(), cap)?;
+        let Some(conversation) = seen
+            .conversation_id
+            .clone()
+            .filter(|_| seen.over_budget && seen.result.is_none())
+        else {
+            return Ok(streamed_outcome(out, &seen, expect_structured));
+        };
+        // The wrap-up gets what is left of the request's time (and its run
+        // deadline), and a budget of no tool at all.
+        let mut wrap_request = request.clone();
+        wrap_request.timeout_secs =
+            budget::wrap_up_secs(request.timeout_secs, started.elapsed().as_secs());
+        let resume = self.resume_command(request, &conversation, cap)?;
+        let (wrap, wrap_seen) = self.run_streamed(resume, &wrap_request, account, 0)?;
+        let mut outcome = streamed_outcome(wrap, &wrap_seen, expect_structured);
+        // The resumed result's usage covers the whole conversation (verified
+        // live); never report less than the stopped run's finished steps.
+        outcome.tokens_in = outcome.tokens_in.max(seen.tokens_in);
+        outcome.tokens_out = outcome.tokens_out.max(seen.tokens_out);
+        Ok(outcome)
+    }
+
+    /// Runs one streamed `agy` process under a tool budget: past it, the
+    /// run's process group is killed, as on a timeout.
+    fn run_streamed(
+        &self,
+        spec: CommandSpec,
+        request: &AgentRequest,
+        account: AccountPaths,
+        cap: u32,
+    ) -> PortResult<(super::pty::PtyOutput, budget::StreamWatch)> {
         let watch = Arc::new(Mutex::new(budget::StreamWatch::new(cap)));
         let feed = Arc::clone(&watch);
         let out = run_confined_with_tail(
-            spec.clone(),
+            spec,
             request,
             &self.env,
-            account.clone(),
+            account,
             "antigravity",
             Some(Box::new(move |line: &str| {
-                // Past the budget the run's process group is killed, as on a
-                // timeout; the wrap-up turn below then answers.
                 if feed
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -586,35 +618,23 @@ impl AgyRunner {
             GENERIC_TAIL_BYTES,
         )?;
         let seen = std::mem::take(&mut *watch.lock().unwrap_or_else(PoisonError::into_inner));
-        if let Some(result) = seen.result {
-            let mut out = out;
-            out.tail = budget::non_event_lines(&out.tail);
-            return Ok(outcome_from(out, Some(&result), expect_structured));
-        }
-        let Some(conversation) = seen.conversation_id.filter(|_| seen.over_budget) else {
-            // No result and not stopped by the budget: classify the failure
-            // from what is not an event (events quote the model's text).
-            let mut out = out;
-            out.tail = budget::non_event_lines(&out.tail);
-            return Ok(outcome_from(out, None, expect_structured));
-        };
-        let resume = self.resume_command(request, &conversation, cap)?;
-        let wrap = run_confined_with_tail(
-            resume,
-            request,
-            &self.env,
-            account,
-            "antigravity",
-            None,
-            GENERIC_TAIL_BYTES,
-        )?;
-        let mut outcome = outcome_from(wrap, None, expect_structured);
-        // The resumed result's usage covers the whole conversation (verified
-        // live); never report less than the stopped run's finished steps.
-        outcome.tokens_in = outcome.tokens_in.max(seen.tokens_in);
-        outcome.tokens_out = outcome.tokens_out.max(seen.tokens_out);
-        Ok(outcome)
+        Ok((out, seen))
     }
+}
+
+/// The outcome of a streamed run: its `result` event when it has one, else
+/// a failure classified from what is not an event (events quote the
+/// model's text), with the usage of the steps that finished.
+fn streamed_outcome(
+    mut out: super::pty::PtyOutput,
+    seen: &budget::StreamWatch,
+    expect_structured: bool,
+) -> AgentOutcome {
+    out.tail = budget::non_event_lines(&out.tail);
+    let mut outcome = outcome_from(out, seen.result.as_deref(), expect_structured);
+    outcome.tokens_in = outcome.tokens_in.max(seen.tokens_in);
+    outcome.tokens_out = outcome.tokens_out.max(seen.tokens_out);
+    outcome
 }
 
 /// The outcome of one `agy` process: `result` is the final `result` object

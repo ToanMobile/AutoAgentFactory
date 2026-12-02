@@ -22,11 +22,26 @@ pub(crate) fn wrap_up_prompt(cap: u32) -> String {
     )
 }
 
+/// The least time a wrap-up turn gets, even when the stopped run used up
+/// (nearly) all of the request's time.
+pub(crate) const WRAP_UP_FLOOR_SECS: u64 = 60;
+
+/// The wrap-up turn's timeout: what is left of the request's, so the run
+/// never takes about twice its timeout, but at least the floor (never more
+/// than the whole timeout) so the model can still answer.
+pub(crate) fn wrap_up_secs(total: u64, elapsed: u64) -> u64 {
+    total
+        .saturating_sub(elapsed)
+        .max(WRAP_UP_FLOOR_SECS.min(total))
+}
+
 /// What the host reads from a `stream-json` run, line by line.
 #[derive(Debug, Default)]
 pub(crate) struct StreamWatch {
     cap: u32,
     tool_steps: HashSet<u64>,
+    /// Tool steps that ended (`DONE` or `ERROR`).
+    finished_tools: HashSet<u64>,
     pub conversation_id: Option<String>,
     /// The `result` object of the final line, as JSON text.
     pub result: Option<String>,
@@ -46,7 +61,10 @@ impl StreamWatch {
     }
 
     /// Feeds one output line. True only on the line that first takes the
-    /// run past its tool budget: the caller stops the run then.
+    /// run past its tool budget: the caller stops the run then. The run is
+    /// past its budget once it starts more tool steps than the cap and the
+    /// first `cap` of them have ended, so parallel calls inside the budget
+    /// return their results before the stop.
     pub(crate) fn feed(&mut self, line: &str) -> bool {
         let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
             return false;
@@ -81,8 +99,20 @@ impl StreamWatch {
             return false;
         };
         self.tool_steps.insert(index);
-        let spent = u32::try_from(self.tool_steps.len()).unwrap_or(u32::MAX);
-        if spent > self.cap {
+        if matches!(step["state"].as_str(), Some("DONE" | "ERROR")) {
+            self.finished_tools.insert(index);
+        }
+        let cap = usize::try_from(self.cap).unwrap_or(usize::MAX);
+        if self.tool_steps.len() <= cap {
+            return false;
+        }
+        let mut started: Vec<u64> = self.tool_steps.iter().copied().collect();
+        started.sort_unstable();
+        if started
+            .iter()
+            .take(cap)
+            .all(|i| self.finished_tools.contains(i))
+        {
             self.over_budget = true;
             return true;
         }
@@ -91,10 +121,13 @@ impl StreamWatch {
 }
 
 /// The lines of a stream that are not JSON events: what is left to classify
-/// a failure from (the events quote the model's own text).
+/// a failure from (the events quote the model's own text). A JSON line
+/// without an `event` key, such as an error body, is kept.
 pub(crate) fn non_event_lines(tail: &str) -> String {
     tail.lines()
-        .filter(|l| serde_json::from_str::<Value>(l.trim()).map_or(true, |v| !v.is_object()))
+        .filter(|l| {
+            serde_json::from_str::<Value>(l.trim()).map_or(true, |v| v.get("event").is_none())
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -117,6 +150,7 @@ mod tests {
         assert!(!w.feed(&tool(2, "ACTIVE")));
         assert!(!w.feed(&tool(2, "DONE")));
         assert!(!w.feed(&tool(3, "ACTIVE")));
+        assert!(!w.feed(&tool(3, "ERROR")));
         assert!(w.feed(&tool(5, "ACTIVE")));
         assert!(!w.feed(&tool(6, "ACTIVE")), "stopped once");
         assert!(w.over_budget);
@@ -132,6 +166,48 @@ mod tests {
         let result: Value = serde_json::from_str(w.result.as_deref().unwrap()).unwrap();
         assert_eq!(result["response"], "ok");
         assert!(!w.over_budget);
+    }
+
+    /// Blind review of b173: parallel tool calls past the cap were stopped
+    /// before the calls inside the budget had returned anything.
+    #[test]
+    fn the_watch_waits_for_the_calls_inside_the_budget_to_finish() {
+        let mut w = StreamWatch::new(2);
+        assert!(!w.feed(&tool(1, "ACTIVE")));
+        assert!(!w.feed(&tool(2, "ACTIVE")));
+        assert!(!w.feed(&tool(3, "ACTIVE")), "1 and 2 still running");
+        assert!(!w.feed(&tool(1, "DONE")));
+        assert!(w.feed(&tool(2, "DONE")), "budget spent and read");
+        assert!(w.over_budget);
+    }
+
+    #[test]
+    fn a_zero_budget_stops_on_the_first_tool_step() {
+        let mut w = StreamWatch::new(0);
+        assert!(w.feed(&tool(4, "ACTIVE")));
+    }
+
+    /// The wrap-up gets what is left of the run's time, not a fresh timeout.
+    #[test]
+    fn the_wrap_up_gets_the_time_left_with_a_floor() {
+        assert_eq!(wrap_up_secs(1800, 600), 1200);
+        assert_eq!(wrap_up_secs(1800, 1790), WRAP_UP_FLOOR_SECS);
+        assert_eq!(wrap_up_secs(1800, 4000), WRAP_UP_FLOOR_SECS);
+        assert_eq!(
+            wrap_up_secs(30, 29),
+            30,
+            "never more than the whole timeout"
+        );
+    }
+
+    /// A JSON error that is not a stream event is kept to classify from.
+    #[test]
+    fn a_json_error_that_is_not_an_event_is_kept() {
+        let tail = "{\"error\":{\"code\":429,\"message\":\"quota\"}}\n";
+        assert_eq!(
+            non_event_lines(tail),
+            "{\"error\":{\"code\":429,\"message\":\"quota\"}}"
+        );
     }
 
     #[test]
