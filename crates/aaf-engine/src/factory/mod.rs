@@ -25,6 +25,7 @@ pub mod full_gate;
 mod git_real;
 mod git_real_base;
 mod infra_retry;
+pub mod landed;
 mod memory_distill;
 mod merge_retry;
 mod middleware;
@@ -42,6 +43,7 @@ mod select_pool;
 pub mod snapshots;
 pub mod stage_router;
 mod sweep;
+mod sweep_landed;
 mod sweep_squash;
 mod unblock;
 mod worker;
@@ -90,6 +92,20 @@ pub use stage_router::{
 pub trait Store:
     TaskStore + BudgetStore + RunStore + EventSink + KvStore + FingerprintStore
 {
+    /// Closes a task whose work was found on the base ([`landed`]), with the
+    /// same refusals as `aaf board done` without `--force` (active, running,
+    /// cancelled, unfinished subtasks). `Ok(None)`: this store cannot.
+    fn complete_landed_task(
+        &self,
+        _task_id: &str,
+        _reason: &str,
+        _commit: &str,
+        _pr_number: Option<u64>,
+        _now: i64,
+    ) -> PortResult<Option<Result<crate::db::DoneOutcome, crate::db::DoneRefusal>>> {
+        Ok(None)
+    }
+
     fn record_turn_snapshot(
         &self,
         _task_id: &str,
@@ -288,6 +304,26 @@ pub trait Store:
 }
 
 impl Store for crate::db::Db {
+    fn complete_landed_task(
+        &self,
+        task_id: &str,
+        reason: &str,
+        commit: &str,
+        pr_number: Option<u64>,
+        now: i64,
+    ) -> PortResult<Option<Result<crate::db::DoneOutcome, crate::db::DoneRefusal>>> {
+        let opts = crate::db::DoneOptions {
+            reason,
+            pr_number,
+            commit_sha: Some(commit),
+            force: false,
+            by: "factory",
+            source: "landed_on_base",
+        };
+        self.complete_task_manual_atomic(task_id, &opts, now)
+            .map(Some)
+    }
+
     fn record_turn_snapshot(
         &self,
         task_id: &str,

@@ -59,6 +59,8 @@ pub fn run(args: &DoneArgs, ctx: &Ctx) -> CmdResult {
         pr_number: args.pr,
         commit_sha: commit.as_deref(),
         force: args.force,
+        by: "human",
+        source: "aaf_board_done",
     };
 
     let outcome = match db

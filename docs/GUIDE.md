@@ -298,6 +298,8 @@ stateDiagram-v2
     Review --> Gating: board rework
     Review --> Ready: board rework --rerun
     Blocked --> Ready: board unblock (human)
+    Ready --> Done: landed on the base
+    Blocked --> Done: landed on the base
     Done --> [*]
 
     classDef queued fill:#dbeafe,stroke:#1d4ed8,stroke-width:1.5px,color:#0b1f44
@@ -309,6 +311,8 @@ stateDiagram-v2
     class Review, Done good
     class Blocked bad
 ```
+
+**Work that lands outside the factory.** When `aaf run` starts, after it fetches the base, it closes every `backlog`, `ready`, `blocked` or `review` task whose work is already on the base. Two kinds of evidence count, and neither can change after the merge. The first is a commit reachable from the base with a line `AAF-Task: <id>[, <id>…]`. The second is a merged pull request from this repository whose head branch is `aaf/<id>`, with its merge commit reachable from the base. A task id mentioned only in a PR title, body or comment closes nothing, because those stay editable. The close uses the refusals of `aaf board done` without `--force`: an active, cancelled or running task stays open, and so does a parent with an open subtask. The event records `by: factory`, `source: landed_on_base`, the commit and the PR. A chat session that finishes a board task therefore writes the `AAF-Task:` line (or works on `aaf/<id>`), and nobody runs `aaf board done` by hand.
 
 *The moves the factory and the `aaf board` commands make. New tasks start in Ready; `aaf board unblock` and `aaf board rework` are the human's way back in. The domain also defines `backlog` and `cancelled`, and `aaf status` counts them, but no command on `main` moves a task into either state yet.*
 

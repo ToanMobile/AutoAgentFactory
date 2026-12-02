@@ -19,6 +19,11 @@ pub struct DoneOptions<'a> {
     pub pr_number: Option<u64>,
     pub commit_sha: Option<&'a str>,
     pub force: bool,
+    /// Who closed it, recorded on the events: `human` for `aaf board done`,
+    /// `factory` when the work was found landed on the base.
+    pub by: &'a str,
+    /// What closed it (`aaf_board_done`, `landed_on_base`).
+    pub source: &'a str,
 }
 
 /// Successful result of [`Db::complete_task_manual_atomic`].
@@ -130,6 +135,8 @@ impl Db {
         let pr_number = opts.pr_number;
         let commit_sha = opts.commit_sha.map(str::to_string);
         let force = opts.force;
+        let by = opts.by.to_string();
+        let source = opts.source.to_string();
 
         self.write(move |tx| {
             let row: Option<TaskDoneRow> = tx
@@ -224,8 +231,8 @@ impl Db {
                 "to": TaskState::Done.as_str(),
                 "why": reason,
                 "reason": reason,
-                "by": "human",
-                "source": "aaf_board_done",
+                "by": by,
+                "source": source,
             });
             if let Some(obj) = payload.as_object_mut() {
                 if let Some(pr) = pr_number {
@@ -253,7 +260,7 @@ impl Db {
                 let mut merge_ev = json!({
                     "merged": true,
                     "kind": "manual_done",
-                    "by": "human",
+                    "by": by,
                 });
                 if let Some(obj) = merge_ev.as_object_mut() {
                     if let Some(pr) = pr_number {
@@ -366,6 +373,8 @@ mod tests {
             pr_number: Some(455),
             commit_sha: Some("bcbd084e"),
             force: false,
+            by: "human",
+            source: "aaf_board_done",
         };
         let out = db
             .complete_task_manual_atomic("t-1", &opts, 200)
@@ -397,6 +406,8 @@ mod tests {
             pr_number: Some(455),
             commit_sha: None,
             force: false,
+            by: "human",
+            source: "aaf_board_done",
         };
         assert_eq!(
             db.complete_task_manual_atomic("t-c", &no_force, 200)
@@ -436,6 +447,8 @@ mod tests {
             pr_number: None,
             commit_sha: None,
             force: false,
+            by: "human",
+            source: "aaf_board_done",
         };
         assert!(matches!(
             db.complete_task_manual_atomic("t-run", &opts, 200).unwrap(),

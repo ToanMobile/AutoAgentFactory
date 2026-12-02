@@ -240,6 +240,10 @@ impl<'a> Scheduler<'a> {
     {
         let fresh = self.fetch_base();
         self.sweep_review(fresh)?;
+        // Only against a freshly fetched base: a stale one finds nothing new.
+        if fresh {
+            self.sweep_landed()?;
+        }
         self.state.last_review_sweep = Some(Instant::now());
         self.state.last_review_sweep_now = Some(self.deps.now());
         if !self.is_stopping() {
