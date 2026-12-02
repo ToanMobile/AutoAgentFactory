@@ -20,7 +20,8 @@ use aaf_domain::gate::{
     Receipt, StoreComplianceReport,
 };
 use aaf_domain::ports::{
-    AgentOutcome, AgentRequest, AgentRunner, Clock, EventSink, LimitHit, PortResult, TaskStore,
+    AgentOutcome, AgentRequest, AgentRunner, Clock, EventSink, LimitHit, PortResult, RunStore,
+    TaskStore,
 };
 use aaf_domain::task::{ImmutableSpec, Priority, Task, TaskState};
 use aaf_engine::db::Db;
@@ -335,10 +336,29 @@ fn factory_reruns_flaky_test_classifies_flaky_and_regates_to_review() {
         Some("rerun_tests"),
         "expected T2 RerunTests action, got payload: {payload}"
     );
-    assert_eq!(summary.agent_runs, 1, "flaky recovery must not rerun agent");
+    assert_eq!(
+        db.runs_for_task("t1").unwrap().len(),
+        1,
+        "flaky recovery must not rerun agent"
+    );
+    // Plan v2 item 5: the flake files one deflake task; any other agent run
+    // in this invocation is that task's.
+    let deflake: Vec<_> = db
+        .list_tasks(None, None)
+        .unwrap()
+        .into_iter()
+        .filter(|t| {
+            t.fingerprint
+                .as_deref()
+                .is_some_and(|f| f.starts_with("full-gate:flaky:"))
+        })
+        .collect();
+    assert_eq!(deflake.len(), 1, "one deflake task: {summary:?}");
+    let deflake_runs = db.runs_for_task(&deflake[0].id).unwrap().len() as u32;
+    assert_eq!(summary.agent_runs, 1 + deflake_runs, "{summary:?}");
     assert_eq!(
         summary.review,
-        vec!["t1"],
+        vec!["t1".to_string(), deflake[0].id.clone()],
         "re-gate after flaky classification must pass into Review"
     );
 }

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Plan v2 item 6: `agy` has no `--max-turns` flag, so a turn cap set on the
 //! request never reached Antigravity and one plan challenger read 571k input
 //! tokens. The runner states the cap in the prompt itself.
