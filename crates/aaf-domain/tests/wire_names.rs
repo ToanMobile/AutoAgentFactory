@@ -372,6 +372,7 @@ fn unblock_action_is_tagged_by_action() {
         title: "t".to_string(),
         description: "d".to_string(),
         acceptance: vec!["a".to_string()],
+        depends_on_previous: false,
     };
     assert_wire(&[
         (

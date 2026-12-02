@@ -76,6 +76,10 @@ pub struct SubtaskPlan {
     pub title: String,
     pub description: String,
     pub acceptance: Vec<String>,
+    /// Builds on code the previous plan in the same split adds, so it starts
+    /// only once that subtask is done, whatever files each one touches.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub depends_on_previous: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

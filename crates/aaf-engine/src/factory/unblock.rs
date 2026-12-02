@@ -508,6 +508,7 @@ fn spawn_subtasks(
             // The parent id left no room for a suffix.
             id = format!("s-{}", unique_id());
         }
+        let after_previous = chain_sequentially || plan.depends_on_previous;
         let spec = ImmutableSpec {
             description: plan.description,
             acceptance: plan.acceptance,
@@ -518,7 +519,7 @@ fn spawn_subtasks(
             child.scope_paths = per_plan_paths[index].clone();
         }
         dep_edges.push((parent.id.clone(), child.id.clone()));
-        if chain_sequentially && let Some(ref prev) = prev_id {
+        if after_previous && let Some(ref prev) = prev_id {
             dep_edges.push((child.id.clone(), prev.clone()));
         }
         prev_id = Some(child.id.clone());
@@ -671,6 +672,7 @@ mod tests {
             title: title.to_string(),
             description: desc.to_string(),
             acceptance: vec!["ok".to_string()],
+            depends_on_previous: false,
         }
     }
 
@@ -731,6 +733,7 @@ mod tests {
             title: title.to_string(),
             description: desc.to_string(),
             acceptance: vec!["ok".to_string()],
+            depends_on_previous: false,
         };
 
         // Any child referencing a file outside parent's `src` disables narrowing.
@@ -762,6 +765,7 @@ mod tests {
             title: "Fix src/parser.rs:12:4 error".to_string(),
             description: "Refactor crates/core/lib.rs:88 and keep clean".to_string(),
             acceptance: vec!["Add regression test in tests/parser_tests.rs:42".to_string()],
+            depends_on_previous: false,
         };
         assert_eq!(
             extract_plan_paths(&plan),

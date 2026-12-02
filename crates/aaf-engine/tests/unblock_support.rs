@@ -302,6 +302,7 @@ pub fn plan(title: &str) -> SubtaskPlan {
         title: title.to_string(),
         description: format!("Do {title}"),
         acceptance: vec![format!("{title} works")],
+        depends_on_previous: false,
     }
 }
 

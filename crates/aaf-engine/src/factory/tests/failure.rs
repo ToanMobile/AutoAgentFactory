@@ -123,6 +123,33 @@ fn tier_four_creates_subtasks_that_hold_the_parent_back() {
     assert_eq!(summary.waiting_for_account, 0);
 }
 
+/// Live on GeelyEx2 (t-505acc09): subtask 2 needed the function subtask 1
+/// adds, but the two touched different files, so they were not chained and
+/// subtask 2 started on a base without it (its plan debate then escalated
+/// to a human). A plan that says it builds on the previous one now waits
+/// for it, whatever files each touches.
+#[test]
+fn a_subtask_that_builds_on_the_previous_one_waits_for_it() {
+    let world = World::new();
+    world.add("t1");
+    make_red(&world, "t1");
+    world.runner.0.lock().unwrap().proposer_text = Some(
+        r#"[{"title":"parser","description":"add `src/parser.rs` helper","acceptance":["a passes"]},
+            {"title":"wiring","description":"call it from `src/service.rs`","acceptance":["b passes"],
+             "depends_on_previous":true}]"#
+            .to_string(),
+    );
+
+    world.once();
+    world.once();
+
+    let children = world.db.children_of("t1").unwrap();
+    let ids: Vec<&str> = children.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, vec!["t1-s1", "t1-s2"]);
+    assert_eq!(world.db.deps_of("t1-s2").unwrap(), vec!["t1-s1"]);
+    assert!(world.db.deps_of("t1-s1").unwrap().is_empty());
+}
+
 #[test]
 fn a_limit_hit_on_the_only_account_waits_for_the_cooldown_instead_of_failing() {
     let world = World::new();
