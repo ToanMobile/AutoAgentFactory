@@ -18,6 +18,9 @@ use aaf_engine::config::{
     LOCAL_CONFIG_REL, REPO_CONFIG_REL, detect_stack, effective_profile, render_repo_config,
 };
 use aaf_engine::executors::find_on_path;
+use aaf_engine::hook_settings::antigravity_json::{
+    merge_antigravity_hooks_json, refuse_symlinked_hooks_json,
+};
 use aaf_engine::hook_settings::multi_host::{self, HookHostTarget};
 use serde_json::json;
 
@@ -183,6 +186,9 @@ pub(crate) fn init(args: &InitArgs, ctx: &Ctx, current_exe: Option<&Path>) -> Cm
         if target == HookHostTarget::Claude {
             continue;
         }
+        if target == HookHostTarget::Antigravity {
+            refuse_symlinked_hooks_json(&repo_root).map_err(CmdError::new)?;
+        }
         let path = repo_root.join(target.settings_rel());
         let existing = read_optional(&path)?;
         let (text, change) = match target {
@@ -193,9 +199,12 @@ pub(crate) fn init(args: &InitArgs, ctx: &Ctx, current_exe: Option<&Path>) -> Cm
             HookHostTarget::Gemini => {
                 multi_host::merge_gemini_hook(existing.as_deref(), &raw_hook_cmd)
             }
-            HookHostTarget::Antigravity => {
-                multi_host::merge_antigravity_hook(existing.as_deref(), &raw_hook_cmd)
-            }
+            // Antigravity loads `.agents/hooks.json` and blocks every call
+            // when its hook cannot start, so the path is always absolute.
+            HookHostTarget::Antigravity => hook_path
+                .to_str()
+                .ok_or_else(|| format!("{} is not valid UTF-8", hook_path.display()))
+                .and_then(|abs| merge_antigravity_hooks_json(existing.as_deref(), abs)),
             HookHostTarget::Opencode => {
                 multi_host::merge_opencode_hook(existing.as_deref(), &raw_hook_cmd)
             }

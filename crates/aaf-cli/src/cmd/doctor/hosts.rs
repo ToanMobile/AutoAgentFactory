@@ -15,7 +15,9 @@ use aaf_engine::github_board::has_trusted_login;
 use aaf_engine::hook_settings::{
     antigravity_json::{ANTIGRAVITY_HOOKS_JSON_REL, check_antigravity_hooks_json},
     check_base_for_executor, check_worktree_for_executor,
-    multi_host::{HookHostTarget, HostHookStatus, check_host_if_present},
+    multi_host::{
+        HookHostTarget, HostHookStatus, check_gemini_antigravity_entry, check_host_if_present,
+    },
 };
 use serde_json::Value;
 
@@ -36,7 +38,13 @@ pub(super) fn repo_hook_checks(
         ];
     };
     [
-        advisory("multi_host_hooks", multi_host_hooks(root)),
+        advisory(
+            "multi_host_hooks",
+            multi_host_hooks(
+                root,
+                crate::cmd::run::antigravity_guard::antigravity_installed(&ctx.home),
+            ),
+        ),
         required("executor_hooks", executor_hooks(ctx, root, repo)),
         advisory(
             "readonly_executor_hooks",
@@ -232,9 +240,14 @@ fn inspect_single_host(
     }
 }
 
-/// Reports Codex, Gemini/Antigravity, and OpenCode hook registrations when
-/// configured in `repo_root`.
-pub(super) fn multi_host_hooks(repo_root: &Path) -> Result<String, String> {
+/// Reports Codex, Gemini, OpenCode and Antigravity hook registrations when
+/// configured in `repo_root`. Antigravity counts only through the file it
+/// loads, `.agents/hooks.json`; when Antigravity is installed on this machine
+/// (`antigravity_installed`) that file missing is a failure.
+pub(super) fn multi_host_hooks(
+    repo_root: &Path,
+    antigravity_installed: bool,
+) -> Result<String, String> {
     let mut ok_parts = Vec::new();
     let mut bad_parts = Vec::new();
 
@@ -244,32 +257,22 @@ pub(super) fn multi_host_hooks(repo_root: &Path) -> Result<String, String> {
         &mut ok_parts,
         &mut bad_parts,
     );
-    match (
-        check_host_if_present(repo_root, HookHostTarget::Gemini),
-        check_host_if_present(repo_root, HookHostTarget::Antigravity),
-    ) {
-        (HostHookStatus::Registered(reg), _) => {
-            ok_parts.push(format!(
-                "gemini={} ({})",
-                reg.command,
-                HookHostTarget::Gemini.settings_rel()
-            ));
+    let gemini_rel = HookHostTarget::Gemini.settings_rel();
+    match check_host_if_present(repo_root, HookHostTarget::Gemini) {
+        HostHookStatus::Registered(reg) => {
+            ok_parts.push(format!("gemini={} ({gemini_rel})", reg.command));
         }
-        (_, HostHookStatus::Registered(reg)) => {
-            ok_parts.push(format!(
-                "antigravity={} ({}; covers gemini tools)",
-                reg.command,
-                HookHostTarget::Antigravity.settings_rel()
-            ));
-        }
-        (HostHookStatus::NotConfigured, HostHookStatus::NotConfigured) => {}
-        (HostHookStatus::Invalid(reason), HostHookStatus::Invalid(_))
-        | (HostHookStatus::Invalid(reason), HostHookStatus::NotConfigured)
-        | (HostHookStatus::NotConfigured, HostHookStatus::Invalid(reason)) => {
-            bad_parts.push(format!(
-                "{}: {reason}",
-                HookHostTarget::Gemini.settings_rel()
-            ));
+        HostHookStatus::NotConfigured => {}
+        HostHookStatus::Invalid(reason) => {
+            // The legacy `--host antigravity` entry still guards Gemini CLI.
+            match check_gemini_antigravity_entry(repo_root) {
+                Ok(reg) => ok_parts.push(format!(
+                    "gemini={} ({gemini_rel} `--host antigravity` entry; covers gemini \
+                     tools, not read by Antigravity)",
+                    reg.command
+                )),
+                Err(_) => bad_parts.push(format!("{gemini_rel}: {reason}")),
+            }
         }
     }
     inspect_single_host(
@@ -281,8 +284,12 @@ pub(super) fn multi_host_hooks(repo_root: &Path) -> Result<String, String> {
     // What Antigravity (IDE / agy) actually loads; `aaf run` installs it.
     match check_antigravity_hooks_json(repo_root) {
         Ok(Some(reg)) => ok_parts.push(format!(
-            "antigravity-workspace={} ({ANTIGRAVITY_HOOKS_JSON_REL})",
+            "antigravity={} ({ANTIGRAVITY_HOOKS_JSON_REL})",
             reg.command
+        )),
+        Ok(None) if antigravity_installed => bad_parts.push(format!(
+            "{ANTIGRAVITY_HOOKS_JSON_REL}: Antigravity is installed on this machine but this \
+             checkout has no guard for it — fix: run `aaf doctor --install-guards`"
         )),
         Ok(None) => {}
         Err(problem) => bad_parts.push(format!("{ANTIGRAVITY_HOOKS_JSON_REL}: {problem}")),
@@ -537,5 +544,20 @@ mod tests {
             };
             assert!(!detail.is_empty());
         }
+    }
+
+    /// R19 (grok): with Antigravity on the machine, a checkout without
+    /// `.agents/hooks.json` is reported, not passed as "claude only".
+    #[test]
+    fn a_missing_antigravity_guard_fails_only_when_antigravity_is_installed() {
+        let Ok(dir) = tempfile::tempdir() else {
+            panic!("tempdir");
+        };
+        let Err(problem) = multi_host_hooks(dir.path(), true) else {
+            panic!("a missing guard must fail when Antigravity is installed");
+        };
+        assert!(problem.contains(ANTIGRAVITY_HOOKS_JSON_REL), "{problem}");
+        assert!(problem.contains("aaf doctor --install-guards"), "{problem}");
+        assert!(multi_host_hooks(dir.path(), false).is_ok());
     }
 }

@@ -371,14 +371,13 @@ fn checked_executor_hook(
         "codex" => super::multi_host::check_codex(repo_root).map(Some),
         "gemini" => super::multi_host::check_gemini(repo_root)
             .or_else(|primary_err| {
-                super::multi_host::check_antigravity(repo_root).map_err(|_| primary_err)
+                super::multi_host::check_gemini_antigravity_entry(repo_root)
+                    .map_err(|_| primary_err)
             })
             .map(Some),
-        "antigravity" => super::multi_host::check_antigravity(repo_root)
-            .or_else(|primary_err| {
-                super::multi_host::check_gemini(repo_root).map_err(|_| primary_err)
-            })
-            .map(Some),
+        // Only the file Antigravity loads counts: `.gemini/settings.json`
+        // would certify a guard the agent never runs.
+        "antigravity" => super::multi_host::check_antigravity(repo_root).map(Some),
         "opencode" => super::multi_host::check_opencode(repo_root).map(Some),
         _ => Ok(None),
     }
@@ -387,7 +386,8 @@ fn checked_executor_hook(
 /// Validates the matching host hook settings file in `repo_root` for `executor`.
 ///
 /// Checks `.claude/settings.json` (`claude`), `.codex/hooks.json` (`codex`),
-/// `.gemini/settings.json` (`gemini`/`antigravity`), or `.opencode/hooks.json`
+/// `.gemini/settings.json` (`gemini`), `.agents/hooks.json` (`antigravity`),
+/// or `.opencode/hooks.json`
 /// (`opencode`). Unknown / `custom` executors return `Ok(())`.
 pub fn validate_for_executor(repo_root: &Path, executor: &str) -> Result<(), String> {
     checked_executor_hook(repo_root, executor).map(|_| ())
@@ -426,9 +426,11 @@ pub fn check_worktree_for_executor(
     resolve_program(&program, path_var, Some(worktree))
         .map(|_| ())
         .map_err(|problem| {
+            let rel = host_base_spec(&normalized).map_or("the hook settings file", |(r, _, _)| r);
             format!(
-                "the agent would run without {HOOK_BINARY}: {problem} — fix: start `aaf run` \
-                 with {HOOK_BINARY} on PATH, then `aaf board unblock` the task"
+                "the agent would run without {HOOK_BINARY}: {problem} — fix: {}, then `aaf \
+                 board unblock` the task",
+                missing_program_fix(&program, rel)
             )
         })
 }
@@ -473,6 +475,20 @@ fn host_file_matches_base(worktree: &Path, normalized: &str, base: &str) -> Resu
     Ok(())
 }
 
+/// How to fix a registered hook program that does not start: a bare name
+/// needs PATH, an absolute path (`.agents/hooks.json`) needs the binary back
+/// there or the file pointed at where it now is.
+fn missing_program_fix(program: &str, settings_rel: &str) -> String {
+    if Path::new(program).is_absolute() {
+        format!(
+            "reinstall {HOOK_BINARY} at {program}, or commit {settings_rel} pointing at the \
+             installed one (`aaf init --hook-host` writes it) on the base branch"
+        )
+    } else {
+        format!("start `aaf run` with {HOOK_BINARY} on PATH")
+    }
+}
+
 type HostTextCheck = fn(&str) -> Result<super::Registered, String>;
 
 fn host_base_spec(
@@ -490,9 +506,9 @@ fn host_base_spec(
             Some(covering_antigravity_hook),
         )),
         "antigravity" => Some((
-            GEMINI_SETTINGS_REL,
-            covering_antigravity_hook,
-            Some(covering_gemini_hook),
+            super::antigravity_json::ANTIGRAVITY_HOOKS_JSON_REL,
+            super::antigravity_json::covering_antigravity_hooks_json,
+            None,
         )),
         "opencode" => Some((OPENCODE_HOOKS_REL, covering_opencode_hook, None)),
         _ => None,
@@ -540,8 +556,8 @@ pub fn check_base_for_executor(
         .map_err(|problem| {
             format!(
                 "the agents of this run would start without {HOOK_BINARY}: {settings_rel} for \
-                 {normalized} on the base branch: {problem} — fix: start `aaf run` with \
-                 {HOOK_BINARY} on PATH; no task was touched"
+                 {normalized} on the base branch: {problem} — fix: {}; no task was touched",
+                missing_program_fix(&program, settings_rel)
             )
         })
 }
