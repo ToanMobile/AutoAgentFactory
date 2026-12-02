@@ -178,6 +178,16 @@ fn a_higher_tier_cannot_undo_what_a_lower_override_tightened() {
     assert_eq!(cfg.warnings.len(), 2, "{:?}", cfg.warnings);
 }
 
+/// The globs a test listed, without the floor every tier keeps (b166).
+fn listed(globs: &[String]) -> Vec<&str> {
+    use aaf_domain::head_lock_globs::{AGENT_CONFIG_GLOBS, RUNNER_CONFIG_GLOBS};
+    globs
+        .iter()
+        .map(String::as_str)
+        .filter(|g| !AGENT_CONFIG_GLOBS.contains(g) && !RUNNER_CONFIG_GLOBS.contains(g))
+        .collect()
+}
+
 #[test]
 fn head_lock_globs_are_a_union_and_tier_two_entries_survive() {
     let tier2 = "[gate]\nhead_lock_globs = [\"a/**\", \"b/**\"]\n";
@@ -189,7 +199,7 @@ fn head_lock_globs_are_a_union_and_tier_two_entries_survive() {
         ConfigOverlay::default(),
     );
     assert_eq!(
-        added.repo.gate.head_lock_globs,
+        listed(&added.repo.gate.head_lock_globs),
         vec!["a/**", "b/**", "c/**"]
     );
 
@@ -200,7 +210,10 @@ fn head_lock_globs_are_a_union_and_tier_two_entries_survive() {
         &[],
         ConfigOverlay::default(),
     );
-    assert_eq!(emptied.repo.gate.head_lock_globs, vec!["a/**", "b/**"]);
+    assert_eq!(
+        listed(&emptied.repo.gate.head_lock_globs),
+        vec!["a/**", "b/**"]
+    );
 
     let mut cli = ConfigOverlay::default();
     cli.gate.head_lock_globs = Some(vec!["d/**".to_string()]);
@@ -211,7 +224,7 @@ fn head_lock_globs_are_a_union_and_tier_two_entries_survive() {
         cli,
     );
     assert_eq!(
-        both.repo.gate.head_lock_globs,
+        listed(&both.repo.gate.head_lock_globs),
         vec!["a/**", "b/**", "c/**", "d/**"]
     );
 }
@@ -294,7 +307,9 @@ fn tier_two_itself_may_set_any_gate_value() {
     );
     assert_eq!(cfg.repo.gate.store_compliance, StoreMode::Off);
     assert_eq!(cfg.repo.gate.min_android_target_sdk, 21);
-    assert!(cfg.repo.gate.head_lock_globs.is_empty());
+    // An empty list keeps only the floor (b166).
+    assert!(listed(&cfg.repo.gate.head_lock_globs).is_empty());
+    assert!(!cfg.repo.gate.head_lock_globs.is_empty());
     assert!(cfg.warnings.is_empty());
 }
 
@@ -317,4 +332,27 @@ fn run_overlay_max_turns_applies_across_local_and_cli() {
         cli,
     );
     assert_eq!(cli_cfg.repo.run.max_turns, Some(0));
+}
+
+/// R21 (live GeelyEx2 doctor): a committed tier-2 list replaced the default
+/// head lock and dropped `.grok/**`, `.cursor/**`, `.autofactory/roles/**`
+/// and 13 runner configs, so a task could change what agents load (their
+/// own guard included) or how tests run without an audit. Those two groups
+/// are a floor no tier can remove.
+#[test]
+fn tier_two_cannot_drop_the_agent_and_runner_config_locks() {
+    use aaf_domain::head_lock_globs::{AGENT_CONFIG_GLOBS, RUNNER_CONFIG_GLOBS};
+    for tier2 in [
+        "[gate]\nhead_lock_globs = []\n",
+        "[gate]\nhead_lock_globs = [\"**/build.gradle.kts\"]\n",
+    ] {
+        let cfg = run(tier2, None, &[], ConfigOverlay::default());
+        let globs = &cfg.repo.gate.head_lock_globs;
+        for floor in AGENT_CONFIG_GLOBS.iter().chain(RUNNER_CONFIG_GLOBS) {
+            assert!(globs.iter().any(|g| g == floor), "{tier2}: missing {floor}");
+        }
+        if tier2.contains("gradle") {
+            assert!(globs.iter().any(|g| g == "**/build.gradle.kts"));
+        }
+    }
 }

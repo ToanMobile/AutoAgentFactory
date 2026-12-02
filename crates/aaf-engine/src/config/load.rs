@@ -364,6 +364,18 @@ pub fn tighten_trusted_base_from_env(
     tighten_trusted_base(repo, global, local_repo_root, &process_env)
 }
 
+/// What agents load from the repository (their own guard included) and how
+/// its tests and builds run stay head-locked whatever tier 2 lists: a
+/// committed list adds to these groups and cannot drop them.
+fn floor_head_lock_globs(globs: &mut Vec<String>) {
+    use aaf_domain::head_lock_globs::{AGENT_CONFIG_GLOBS, RUNNER_CONFIG_GLOBS};
+    for floor in AGENT_CONFIG_GLOBS.iter().chain(RUNNER_CONFIG_GLOBS) {
+        if !globs.iter().any(|g| g == floor) {
+            globs.push((*floor).to_string());
+        }
+    }
+}
+
 fn apply_trusted_merges(
     global: &GlobalConfig,
     repo: &mut RepoConfig,
@@ -381,6 +393,7 @@ fn apply_trusted_merges(
             message,
         },
     )?;
+    floor_head_lock_globs(&mut repo.gate.head_lock_globs);
     merge_cross_audit(&global.cross_audit, &mut repo.cross_audit, warnings);
     merge_cross_audit_dual(
         &global.cross_audit,
