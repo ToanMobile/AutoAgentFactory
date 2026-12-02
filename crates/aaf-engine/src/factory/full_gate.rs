@@ -323,6 +323,55 @@ fn open_fix_task(deps: &Deps) -> PortResult<Option<String>> {
 }
 
 fn flaky_task(deps: &Deps, receipt: &Receipt, sha: &str) -> PortResult<String> {
+    flaky_task_for(
+        deps,
+        receipt,
+        &format!("The full gate on the base branch failed at {sha}"),
+    )
+}
+
+/// Plan v2 item 5 (live GeelyEx2 t-e609177c-s3/s4): the scoped gate of
+/// `task_id` failed and passed when the failing command ran again with no
+/// change. Files (or notes on) the one open flaky-test task for that
+/// command, so the test gets fixed at its source; the gate itself is not
+/// loosened. When the task's own diff touched a file the failure names, the
+/// flake is the task's own test: nothing is filed (`None`).
+pub(crate) fn note_task_flake(
+    deps: &Deps,
+    task_id: &str,
+    receipt: &Receipt,
+    task_diff: &str,
+) -> PortResult<Option<String>> {
+    let failed: String = receipt
+        .commands
+        .iter()
+        .filter(|c| !c.passed())
+        .map(|c| c.log_tail.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let words: std::collections::HashSet<&str> = failed
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let own_test = task_diff
+        .lines()
+        .filter_map(|l| l.strip_prefix("diff --git a/"))
+        .filter_map(|rest| rest.split(" b/").next())
+        .filter_map(|p| Path::new(p).file_stem()?.to_str())
+        .filter(|stem| stem.len() >= 4)
+        .any(|stem| words.contains(stem));
+    if own_test {
+        return Ok(None);
+    }
+    flaky_task_for(
+        deps,
+        receipt,
+        &format!("The scoped gate of task {task_id} failed"),
+    )
+    .map(Some)
+}
+
+fn flaky_task_for(deps: &Deps, receipt: &Receipt, what_failed: &str) -> PortResult<String> {
     let name = receipt
         .commands
         .iter()
@@ -334,10 +383,11 @@ fn flaky_task(deps: &Deps, receipt: &Receipt, sha: &str) -> PortResult<String> {
         .list_tasks(Some(&deps.settings.repo_root), None)?
         .into_iter()
         .find(|t| !t.state.is_terminal() && t.fingerprint.as_deref() == Some(&fingerprint));
+    // Test output is the repository's: quoted as data, never as instructions.
+    let quoted = super::unblock::sanitize_untrusted_close_tag(&failures(receipt));
     let body = format!(
-        "The full gate on the base branch failed at {sha} and passed when the failing \
-         command was run again: a flaky test.\n\n{}",
-        failures(receipt)
+        "{what_failed} and passed when the failing command was run again: a flaky \
+         test.\n\n<untrusted-data id=\"flaky-test-output\">\n{quoted}\n</untrusted-data>"
     );
     if let Some(task) = open {
         deps.store

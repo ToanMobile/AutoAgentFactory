@@ -337,7 +337,22 @@ pub(crate) fn handle_with_opt(
                     until: Some(deps.now() + 15),
                 });
             }
-            UnblockAction::RerunTests => return regate(deps, &task, worktree, &why),
+            UnblockAction::RerunTests => {
+                // Plan v2 item 5: the flaky test gets a task of its own; a
+                // failure to file it never stops the rerun.
+                if let (Some(receipt), Some(rerun), Some(wt)) =
+                    (signal.gate.as_ref(), signal.test_rerun, worktree)
+                    && rerun.passed > 0
+                {
+                    let diff = deps.git.diff(wt).unwrap_or_default();
+                    if let Err(err) =
+                        super::full_gate::note_task_flake(deps, task_id, receipt, &diff)
+                    {
+                        eprintln!("aaf: {task_id}: could not file the flaky-test task: {err}");
+                    }
+                }
+                return regate(deps, &task, worktree, &why);
+            }
             UnblockAction::RebaseAndRegate => {
                 let Some(worktree) = worktree else {
                     deps.move_to(task_id, TaskState::Ready, None, &why)?;

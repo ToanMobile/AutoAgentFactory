@@ -46,4 +46,5 @@ mod selection;
 mod startup_sweep;
 mod sweep_landed;
 mod sweep_merged_pr;
+mod task_flake;
 pub(super) mod world;
