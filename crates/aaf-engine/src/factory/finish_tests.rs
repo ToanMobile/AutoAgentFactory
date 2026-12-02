@@ -50,6 +50,7 @@ fn receipt_with_durations(durations: &[u64]) -> Receipt {
                 duration_ms,
                 log_tail: String::new(),
                 slot_wait_ms: 0,
+                slot_waiting_at_kill: false,
             })
             .collect(),
         static_findings: Vec::new(),
@@ -422,6 +423,7 @@ fn settle_retries_transient_slot_starvation_without_rework_or_strike() {
                     .into(),
             // Plan v2 item 1: the wait the host measured, not the line.
             slot_wait_ms: 1_800_000,
+            slot_waiting_at_kill: true,
         }];
         rec
     };
@@ -534,6 +536,7 @@ fn settle_retries_transient_slot_starvation_without_rework_or_strike() {
         log_tail: "aaf slot: ./gradlew: no heavy slot within 300s; the command was not started\n"
             .into(),
         slot_wait_ms: 300_000,
+        slot_waiting_at_kill: false,
     }];
     // Plan v2 item 1: the same line with no wait the host saw is the
     // repository's own exit 75, not starvation.
@@ -575,6 +578,7 @@ fn settle_retries_transient_slot_starvation_without_rework_or_strike() {
         duration_ms: 1_800_000,
         log_tail: "aaf slot: ./gradlew: waiting for a heavy slot (every heavy slot is taken), 10s\naaf slot: ./gradlew: admitted to heavy slot 0 after 12s\n".into(),
         slot_wait_ms: 0,
+        slot_waiting_at_kill: false,
     }];
     let res_adm = settle(
         &deps,
@@ -623,6 +627,7 @@ fn settle_retries_transient_slot_starvation_without_rework_or_strike() {
         duration_ms: 1_800_000,
         log_tail: "> Task :app:testDebugUnitTest\nDeadlockTest > hangsForever() STARTED\n".into(),
         slot_wait_ms: 0,
+        slot_waiting_at_kill: false,
     }];
     let res_real = settle(
         &deps,

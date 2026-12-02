@@ -66,6 +66,8 @@ pub struct GitState {
     pub pr_feedback_calls: u32,
     /// Scripted `merge_pr` outcomes, oldest first; empty means unsupported.
     pub merge_pr_script: VecDeque<PrMergeOutcome>,
+    /// Order of `fetch_base`, `rebase` and `merge_pr` calls.
+    pub ops: Vec<&'static str>,
     /// `(pr_url, head_sha)` of every `merge_pr` call.
     pub merge_pr_calls: Vec<(String, String)>,
     /// Optional verified merged PR outcomes returned by `verified_merged_pr` (keyed by PR number).
@@ -174,6 +176,7 @@ impl GitOps for FakeGit {
     fn rebase(&self, worktree: &TaskWorktree) -> PortResult<Vec<String>> {
         let id = task_of(&worktree.path);
         let mut state = self.0.lock().unwrap();
+        state.ops.push("rebase");
         state.rebases.push(id.clone());
         state.log.push(format!("rebase:{id}"));
         Ok(state.rebase_conflicts.get(&id).cloned().unwrap_or_default())
@@ -244,7 +247,9 @@ impl GitOps for FakeGit {
         }))
     }
     fn fetch_base(&self) -> PortResult<()> {
-        self.0.lock().unwrap().fetches += 1;
+        let mut state = self.0.lock().unwrap();
+        state.fetches += 1;
+        state.ops.push("fetch");
         Ok(())
     }
     fn is_merged(&self, task_id: &str) -> PortResult<bool> {
@@ -261,6 +266,7 @@ impl GitOps for FakeGit {
         head_sha: &str,
     ) -> PortResult<PrMergeOutcome> {
         let mut state = self.0.lock().unwrap();
+        state.ops.push("merge_pr");
         state
             .merge_pr_calls
             .push((pr_url.to_string(), head_sha.to_string()));

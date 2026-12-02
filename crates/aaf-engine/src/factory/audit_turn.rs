@@ -555,7 +555,12 @@ pub(super) fn reviewer_infra_next_with(
             "why": unblock::one_line(&infra.raw, 300),
         }),
     )?;
-    if super::post_audit::count_auth_waits(deps, task_id)? > super::post_audit::MAX_AUTH_WAITS {
+    // An adopted PR's task cannot become Blocked (b168, blind review P2-5):
+    // it keeps waiting and the adopt lane's own retry cap ends it.
+    let adopting = deps.store.get_task(task_id)?.state == aaf_domain::task::TaskState::Adopting;
+    if !adopting
+        && super::post_audit::count_auth_waits(deps, task_id)? > super::post_audit::MAX_AUTH_WAITS
+    {
         unblock::block_untried(
             deps,
             task_id,

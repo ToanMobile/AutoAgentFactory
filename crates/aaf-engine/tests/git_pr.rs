@@ -37,6 +37,7 @@ fn command(name: &str, line: &str, exit_code: Option<i32>, timed_out: bool) -> C
         duration_ms: 12,
         log_tail: String::new(),
         slot_wait_ms: 0,
+        slot_waiting_at_kill: false,
     }
 }
 

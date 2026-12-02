@@ -358,6 +358,11 @@ pub(crate) fn handle_with_opt(
                     deps.move_to(task_id, TaskState::Ready, None, &why)?;
                     return Ok(Next::Ready);
                 };
+                // A stale remote ref would make the rebase a no-op and waste
+                // a gate and review on the same refusal (b168, P2-10).
+                if let Err(err) = deps.git.fetch_base() {
+                    eprintln!("aaf: {task_id}: fetch before rebase: {err}");
+                }
                 let files = deps.git.rebase(worktree)?;
                 if files.is_empty() {
                     return regate(deps, &task, Some(worktree), &why);
@@ -491,7 +496,7 @@ const GENERIC_STEMS: [&str; 8] = [
 /// Plan v2 item 4: `plan` names a file an earlier plan of the same split
 /// edits, by its stem as a whole word (`VoiceRoutingLogic.ngheBoMaSapMo`
 /// names `app/voice/VoiceRoutingLogic.kt`): it builds on that subtask.
-fn names_earlier_file(plan: &SubtaskPlan, earlier: &[Vec<String>]) -> bool {
+fn earlier_plans_named(plan: &SubtaskPlan, earlier: &[Vec<String>]) -> Vec<usize> {
     let text = format!(
         "{} {} {}",
         plan.title,
@@ -504,10 +509,16 @@ fn names_earlier_file(plan: &SubtaskPlan, earlier: &[Vec<String>]) -> bool {
         .collect();
     earlier
         .iter()
-        .flatten()
-        .filter_map(|p| std::path::Path::new(p).file_stem()?.to_str())
-        .filter(|stem| stem.len() >= 6 && !GENERIC_STEMS.contains(stem))
-        .any(|stem| words.contains(stem))
+        .enumerate()
+        .filter(|(_, paths)| {
+            paths
+                .iter()
+                .filter_map(|p| std::path::Path::new(p).file_stem()?.to_str())
+                .filter(|stem| stem.len() >= 6 && !GENERIC_STEMS.contains(stem))
+                .any(|stem| words.contains(stem))
+        })
+        .map(|(i, _)| i)
+        .collect()
 }
 
 fn can_narrow_subtask_scopes(
@@ -552,9 +563,9 @@ fn spawn_subtasks(
             // The parent id left no room for a suffix.
             id = format!("s-{}", unique_id());
         }
-        let after_previous = chain_sequentially
-            || plan.depends_on_previous
-            || names_earlier_file(&plan, &per_plan_paths[..index]);
+        let after_previous = chain_sequentially || plan.depends_on_previous;
+        // b168: an edge to each earlier subtask whose file this plan names.
+        let named = earlier_plans_named(&plan, &per_plan_paths[..index]);
         let spec = ImmutableSpec {
             description: plan.description,
             acceptance: plan.acceptance,
@@ -567,6 +578,14 @@ fn spawn_subtasks(
         dep_edges.push((parent.id.clone(), child.id.clone()));
         if after_previous && let Some(ref prev) = prev_id {
             dep_edges.push((child.id.clone(), prev.clone()));
+        }
+        for earlier in named {
+            let Some(dep) = children.get(earlier).map(|c: &Task| c.id.clone()) else {
+                continue;
+            };
+            if !dep_edges.contains(&(child.id.clone(), dep.clone())) {
+                dep_edges.push((child.id.clone(), dep));
+            }
         }
         prev_id = Some(child.id.clone());
         events.push(
@@ -793,9 +812,28 @@ mod tests {
         ];
         let paths: Vec<Vec<String>> = plans.iter().map(extract_plan_paths).collect();
         assert!(!plans_share_files(&paths));
-        assert!(!names_earlier_file(&plans[0], &paths[..0]));
-        assert!(names_earlier_file(&plans[1], &paths[..1]));
-        assert!(!names_earlier_file(&plans[2], &paths[..2]));
+        assert!(earlier_plans_named(&plans[0], &paths[..0]).is_empty());
+        assert_eq!(earlier_plans_named(&plans[1], &paths[..1]), vec![0]);
+        assert!(earlier_plans_named(&plans[2], &paths[..2]).is_empty());
+    }
+
+    /// b168 (blind review P2-6): the edge goes to the plan whose file is
+    /// named, not to whichever plan came just before.
+    #[test]
+    fn a_subtask_naming_a_non_adjacent_earlier_file_depends_on_that_one() {
+        let plans = [
+            sub(
+                "Rule",
+                "Add `ngheBoMaSapMo` to `app/voice/VoiceRoutingLogic.kt`",
+            ),
+            sub("Docs", "Write `docs/audits/477.md`"),
+            sub(
+                "Wire",
+                "Call `VoiceRoutingLogic.ngheBoMaSapMo` from `app/voice/VoiceSession.kt`",
+            ),
+        ];
+        let paths: Vec<Vec<String>> = plans.iter().map(extract_plan_paths).collect();
+        assert_eq!(earlier_plans_named(&plans[2], &paths[..2]), vec![0]);
     }
 
     #[test]

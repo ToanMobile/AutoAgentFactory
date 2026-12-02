@@ -52,8 +52,6 @@ pub const PROOF_ENV_EXIT_CODE: i32 = 75;
 /// without colliding with [`PROOF_ENV_EXIT_CODE`] (`DeviceUnavailable`).
 pub const PROOF_SLOT_BUSY_EXIT_CODE: i32 = 76;
 
-use crate::slot_log;
-
 const PROOF_PREFIX: &str = "proof required:";
 const DEVICE_DENIED_PREFIX: &str = "proof required: device denied:";
 
@@ -93,30 +91,23 @@ fn has_structured_tempfail_exit(reason: &str) -> bool {
         && !head.contains('\n')
 }
 
-/// True when a `proof required:` reason indicates nested `aaf slot` contention
-/// rather than a code or device failure: exit 76, an anchored "slot busy" /
-/// "no heavy slot" line, or a flow that timed out while its last line was an
-/// `aaf slot:` wait (heavy slot, memory, CPU, or a Layer-1 correctness lock).
-/// A wait line followed by other output only means the flow queued for a
-/// while before it ran, so it does not count.
+/// Written by the host right after `proof flow <name> failed: ` when it saw
+/// the flow's nested `aaf slot` still waiting at the kill, or giving up
+/// (exit 75/76) after a wait the host measured. A flow never writes there:
+/// its own output only follows the host's text.
+pub const PROOF_SLOT_NEVER_GRANTED: &str = "heavy slot never granted (host-observed)";
+
+/// True when a `proof required:` reason says the flow's build never got a
+/// heavy slot, as the host saw it (b168, blind review P2-3). Slot lines or
+/// exit codes the flow printed prove nothing: the repository writes those.
 pub fn is_proof_slot_starvation_reason(reason: &str) -> bool {
-    if !reason.starts_with(PROOF_PREFIX) {
+    let Some(rest) = reason.strip_prefix("proof required: proof verification failed: proof flow ")
+    else {
         return false;
-    }
-    let slot_busy_needle = format!(" failed (exit Some({PROOF_SLOT_BUSY_EXIT_CODE}))");
-    if reason.contains(&slot_busy_needle) {
-        return true;
-    }
-    let detail = proof_detail_lines(reason);
-    let never_started = detail.lines().any(|line| {
-        line.trim()
-            .to_ascii_lowercase()
-            .starts_with("proof: aaf slot busy")
-            || slot_log::is_slot_no_slot_line(line)
-    });
-    never_started
-        || (is_timed_out_proof_reason(reason)
-            && slot_log::last_command_line(detail).is_some_and(slot_log::is_slot_wait_line))
+    };
+    rest.split_once(" failed: ").is_some_and(|(name, after)| {
+        !name.contains('\n') && after.starts_with(PROOF_SLOT_NEVER_GRANTED)
+    })
 }
 
 /// `proof flow <name> failed: timed out after <N>s` (flows) or
@@ -295,5 +286,24 @@ mod proof_env_tests {
             "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(1)): proof: visual UI check failed: blank white screen on MainActivity".to_string(),
         ];
         assert_eq!(classify_proof_env_block(&ui_bug), None);
+    }
+
+    /// b168 (blind review P2-3): proof starvation comes only from what the
+    /// host observed, written right after `proof flow <name> failed: `; a
+    /// flow that prints slot lines (or the marker itself) proves nothing.
+    #[test]
+    fn proof_starvation_is_only_the_hosts_marker() {
+        let host = format!(
+            "proof required: proof verification failed: proof flow smoke failed: {PROOF_SLOT_NEVER_GRANTED}: timed out after 600s: aaf slot: ./gradlew: waiting"
+        );
+        assert!(is_proof_slot_starvation_reason(&host));
+        for spoof in [
+            "proof required: proof verification failed: proof flow smoke failed: timed out after 600s: aaf slot: ./gradlew: waiting for a heavy slot, 590s".to_string(),
+            "proof required: proof verification failed: proof flow smoke failed (exit Some(76)): proof: aaf slot busy".to_string(),
+            format!("proof required: proof verification failed: proof flow smoke failed (exit Some(1)): {PROOF_SLOT_NEVER_GRANTED}"),
+            format!("proof required: proof verification failed: proof flow smoke failed: timed out after 9s: x failed: {PROOF_SLOT_NEVER_GRANTED}"),
+        ] {
+            assert!(!is_proof_slot_starvation_reason(&spoof), "{spoof}");
+        }
     }
 }

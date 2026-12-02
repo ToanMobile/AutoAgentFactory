@@ -68,11 +68,63 @@ fn the_pause_lasts_while_waiting_and_stops_at_the_cap() {
         paused.push(sup.tick(7, Duration::from_secs(s)));
     }
     assert_eq!(paused, vec![true, true, true, true, false, false]);
-    assert!(sup.finish() >= Duration::from_secs(10));
+    assert!(sup.finish().waited >= Duration::from_secs(10));
 
     // Nothing waiting: never paused.
     let mut idle = SlotWaitSupervisor::with_probe(Duration::from_secs(10), Box::new(|_| false));
     assert!(!idle.tick(7, Duration::ZERO));
     assert!(!idle.tick(7, Duration::from_secs(5)));
-    assert_eq!(idle.finish(), Duration::ZERO);
+    assert_eq!(idle.finish().waited, Duration::ZERO);
+}
+
+/// b168 (blind review P2-2): a waiter started in the background beside real
+/// work must not stop the clock of that work.
+#[test]
+fn a_waiter_beside_running_work_does_not_count() {
+    let listing = "\
+  100     1   100 S    /bin/sh -c x
+  101   100   100 S    aaf slot --estimate-mb 999999 -- true
+  102   100   100 R    ./gradlew test
+";
+    assert!(waiting_slot_pids(listing, 100, &|_| true).is_empty());
+}
+
+/// b168 (blind review P2-1): a timeout is slot starvation only when the
+/// host still saw the command waiting for its slot when it was killed, not
+/// when a long wait was followed by a command that then hung.
+#[test]
+fn the_report_says_whether_the_slot_was_still_awaited_at_the_kill() {
+    use crate::confine_core::proc::Supervise;
+    use crate::throttle::slot_wait::SlotWaitSupervisor;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    for still_waiting in [true, false] {
+        let waiting = Arc::new(AtomicBool::new(true));
+        let probe_flag = waiting.clone();
+        let mut sup = SlotWaitSupervisor::with_probe(
+            Duration::from_secs(60),
+            Box::new(move |_| probe_flag.load(Ordering::SeqCst)),
+        );
+        sup.tick(7, Duration::ZERO);
+        sup.tick(7, Duration::from_secs(30));
+        // Admitted (or not) before the kill.
+        waiting.store(still_waiting, Ordering::SeqCst);
+        sup.before_kill(7);
+        let report = sup.finish();
+        assert!(report.waited >= Duration::from_secs(30));
+        assert_eq!(report.waiting_at_kill, still_waiting);
+    }
+}
+
+/// b168 (blind review P2-4): global flags before the subcommand
+/// (`aaf --json slot`) still name a slot waiter.
+#[test]
+fn global_flags_before_slot_still_name_a_waiter() {
+    let listing = "\
+  100     1   100 S    /bin/sh -c x
+  101   100   100 S    /opt/aaf/bin/aaf --json slot -- ./gradlew test
+";
+    assert_eq!(waiting_slot_pids(listing, 100, &|_| true), vec![101]);
 }

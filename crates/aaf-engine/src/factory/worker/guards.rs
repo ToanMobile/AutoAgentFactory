@@ -88,11 +88,9 @@ pub(super) fn has_pending_merge_conflict_retry(task: &Task) -> bool {
     let start = task
         .context_notes
         .iter()
-        .rposition(|n| {
-            n.starts_with("rework:")
-                || n.starts_with("unblocked:")
-                || n.starts_with("plan_approved:")
-        })
+        // A human reset ends it; a plan that converged after the T3 retry
+        // does not resolve the conflict (b168, live t-505acc09-s1).
+        .rposition(|n| n.starts_with("rework:") || n.starts_with("unblocked:"))
         .map_or(0, |idx| idx + 1);
     task.context_notes[start..]
         .iter()
@@ -264,5 +262,15 @@ mod tests {
             "unblock[T3] digest=def: previous attempt failed (gate_failed): test red",
         ]);
         assert!(!has_pending_merge_conflict_retry(&other));
+
+        // Live GeelyEx2 t-505acc09-s1 (b168): the T3 retry re-ran the plan
+        // debate; its converged plan does not resolve the conflict, so the
+        // agent must still get the turn instead of a pre-run rebase that
+        // conflicts again and climbs to T5.
+        let replanned = sample_task(&[
+            "unblock[T3] digest=abc: errors=2 previous attempt failed (merge_conflict): 1 conflicted file(s)",
+            "plan_approved: Thêm hàm thuần ...",
+        ]);
+        assert!(has_pending_merge_conflict_retry(&replanned));
     }
 }

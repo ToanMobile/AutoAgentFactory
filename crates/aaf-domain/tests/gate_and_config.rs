@@ -129,6 +129,7 @@ fn command_result_passes_only_on_exit_zero_without_timeout() {
         duration_ms: 1,
         log_tail: String::new(),
         slot_wait_ms: 0,
+        slot_waiting_at_kill: false,
     };
     assert!(result(Some(0), false).passed());
     assert!(!result(Some(1), false).passed());

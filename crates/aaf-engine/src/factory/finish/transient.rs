@@ -93,10 +93,12 @@ fn command_starved_for_slot(cmd: &CommandResult) -> bool {
     // Plan v2 item 1: only the wait the host measured counts; the output is
     // the repository's to print, so slot lines alone prove nothing.
     if cmd.timed_out {
-        // The clock stopped while `aaf slot` waited (up to the command's own
-        // budget), so a command that still timed out waited about all of it.
-        return cmd.slot_wait_ms > 0
-            && cmd.slot_wait_ms.saturating_mul(10) >= cmd.duration_ms.saturating_mul(9);
+        // The clock stops while `aaf slot` waits, so a timeout can only fall
+        // during a wait once the pause reached its cap. The host looks once
+        // more right before the kill: only a slot still awaited then means
+        // the command never ran (b168, blind review P2-1). A long wait
+        // followed by a command that hung is the command's own timeout.
+        return cmd.slot_waiting_at_kill && cmd.slot_wait_ms > 0;
     }
     let Some(last_line) = slot_log::last_command_line(&cmd.log_tail) else {
         return false;

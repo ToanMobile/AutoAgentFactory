@@ -42,3 +42,34 @@ fn a_reviewer_network_failure_still_retries_as_before() {
         .unwrap();
     assert!(matches!(next, Next::RetryAfter { .. }));
 }
+
+/// b168 (blind review P2-5): an adopted PR's task cannot move to Blocked
+/// (`Adopting -> Blocked` is refused); past the cap it keeps waiting and the
+/// adopt lane's own retry cap ends it, instead of failing every turn.
+#[test]
+fn an_adopting_task_past_the_cap_waits_instead_of_failing_to_block() {
+    use aaf_domain::ports::TaskStore;
+    let world = World::new();
+    // `Adopting` is entered only by inserting the task that way.
+    let mut task = aaf_domain::task::Task::new_root(
+        "t1",
+        super::fakes::REPO,
+        "adopt PR #9",
+        super::fakes::spec(),
+        aaf_domain::task::Priority::P2,
+        1,
+    );
+    task.state = TaskState::Adopting;
+    world.db.insert_task(&task).unwrap();
+    let deps = world.deps();
+    let infra = InfraFailure {
+        kind: InfraKind::Auth,
+        raw: "grok OIDC token expired".into(),
+    };
+    let grant = Grant::new(None, None);
+    for _ in 0..=crate::factory::post_audit::MAX_AUTH_WAITS {
+        let next = reviewer_infra_next_with(&deps, "t1", &grant, &*world.pool, &infra).unwrap();
+        assert!(matches!(next, Next::Wait { until: Some(_) }));
+    }
+    assert_eq!(world.state("t1"), TaskState::Adopting);
+}
