@@ -301,12 +301,19 @@ fn run_capture_attempt(
     }
     cmd.env("AAF_PROOF_OUT", &temp_out.path);
 
-    let done = crate::confine_core::proc::capture(
+    // The capture command drives the device outside the heavy queue; the
+    // relay ends its group if `aaf` is signalled alone.
+    let mut relay = crate::throttle::RelaySupervisor::default();
+    let done = crate::confine_core::proc::capture_supervised_with_idle(
         cmd,
         CAPTURE_TIMEOUT,
+        None,
         Some(CAPTURE_LOG_TAIL_BYTES),
         true,
-    )?;
+        &mut relay,
+    );
+    relay.finish();
+    let done = done?;
     if done.timed_out {
         let tail = String::from_utf8_lossy(&done.output);
         let tail = tail.trim();

@@ -292,13 +292,19 @@ pub(crate) fn run_command_confined(
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
-    let done = crate::confine_core::proc::capture_with_idle(
+    // Light commands run outside the heavy queue and its watchdog; the relay
+    // still ends their process group when `aaf` is signalled alone.
+    let mut relay = crate::throttle::RelaySupervisor::default();
+    let done = crate::confine_core::proc::capture_supervised_with_idle(
         cmd,
         timeouts.wall,
         timeouts.idle,
         Some(LOG_TAIL_BYTES),
         true,
-    )?;
+        &mut relay,
+    );
+    relay.finish();
+    let done = done?;
     Ok((
         CommandResult {
             name: name.to_string(),
