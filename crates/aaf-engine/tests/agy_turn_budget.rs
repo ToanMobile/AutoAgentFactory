@@ -71,19 +71,20 @@ fn a_read_only_run_past_its_tool_budget_is_stopped_and_wrapped_up() {
     let tmp = tempfile::tempdir().unwrap();
     let calls = tmp.path().join("calls.txt");
     let script = tmp.path().join("agy.sh");
-    let step = |i: u32| {
+    let step = |i: u32, state: &str| {
         format!(
-            r#"{{"event":"step_update","step_update":{{"step_index":{i},"state":"ACTIVE","step_type":"tool","tool_name":"read_file"}}}}"#
+            r#"{{"event":"step_update","step_update":{{"step_index":{i},"state":"{state}","step_type":"tool","tool_name":"read_file"}}}}"#
         )
     };
     let mut body = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in *--conversation*)\n  printf '%s\\n' '{{\"status\":\"SUCCESS\",\"response\":\"wrapped\",\"usage\":{{\"input_tokens\":500,\"output_tokens\":20}}}}'\n  exit 0;;\nesac\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in *--conversation*)\n  printf '%s\\n' '{{\"event\":\"result\",\"result\":{{\"status\":\"SUCCESS\",\"response\":\"wrapped\",\"usage\":{{\"input_tokens\":500,\"output_tokens\":20}}}}}}'\n  exit 0;;\nesac\n",
         calls.display()
     );
     body.push_str("printf '%s\\n' '{\"event\":\"init\",\"conversation_id\":\"c-42\"}'\n");
     body.push_str("printf '%s\\n' '{\"event\":\"step_update\",\"step_update\":{\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"usage\":{\"input_tokens\":100,\"output_tokens\":5}}}'\n");
     for i in 2..7 {
-        body.push_str(&format!("printf '%s\\n' '{}'\n", step(i)));
+        body.push_str(&format!("printf '%s\\n' '{}'\n", step(i, "ACTIVE")));
+        body.push_str(&format!("printf '%s\\n' '{}'\n", step(i, "DONE")));
     }
     body.push_str("sleep 30\n");
     std::fs::write(&script, body).unwrap();
@@ -109,7 +110,8 @@ fn a_read_only_run_past_its_tool_budget_is_stopped_and_wrapped_up() {
     let runs: Vec<&str> = calls.split("--output-format ").skip(1).collect();
     assert_eq!(runs.len(), 2, "{calls}");
     assert!(runs[0].starts_with("stream-json"), "{calls}");
-    assert!(runs[1].starts_with("json"), "{calls}");
+    // The wrap-up streams too, so its own tool attempts are watched.
+    assert!(runs[1].starts_with("stream-json"), "{calls}");
     assert!(runs[1].contains("--conversation c-42"), "{calls}");
     assert!(runs[1].contains(r#""deny":["read_file(*)""#), "{calls}");
 }
@@ -138,4 +140,77 @@ fn a_read_only_run_within_its_budget_answers_from_its_stream_result() {
     assert_eq!(out.final_text, "done");
     assert_eq!((out.tokens_in, out.tokens_out), (7, 3));
     assert!(out.limit_hit.is_none() && out.infra.is_none());
+}
+
+fn script_in(tmp: &std::path::Path, body: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = tmp.join("agy.sh");
+    std::fs::write(&script, format!("#!/bin/sh\n{body}")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+const INIT: &str = r#"printf '%s\n' '{"event":"init","conversation_id":"c-9"}'
+"#;
+
+fn tool_line(i: u32, state: &str) -> String {
+    format!(
+        "printf '%s\\n' '{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":{i},\"state\":\"{state}\",\"step_type\":\"tool\"}}}}'\n"
+    )
+}
+
+/// Blind review of b173 (P2): the wrap-up turn had no watch, so a model that
+/// kept trying denied tools ran until the full timeout, re-reading the
+/// whole conversation each turn.
+#[cfg(unix)]
+#[test]
+fn a_wrap_up_turn_that_tries_a_tool_is_stopped_too() {
+    use aaf_domain::ports::AgentRunner;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut body = String::from("case \"$*\" in *--conversation*)\n");
+    body.push_str(&tool_line(9, "ACTIVE"));
+    body.push_str("  sleep 30; exit 0;;\nesac\n");
+    body.push_str(INIT);
+    for i in 1..4 {
+        body.push_str(&tool_line(i, "ACTIVE"));
+        body.push_str(&tool_line(i, "DONE"));
+    }
+    body.push_str("sleep 30\n");
+    let script = script_in(tmp.path(), &body);
+    let mut req = request(Some(1), true);
+    req.cwd = tmp.path().to_string_lossy().into_owned();
+    req.sandbox.enabled = false;
+    let started = std::time::Instant::now();
+    let out = AgyRunner::new(script.to_string_lossy(), ExecEnv::default())
+        .run(&req)
+        .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "wrap-up ran to its timeout: {out:?}"
+    );
+    assert!(!out.succeeded(), "{out:?}");
+}
+
+/// Blind review of b173 (P3): a capped run that ended without a `result`
+/// reported 0 tokens although its finished steps had used some, which also
+/// made the OAuth rerun think nothing had been spent.
+#[cfg(unix)]
+#[test]
+fn a_capped_run_without_a_result_keeps_the_usage_of_its_finished_steps() {
+    use aaf_domain::ports::AgentRunner;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut body = String::from(INIT);
+    body.push_str(r#"printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":100,"output_tokens":5}}}'
+"#);
+    body.push_str("sleep 30\n");
+    let script = script_in(tmp.path(), &body);
+    let mut req = request(Some(5), true);
+    req.cwd = tmp.path().to_string_lossy().into_owned();
+    req.sandbox.enabled = false;
+    req.timeout_secs = 2;
+    let out = AgyRunner::new(script.to_string_lossy(), ExecEnv::default())
+        .run(&req)
+        .unwrap();
+    assert!(out.timed_out, "{out:?}");
+    assert_eq!((out.tokens_in, out.tokens_out), (100, 5), "{out:?}");
 }
