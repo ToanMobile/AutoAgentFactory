@@ -6,7 +6,10 @@ use crate::{Denial, shell};
 
 pub const RULE: &str = "pr_merge_guard";
 
-const FIX: &str = "use `aaf merge <PR> --expect-head <sha40>` instead of merging directly with gh";
+/// The agent's own merge path is the adopt lane; `aaf merge` is a person's.
+const FIX: &str = "hand the PR to the factory with `aaf board adopt <PR>`: two independent \
+                   reviewers review it, the lane signs any head-locked files itself and merges \
+                   it re-gated; only a person runs `aaf merge <PR> --expect-head <sha40>`";
 
 /// Flags of `gh` that take one following argument before the subcommand.
 fn takes_value(flag: &str) -> bool {

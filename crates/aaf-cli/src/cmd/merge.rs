@@ -414,7 +414,10 @@ pub fn run(args: &MergeArgs, ctx: &Ctx) -> CmdResult {
             pr_number, receipt, ..
         } => {
             let reason = format!("PR #{pr_number} touches head-locked files without an approval");
-            let text = format!("BLOCKED (cross_approval_required): {reason}");
+            let text = format!(
+                "BLOCKED (cross_approval_required): {reason}{}",
+                adopt_hint(pr_number)
+            );
             Ok(CmdOutput::policy("BLOCKED", text)
                 .field("code", json!("cross_approval_required"))
                 .field("reason", json!(reason))
@@ -425,7 +428,10 @@ pub fn run(args: &MergeArgs, ctx: &Ctx) -> CmdResult {
             reason,
             receipt,
         } => {
-            let text = format!("BLOCKED ({code}): {reason}");
+            let mut text = format!("BLOCKED ({code}): {reason}");
+            if code == "cross_approval_required" {
+                text.push_str(&adopt_hint(pr_number));
+            }
             Ok(CmdOutput::policy("BLOCKED", text)
                 .field("code", json!(code))
                 .field("reason", json!(reason))
@@ -434,10 +440,27 @@ pub fn run(args: &MergeArgs, ctx: &Ctx) -> CmdResult {
     }
 }
 
+/// The head lock blocks `aaf merge` until a person signs, but the PR has an
+/// autonomous path: the adopt lane's two reviewers sign it themselves. Live
+/// on OfficeReader PR #600 an agent asked the owner to sign by hand.
+fn adopt_hint(pr: impl std::fmt::Display) -> String {
+    format!(
+        "\n  without a signature: `aaf board adopt {pr}` hands the PR to the factory, whose two \
+         independent reviewers review it, sign the locked files and merge it"
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_head_lock_block_names_the_agents_own_merge_path() {
+        // Live on OfficeReader PR #600 the block only said "without an
+        // approval", and the agent asked the owner to sign by hand.
+        assert!(adopt_hint(600).contains("`aaf board adopt 600`"));
+    }
     use crate::output::Exit;
 
     fn sample_args(dry_run: bool) -> MergeArgs {

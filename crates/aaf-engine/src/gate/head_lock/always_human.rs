@@ -18,7 +18,8 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// Directories whose whole subtree is always human-only (lowercase).
 const HUMAN_DIRS: [&str; 3] = [".autofactory", ".github/workflows", ".github/actions"];
 /// Files that register agent hooks (lowercase).
-const HOOK_FILES: [&str; 5] = [
+const HOOK_FILES: [&str; 6] = [
+    ".agents/hooks.json",
     ".claude/settings.json",
     ".claude/settings.local.json",
     ".codex/hooks.json",
@@ -216,6 +217,8 @@ mod tests {
             ".codex/hooks.json",
             ".gemini/settings.json",
             ".opencode/hooks.json",
+            // The Antigravity workspace hook `aaf run` installs (b156).
+            ".agents/hooks.json",
             "scripts/run-tests.sh",
             "vendor/nested/",
         ] {

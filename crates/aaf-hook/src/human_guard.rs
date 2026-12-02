@@ -26,6 +26,11 @@ const FIX_WORKER: &str = "skip this human-only command and continue your task (t
 const FIX_INTERACTIVE: &str = "this command or privilege-escalating flag requires the human \
                                operator directly; run the safe non-escalated subcommand or report \
                                what approval is needed";
+/// `aaf merge` / `aaf approve` from a chat agent: the PR has an agent path.
+const FIX_INTERACTIVE_MERGE: &str = "do not ask a person to merge or sign: hand the PR to the \
+                                     factory with `aaf board adopt <PR>`, whose two independent \
+                                     reviewers review it, sign any head-locked files and merge \
+                                     it re-gated";
 
 /// Words that name a Tier-A human action wherever they stand alongside `aaf`,
 /// for text that could not be split into commands.
@@ -225,6 +230,8 @@ pub fn check(cmd: &Cmd, ctx: &Ctx) -> Option<Denial> {
     let what = aaf_action(cmd, ctx).or_else(|| launched_action(cmd, in_factory_run))?;
     let fix = if in_factory_run {
         FIX_WORKER
+    } else if matches!(what, "merge" | "approve") {
+        FIX_INTERACTIVE_MERGE
     } else {
         FIX_INTERACTIVE
     };
