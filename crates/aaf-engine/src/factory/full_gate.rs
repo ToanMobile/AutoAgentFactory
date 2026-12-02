@@ -330,6 +330,15 @@ fn flaky_task(deps: &Deps, receipt: &Receipt, sha: &str) -> PortResult<String> {
     )
 }
 
+/// File stems that are a test runner's own words (R23, grok P2): every test
+/// output says "tests" or "test", so such a stem names no particular test.
+fn is_runner_word(stem: &str) -> bool {
+    matches!(
+        stem.to_ascii_lowercase().as_str(),
+        "test" | "tests" | "spec" | "specs" | "testing" | "conftest" | "setup" | "fixtures"
+    )
+}
+
 /// Plan v2 item 5 (live GeelyEx2 t-e609177c-s3/s4): the scoped gate of
 /// `task_id` failed and passed when the failing command ran again with no
 /// change. Files (or notes on) the one open flaky-test task for that
@@ -360,7 +369,7 @@ pub(crate) fn note_task_flake(
         // R22: only a test file the task changed makes the flake its own.
         .filter(|p| crate::gate::oracle::is_oracle_test_path(p))
         .filter_map(|p| Path::new(p).file_stem()?.to_str())
-        .filter(|stem| stem.len() >= 4)
+        .filter(|stem| stem.len() >= 4 && !is_runner_word(stem))
         .any(|stem| words.contains(stem));
     if own_test {
         return Ok(None);
