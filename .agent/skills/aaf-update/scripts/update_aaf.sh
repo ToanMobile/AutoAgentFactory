@@ -395,6 +395,19 @@ echo "    previous : $PREV_VER"
 echo "    aaf      : $AAF_BIN ($NEW_VER)"
 echo "    aaf-hook : $HOOK_BIN"
 
+# Tier-1 machine config: a machine that has none (e.g. freshly installed)
+# gets the repository's template; an existing config is never touched.
+MACHINE_CFG_DIR="${AAF_CONFIG_DIR:-$HOME/.config/autofactory}"
+MACHINE_CFG="$MACHINE_CFG_DIR/config.toml"
+MACHINE_TEMPLATE="$SRC/.agent/skills/aaf-update/machine.template.toml"
+if [[ ! -e "$MACHINE_CFG" && -f "$MACHINE_TEMPLATE" ]]; then
+  echo "==> No machine config at $MACHINE_CFG: installing the template..."
+  mkdir -p "$MACHINE_CFG_DIR"
+  cp "$MACHINE_TEMPLATE" "$MACHINE_CFG"
+  echo "    Add your own [accounts] discovery_globs, [safety] owner_github_allowlist and"
+  echo "    [notifications] cockpit_url there (left out of the public template)."
+fi
+
 echo "==> Machine check (aaf executors list):"
 "$AAF_BIN" executors list
 

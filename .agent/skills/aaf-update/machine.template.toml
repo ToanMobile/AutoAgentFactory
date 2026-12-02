@@ -1,0 +1,76 @@
+# AutoAgentFactory tier 1 (machine-wide) starting config.
+#
+# `update_aaf.sh` copies this file to `~/.config/autofactory/config.toml`
+# (or `$AAF_CONFIG_DIR/config.toml`) ONLY when that file does not exist yet,
+# e.g. on a freshly installed machine. It never overwrites an existing config.
+#
+# This repository is public: personal values are left for you to add after
+# the first install (account folders, GitHub owner, Cockpit URL), see below.
+
+# [accounts]
+# selection = "sticky"
+# discovery_globs = ["~/.claude-work", "~/.claude-personal"]
+
+[safety]
+# GitHub logins whose issues and comments may become tasks. Empty = nobody.
+owner_github_allowlist = []
+
+# [notifications]
+# cockpit_url = "https://<host>.<tailnet>.ts.net"
+
+[machine]
+# Gradle/Unity/xcodebuild share heavy slots once free memory covers 1.25x
+# their measured peak (unmeasured first runs still run alone). The built-in
+# default (true) runs every such build alone, machine-wide.
+exclusive_build_tools = false
+max_unity_parallel = 1
+# At most 2 Gradle builds at once across all repositories; the memory check
+# above still holds the second one back while RAM is short (24 GB machine:
+# one Android build peaks around 6-7 GB).
+max_gradle_parallel = 2
+idle_max_load_percent = 100
+
+[pipeline]
+plan_stage = true
+plan_debate = true
+allow_tier_s_skip_debate = true
+max_plan_rounds = 3
+
+[pipeline.plan_author]
+executor = "claude"
+model = "opus"
+effort = "high"
+
+[[pipeline.plan_challengers]]
+id = "antigravity"
+executor = "antigravity"
+
+[[pipeline.plan_challengers]]
+id = "grok"
+executor = "grok"
+effort = "medium"
+
+[cross_audit]
+# Read-only Cross-Audit and Blind Dual-Review run on Antigravity + Grok, so
+# the reviewers match the plan challengers and Claude accounts stay on coding.
+executor = "antigravity"
+dual_review = true
+
+[[cross_audit.reviewers]]
+id = "antigravity"
+executor = "antigravity"
+
+[[cross_audit.reviewers]]
+id = "grok"
+executor = "grok"
+effort = "medium"
+
+[unblocker]
+# Machine-wide base floor for dual-review / plan-debate runs (scaled up to
+# 2.5x for multi-subtask roots).
+max_token_budget = 2000000
+
+[unblocker.cost_guard]
+# Machine-wide 24h token ceiling and 1h spike multiplier (40M/24h -> 6.67M/1h).
+daily_token_cap = 40000000
+spike_factor = 4
