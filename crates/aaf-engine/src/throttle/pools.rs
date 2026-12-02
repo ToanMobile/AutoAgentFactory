@@ -18,10 +18,11 @@ use std::path::Path;
 
 use aaf_domain::ports::Clock;
 
+use super::admit::PROGRESS_EVERY_SECS;
 use super::heavy::HeavyTool;
 use super::paths::open_pool_file;
 use super::slot_file::unlock_all;
-use super::{Backoff, Budget, Sleeper};
+use super::{Backoff, Budget, Progress, Sleeper};
 
 /// Held Layer-1 correctness locks; released automatically on drop.
 #[derive(Debug, Default)]
@@ -95,12 +96,13 @@ pub fn acquire_correctness(
     sleeper: &dyn Sleeper,
 ) -> io::Result<Option<CorrectnessGuards>> {
     let mut budget = Budget::new(ask.wait_limit_secs, clock.now());
-    acquire_correctness_within(data_dir, ask, 0, clock, sleeper, &mut budget)
+    acquire_correctness_within(data_dir, ask, 0, clock, sleeper, &mut budget, "", &|_| {})
 }
 
 /// [`acquire_correctness`] spending `budget` (its limit, not
 /// `ask.wait_limit_secs`), which the Layer-2 wait goes on spending.
 /// Lock acquisition order: `UnityPool -> GradlePool -> Worktree -> Layer-2`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn acquire_correctness_within(
     data_dir: &Path,
     ask: &CorrectnessAsk<'_>,
@@ -108,12 +110,34 @@ pub(super) fn acquire_correctness_within(
     clock: &dyn Clock,
     sleeper: &dyn Sleeper,
     budget: &mut Budget,
+    label: &str,
+    progress: &dyn Fn(&Progress<'_>),
 ) -> io::Result<Option<CorrectnessGuards>> {
     let Some(tool) = ask.tool else {
         return Ok(Some(CorrectnessGuards::default()));
     };
     let mut backoff = Backoff::new(ask.jitter_seed ^ 0x9E37_79B9_7F4A_7C15);
     let mut waited = false;
+    // Says what it waits for, at once and then every `PROGRESS_EVERY_SECS`,
+    // like the Layer-2 slot wait: a caller that watches output for silence
+    // (a gate's `idle_timeout_secs`) must not take this wait for a hang.
+    let started = clock.now();
+    let mut last: Option<(&'static str, i64)> = None;
+    let mut report = |lock: &'static str| {
+        let now = clock.now();
+        let due = match last {
+            Some((prev, at)) => prev != lock || now - at >= PROGRESS_EVERY_SECS,
+            None => true,
+        };
+        if due {
+            last = Some((lock, now));
+            progress(&Progress::WaitingForCorrectnessLock {
+                label,
+                lock,
+                waited_secs: u64::try_from(now - started).unwrap_or(0),
+            });
+        }
+    };
 
     // 1. Unity pool lock (Unity only).
     let unity = if tool == HeavyTool::Unity {
@@ -125,6 +149,7 @@ pub(super) fn acquire_correctness_within(
                 return Ok(None);
             }
             waited = true;
+            report("Unity pool");
             budget.sleep(sleeper, backoff.next_delay());
         }
     } else {
@@ -141,6 +166,7 @@ pub(super) fn acquire_correctness_within(
                 return Ok(None);
             }
             waited = true;
+            report("Gradle pool");
             budget.sleep(sleeper, backoff.next_delay());
         }
     } else {
@@ -157,6 +183,7 @@ pub(super) fn acquire_correctness_within(
             return Ok(None);
         }
         waited = true;
+        report("checkout build");
         budget.sleep(sleeper, backoff.next_delay());
     };
 

@@ -83,6 +83,13 @@ pub enum Progress<'a> {
         waited_secs: u64,
         gives_up_after_secs: u64,
     },
+    /// Waiting for a Layer-1 correctness lock (the Unity pool, the Gradle
+    /// pool or the checkout's own build lock) that another build holds.
+    WaitingForCorrectnessLock {
+        label: &'a str,
+        lock: &'static str,
+        waited_secs: u64,
+    },
     /// Waiting for an active `aaf merge` on the same repository to finish.
     WaitingForMergeLock {
         pr_number: u64,
