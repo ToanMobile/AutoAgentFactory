@@ -212,8 +212,8 @@ if [[ -n "$RELEASE_PART" ]]; then
   echo "==> Syncing main with origin/main..."
   git -C "$AAF_REPO" fetch --tags --quiet origin main
   git -C "$AAF_REPO" pull --ff-only origin main
-  echo "==> Running pre-release checks (fmt + repo_rules)..."
-  (cd "$AAF_REPO" && cargo fmt --all --check && cargo test -p aaf-cli --test repo_rules --quiet)
+  echo "==> Running pre-release checks (fmt + repo_rules + module_layers)..."
+  (cd "$AAF_REPO" && cargo fmt --all --check && cargo test -p aaf-cli --test repo_rules --quiet && cargo test -p aaf-engine --test module_layers --quiet)
   NEW_SEMVER="$(bump_workspace_version "$AAF_REPO" "$RELEASE_PART")"
   NEW_TAG="v${NEW_SEMVER}"
   if git -C "$AAF_REPO" rev-parse -q --verify "refs/tags/${NEW_TAG}" >/dev/null; then
@@ -227,13 +227,16 @@ if [[ -n "$RELEASE_PART" ]]; then
     echo "error: cargo update --workspace --offline failed; restored Cargo.toml & Cargo.lock" >&2
     exit 2
   fi
-  # A release ships only a tree with a CLEAR `--release` receipt: the full
-  # lint, build and test suite. A receipt already signed for this exact tree
-  # is reused, so a re-run after a green gate costs nothing.
-  echo "==> Release gate: aaf gate --release (full suite, reused if already CLEAR)..."
-  if ! (cd "$AAF_REPO" && aaf gate --release); then
+  # A release ships only a tree that passes all 5 mandatory workspace gates
+  # (fmt, repo_rules, module_layers, clippy -D warnings, and full AAF_REQUIRE_REAL=1 test suite).
+  echo "==> Release gates (clippy -D warnings + AAF_REQUIRE_REAL=1 cargo test --workspace)..."
+  if ! (
+    cd "$AAF_REPO" \
+    && cargo clippy --workspace --all-targets -- -D warnings \
+    && AAF_REQUIRE_REAL=1 cargo test --workspace --no-fail-fast
+  ); then
     git -C "$AAF_REPO" checkout -- Cargo.toml Cargo.lock
-    echo "error: aaf gate --release is not CLEAR; nothing was committed, tagged or pushed" >&2
+    echo "error: workspace release gates failed; restored Cargo.toml & Cargo.lock (nothing committed, tagged or pushed)" >&2
     exit 2
   fi
   echo "==> Committing, tagging ${NEW_TAG}, and pushing to GitHub (triggers release.yml)..."

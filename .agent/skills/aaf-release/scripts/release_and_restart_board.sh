@@ -242,7 +242,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "==> [DRY-RUN] Planned steps:"
   echo "    1. Drain active aaf run workers via 'aaf run --stop' (timeout ${DRAIN_TIMEOUT_SECS}s)."
   echo "    2. Run update_aaf.sh --release ${BUMP_PART} --force-restart-ui (SIGHUP=SIG_DFL):"
-  echo "       - cargo fmt --all --check, repo_rules, aaf gate --release"
+  echo "       - 5 Workspace Gates: fmt, repo_rules, module_layers, clippy -D warnings, AAF_REQUIRE_REAL=1 cargo test --workspace"
   echo "       - bump Cargo.toml + Cargo.lock -> ${NEXT_SEMVER}, commit, tag ${NEXT_TAG}, push origin main ${NEXT_TAG}"
   echo "       - build/sign macOS TCC/smoke-test aaf-hook/atomic install ~/.cargo/bin/{aaf,aaf-hook}"
   echo "       - restart com.autoagentfactory.ui & com.autoagentfactory.watchdog, sync global skills"
