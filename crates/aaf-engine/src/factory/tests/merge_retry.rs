@@ -170,6 +170,32 @@ fn a_pr_merge_land_blocked_by_pending_ci_records_a_retryable_merge_result() {
     assert_eq!(payload["code"], "ci_pending");
     assert_eq!(payload["merged"], false);
     assert_eq!(payload["url"], URL);
+    // Why the merge was refused stays on the record (live PR #514 had only
+    // `gate_blocked`).
+    assert_eq!(payload["reason"], "ci_pending for test");
+}
+
+#[test]
+fn a_retry_refused_by_the_merge_gate_records_why() {
+    let world = World::new();
+    review_task_blocked(&world, "t1", "ci_pending", 1_000);
+    script(
+        &world,
+        vec![PrMergeOutcome::Blocked {
+            code: "gate_blocked".into(),
+            reason: "command test_scoped failed (exit 1)".into(),
+            receipt: None,
+        }],
+    );
+    set_clock(&world, 5_000);
+    assert!(!retry_task(&world.deps(), &world.task("t1")).unwrap());
+    let last = world
+        .db
+        .events_for_task_by_kinds("t1", &[EventKind::MergeResult], 10)
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&last[0].payload_json).unwrap();
+    assert_eq!(payload["code"], "gate_blocked");
+    assert_eq!(payload["reason"], "command test_scoped failed (exit 1)");
 }
 
 #[test]

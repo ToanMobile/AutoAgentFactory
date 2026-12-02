@@ -288,11 +288,11 @@ pub(super) fn land_pr_merge(
             // review again through the ladder instead of waiting in review
             // for a human (live GeelyEx2 PR #515). The rebased branch is
             // pushed to the same PR with --force-with-lease.
-            merge_retry::record_block(deps, &task.id, &url, head_sha, &code)?;
+            merge_retry::record_block_why(deps, &task.id, &url, head_sha, &code, &reason)?;
             conflict_resolution(deps, &task.id, conflict_files(&reason))
         }
         Ok(PrMergeOutcome::Blocked { code, reason, .. }) => {
-            merge_retry::record_block(deps, &task.id, &url, head_sha, &code)?;
+            merge_retry::record_block_why(deps, &task.id, &url, head_sha, &code, &reason)?;
             let short = unblock::one_line(&reason, 240);
             push_warning(
                 warnings,

@@ -95,18 +95,31 @@ pub(crate) fn record_block(
     head_sha: &str,
     code: &str,
 ) -> PortResult<()> {
-    deps.emit(
-        EventKind::MergeResult,
-        task_id,
-        json!({
-            "merged": false,
-            "kind": "pr_merge",
-            "code": code,
-            "url": url,
-            "head_sha": head_sha,
-            "retryable": RETRYABLE_MERGE_CODES.contains(&code),
-        }),
-    )
+    record_block_why(deps, task_id, url, head_sha, code, "")
+}
+
+/// [`record_block`] that also keeps why the merge was refused (one line,
+/// capped), so a `gate_blocked` or `merge_conflict` can be diagnosed.
+pub(crate) fn record_block_why(
+    deps: &Deps,
+    task_id: &str,
+    url: &str,
+    head_sha: &str,
+    code: &str,
+    reason: &str,
+) -> PortResult<()> {
+    let mut payload = json!({
+        "merged": false,
+        "kind": "pr_merge",
+        "code": code,
+        "url": url,
+        "head_sha": head_sha,
+        "retryable": RETRYABLE_MERGE_CODES.contains(&code),
+    });
+    if !reason.trim().is_empty() {
+        payload["reason"] = json!(super::unblock::one_line(reason, 400));
+    }
+    deps.emit(EventKind::MergeResult, task_id, payload)
 }
 
 /// True when `task_id` is already `Done` with a recent `MergeResult` recorded
@@ -234,8 +247,8 @@ pub(crate) fn retry_task(deps: &Deps, task: &Task) -> PortResult<bool> {
             }
             Ok(true)
         }
-        PrMergeOutcome::Blocked { code, .. } => {
-            record_block(deps, &task.id, &p.url, &p.head_sha, &code)?;
+        PrMergeOutcome::Blocked { code, reason, .. } => {
+            record_block_why(deps, &task.id, &p.url, &p.head_sha, &code, &reason)?;
             Ok(false)
         }
         // A dry run never comes from the factory; leave the task alone.
