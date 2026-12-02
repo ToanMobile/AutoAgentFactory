@@ -438,11 +438,25 @@ const SYSCTL: &[&str] = &["/usr/sbin/sysctl", "/sbin/sysctl"];
 const VM_STAT: &[&str] = &["/usr/bin/vm_stat"];
 const IOSTAT: &[&str] = &["/usr/sbin/iostat", "/usr/bin/iostat"];
 
+/// True when `argv0 args` is exactly one of the bounded commands the load
+/// probe runs while an `aaf slot` waits (each exits within about a second).
+/// A wrapped command that merely uses one of these tools (`vm_stat 1`, a
+/// watch loop) is not a probe (R22).
+pub(crate) fn is_host_probe_command(argv0: &str, args: &str) -> bool {
+    match argv0 {
+        "/usr/sbin/sysctl" | "/sbin/sysctl" => matches!(
+            args,
+            "-n vm.loadavg" | "-n kern.memorystatus_vm_pressure_level"
+        ),
+        "/usr/bin/vm_stat" => args.is_empty(),
+        "/usr/sbin/iostat" | "/usr/bin/iostat" => args == "-C -n 0 -c 2 -w 1",
+        _ => false,
+    }
+}
+
 /// Every tool the load probe runs, by the absolute paths it uses: children a
 /// waiting `aaf slot` spawns itself (see `slot_wait::waiting_slot_pids`).
 pub(crate) const HOST_PROBE_TOOLS: &[&str] = &[
-    "/bin/ps",
-    "/usr/bin/ps",
     "/usr/sbin/sysctl",
     "/sbin/sysctl",
     "/usr/bin/vm_stat",

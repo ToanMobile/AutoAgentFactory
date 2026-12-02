@@ -433,3 +433,83 @@ fn a_conflicting_retry_rebases_before_the_task_is_gated_again() {
         "{ops:?}"
     );
 }
+
+/// R22 follow-up: when that rebase itself conflicts, the conflict goes
+/// straight to the unblock ladder with no gate run on the stale tree.
+#[test]
+fn a_conflicting_retry_whose_rebase_conflicts_goes_to_the_ladder_ungated() {
+    let mut world = World::new();
+    world.repo.run.land = LandMode::PrMerge;
+    world.add("t1");
+    {
+        let mut git = world.git.0.lock().unwrap();
+        git.pr = Some(PrOutcome::Opened { url: URL.into() });
+        git.merge_pr_script = vec![blocked("base_moved")].into();
+    }
+    world.once();
+    assert_eq!(world.state("t1"), TaskState::Review);
+    let now = world.clock.0.load(Ordering::SeqCst);
+    let pinned = aaf_domain::event::FactoryEvent::new(
+        EventKind::MergeResult,
+        json!({"merged": false, "kind": "pr_merge", "code": "base_moved", "url": URL, "head_sha": "abc123"})
+            .to_string(),
+        now,
+    )
+    .for_task("t1");
+    world.db.emit(&pinned).unwrap();
+    script(
+        &world,
+        vec![PrMergeOutcome::Blocked {
+            code: "merge_conflict".into(),
+            reason: "merge conflict with base abc: src/a.rs".into(),
+            receipt: None,
+        }],
+    );
+    set_clock(&world, now + 10_000);
+    assert!(!retry_task(&world.deps(), &world.task("t1")).unwrap());
+    world
+        .git
+        .0
+        .lock()
+        .unwrap()
+        .rebase_conflicts
+        .insert("t1".into(), vec!["src/a.rs".into()]);
+    let mark = world
+        .db
+        .events_for_task_by_kinds("t1", &[EventKind::TaskStateChanged], 1)
+        .unwrap()[0]
+        .id
+        .unwrap();
+    world.once();
+    let after = |kind: EventKind| -> Vec<(i64, String)> {
+        let mut evs: Vec<(i64, String)> = world
+            .db
+            .events_for_task_by_kinds("t1", &[kind], 100)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| Some((e.id?, e.payload_json)))
+            .filter(|(id, _)| *id > mark)
+            .collect();
+        evs.sort();
+        evs
+    };
+    let steps = after(EventKind::UnblockStep);
+    let (first_step, payload) = steps.first().expect("no unblock step");
+    let step: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(step["reason"]["kind"], "merge_conflict", "{step}");
+    // The stale tree is never gated: the first gate after the retry (if the
+    // ladder's own rebase-and-regate runs one) comes after the ladder step.
+    if let Some((first_gate, _)) = after(EventKind::GateResult).first() {
+        assert!(first_step < first_gate, "gated before the ladder");
+    }
+    let ops = world.git.0.lock().unwrap().ops.clone();
+    let retry = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| **o == "merge_pr")
+        .nth(1)
+        .unwrap()
+        .0;
+    let rebase = retry + ops[retry..].iter().position(|o| *o == "rebase").unwrap();
+    assert!(ops[retry..rebase].contains(&"fetch"), "{ops:?}");
+}
