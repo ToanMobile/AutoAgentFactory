@@ -30,6 +30,8 @@ struct Proc {
     argv1: Option<String>,
     argv0: String,
     argv0_name: String,
+    /// Every argument after `argv0`, joined by single spaces.
+    args: String,
 }
 
 fn parse(listing: &str) -> Vec<Proc> {
@@ -47,6 +49,7 @@ fn parse(listing: &str) -> Vec<Proc> {
                 .and_then(|n| n.to_str())
                 .unwrap_or(argv0)
                 .to_string();
+            let rest: Vec<&str> = it.collect();
             Some(Proc {
                 pid,
                 ppid,
@@ -54,9 +57,13 @@ fn parse(listing: &str) -> Vec<Proc> {
                 stat,
                 // The subcommand: the first argument that is not a global
                 // flag (`aaf --json slot ...`).
-                argv1: it.find(|a| !a.starts_with('-')).map(str::to_string),
+                argv1: rest
+                    .iter()
+                    .find(|a| !a.starts_with('-'))
+                    .map(|a| (*a).to_string()),
                 argv0: argv0.to_string(),
                 argv0_name,
+                args: rest.join(" "),
             })
         })
         .collect()
@@ -100,7 +107,7 @@ pub(crate) fn waiting_slot_pids(
     let probes: HashSet<u32> = procs
         .iter()
         .filter(|p| tree.contains(&p.pid))
-        .filter(|p| probe::HOST_PROBE_TOOLS.contains(&p.argv0.as_str()))
+        .filter(|p| probe::is_host_probe_command(&p.argv0, &p.args))
         .filter(|p| children.get(&p.pid).is_none_or(Vec::is_empty))
         .filter(|p| is_host_probe(p.pid))
         .map(|p| p.pid)

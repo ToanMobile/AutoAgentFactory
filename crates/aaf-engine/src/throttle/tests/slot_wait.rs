@@ -160,3 +160,21 @@ fn a_child_named_like_a_probe_but_not_the_host_tool_is_real_work() {
     let listing = format!("{LISTING}  103   102   100 S    /usr/sbin/iostat -C -n 0 -c 2 -w 1\n");
     assert!(waiting_slot_pids(&listing, 100, &|_| true, &|_| false).is_empty());
 }
+
+/// R22 (b170 follow-up): only the exact bounded probe commands count. A
+/// wrapped command that runs a probe tool for good (`vm_stat 1` prints
+/// forever) is the admitted command, even when it is the real tool.
+#[test]
+fn a_wrapped_command_that_uses_a_probe_tool_is_real_work() {
+    for cmd in [
+        "/usr/bin/vm_stat 1",
+        "/usr/sbin/iostat -w 1",
+        "/usr/sbin/sysctl -a",
+    ] {
+        let listing = format!("{LISTING}  103   102   100 S    {cmd}\n");
+        assert!(
+            waiting_slot_pids(&listing, 100, &|_| true, &|_| true).is_empty(),
+            "{cmd}"
+        );
+    }
+}
