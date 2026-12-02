@@ -40,6 +40,7 @@ mod proof_needs_human;
 mod real_run;
 mod rebase_hooks;
 mod review_inputs;
+mod reviewer_auth;
 mod round;
 mod selection;
 mod startup_sweep;

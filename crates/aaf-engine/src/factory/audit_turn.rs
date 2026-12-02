@@ -520,6 +520,57 @@ pub(super) fn infra_next_with(
     Ok(non_auth_infra_next(deps, task_id, grant, infra))
 }
 
+/// How long a task waits for a reviewer whose provider cannot log in.
+const REVIEWER_AUTH_WAIT_SECS: i64 = 600;
+
+/// Plan v2 item 2 (live GeelyEx2 run11: one revoked grok token halted the
+/// whole factory mid dual review). A reviewer or plan challenger that cannot
+/// work for its account is that task's problem, not the factory's: after the
+/// usual account rotation, the task waits (the provider's own login may come
+/// back) and blocks after [`post_audit::MAX_AUTH_WAITS`] waits, while every
+/// task that does not need the provider keeps running. No other reviewer is
+/// swapped in, so the quorum and its distinct providers stay as configured.
+pub(super) fn reviewer_infra_next_with(
+    deps: &Deps,
+    task_id: &str,
+    grant: &Grant,
+    accounts: &dyn AccountPool,
+    infra: &InfraFailure,
+) -> PortResult<Next> {
+    let next = infra_next_with(deps, task_id, grant, accounts, infra)?;
+    let Next::Halt(why) = next else {
+        return Ok(next);
+    };
+    let who = grant
+        .account
+        .as_ref()
+        .map_or_else(|| "the reviewer".to_string(), |a| a.name.clone());
+    deps.emit(
+        EventKind::CrossAudit,
+        task_id,
+        serde_json::json!({
+            "phase": "auth_wait",
+            "verdict": "auth_wait",
+            "provider": who,
+            "why": unblock::one_line(&infra.raw, 300),
+        }),
+    )?;
+    if super::post_audit::count_auth_waits(deps, task_id)? > super::post_audit::MAX_AUTH_WAITS {
+        unblock::block_untried(
+            deps,
+            task_id,
+            &format!(
+                "reviewer {who} cannot log in: {}",
+                unblock::one_line(&why, 300)
+            ),
+        )?;
+        return Ok(Next::Blocked);
+    }
+    Ok(Next::Wait {
+        until: Some(deps.now().saturating_add(REVIEWER_AUTH_WAIT_SECS)),
+    })
+}
+
 /// The agent CLI could not work for its account or network: the task goes
 /// back to Ready without a ladder step (no note, no cycle, no failed root).
 /// Network failures return [`Next::RetryAfter`]. Auth failures quarantine the

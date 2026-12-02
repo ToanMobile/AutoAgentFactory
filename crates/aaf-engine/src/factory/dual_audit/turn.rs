@@ -29,7 +29,7 @@ use crate::cross_audit::prompt::{
 };
 use crate::factory::audit_backend::handle_audit_limit;
 use crate::factory::audit_turn::{
-    infra_next_with, is_max_turns_exhausted, max_turns_wrap_up_prompt,
+    is_max_turns_exhausted, max_turns_wrap_up_prompt, reviewer_infra_next_with,
     short_circuit_audit_reason_with_limit, with_clean_tree,
 };
 use crate::factory::plan_job;
@@ -113,7 +113,7 @@ fn run_clean_turn(
         )?));
     }
     if let Some(infra) = out.infra {
-        return Ok(Err(infra_next_with(
+        return Ok(Err(reviewer_infra_next_with(
             deps,
             &task.id,
             grant,
