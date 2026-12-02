@@ -99,25 +99,26 @@ pub(crate) fn record_block(
 }
 
 /// Ends the `why` of the move a merge retry makes when the PR conflicts with
-/// the base: the gate that follows rebases first (see `finish::pre_gate_rebase`).
+/// the base. The gate that follows rebases first; it knows from the refused
+/// merge record ([`retry_conflict_pending`]), not from this text.
 pub(crate) const RETRY_CONFLICT_MARK: &str = "conflicts with the base on retry";
 
-/// True when the task's newest state move is the retry's move to gating for a
-/// conflict, so its next gate must rebase onto the base before running.
+/// True when the task's newest merge attempt was refused for a conflict
+/// (`record_block_why`, written before the retry's move to gating) and no gate
+/// has run since: its next gate must rebase onto the base first. The ladder's
+/// own conflict record (`{"conflict": [...]}`, no `code`) does not count, so a
+/// rebase that conflicts again goes to the ladder once.
 pub(crate) fn retry_conflict_pending(deps: &Deps, task_id: &str) -> PortResult<bool> {
-    let newest = deps
-        .store
-        .events_for_task_by_kinds(task_id, &[EventKind::TaskStateChanged], 1)?;
+    let newest = deps.store.events_for_task_by_kinds(
+        task_id,
+        &[EventKind::MergeResult, EventKind::GateResult],
+        1,
+    )?;
     Ok(newest.first().is_some_and(|ev| {
-        serde_json::from_str::<serde_json::Value>(&ev.payload_json)
-            .ok()
-            .is_some_and(|p| {
-                p["to"].as_str() == Some("gating")
-                    && p["by"].as_str() == Some("factory")
-                    && p["why"]
-                        .as_str()
-                        .is_some_and(|w| w.ends_with(RETRY_CONFLICT_MARK))
-            })
+        ev.kind == EventKind::MergeResult
+            && serde_json::from_str::<serde_json::Value>(&ev.payload_json)
+                .ok()
+                .is_some_and(|p| p["code"].as_str() == Some("merge_conflict"))
     }))
 }
 

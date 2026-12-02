@@ -513,3 +513,47 @@ fn a_conflicting_retry_whose_rebase_conflicts_goes_to_the_ladder_ungated() {
     let rebase = retry + ops[retry..].iter().position(|o| *o == "rebase").unwrap();
     assert!(ops[retry..rebase].contains(&"fetch"), "{ops:?}");
 }
+
+/// Blind review (b170): the rebase-first rule must not hang on the retry's
+/// state-change event (written after the move), and a failed fetch must not
+/// block the task: it rebases onto the local base as the ladder does.
+#[test]
+fn a_gate_after_a_refused_conflicting_merge_rebases_even_without_the_move_event_and_a_fetch() {
+    let mut world = World::new();
+    world.repo.run.land = LandMode::PrMerge;
+    world.add("t1");
+    {
+        let mut git = world.git.0.lock().unwrap();
+        git.pr = Some(PrOutcome::Opened { url: URL.into() });
+        git.merge_pr_script = vec![blocked("base_moved")].into();
+    }
+    world.once();
+    assert_eq!(world.state("t1"), TaskState::Review);
+    let now = world.clock.0.load(Ordering::SeqCst);
+    let refused = aaf_domain::event::FactoryEvent::new(
+        EventKind::MergeResult,
+        json!({"merged": false, "kind": "pr_merge", "code": "merge_conflict", "url": URL, "head_sha": "abc123"})
+            .to_string(),
+        now,
+    )
+    .for_task("t1");
+    world.db.emit(&refused).unwrap();
+    // Moved without the retry's own TaskStateChanged event.
+    world
+        .db
+        .set_state("t1", TaskState::Gating, None, now)
+        .unwrap();
+    script(&world, vec![merged()]);
+    world.git.0.lock().unwrap().fail_fetch = true;
+    let before = world.git.0.lock().unwrap().ops.len();
+    world.once();
+    let ops = world.git.0.lock().unwrap().ops.clone();
+    let after = &ops[before..];
+    let rebase = after.iter().position(|o| *o == "rebase");
+    let merge = after.iter().position(|o| *o == "merge_pr");
+    assert!(
+        matches!((rebase, merge), (Some(r), Some(m)) if r < m),
+        "{ops:?}"
+    );
+    assert_eq!(world.state("t1"), TaskState::Done);
+}

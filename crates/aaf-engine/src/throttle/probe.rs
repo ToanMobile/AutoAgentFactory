@@ -450,6 +450,15 @@ pub(crate) fn is_host_probe_command(argv0: &str, args: &str) -> bool {
         ),
         "/usr/bin/vm_stat" => args.is_empty(),
         "/usr/sbin/iostat" | "/usr/bin/iostat" => args == "-C -n 0 -c 2 -w 1",
+        // The admission loop reads held slots' groups (tree, RSS, state).
+        "/bin/ps" | "/usr/bin/ps" => [
+            format!("-A -o {PS_TREE_COLUMNS}"),
+            "-A -o pgid=,rss=".to_string(),
+            format!("-A -o {PS_MEMBER_STATE_COLUMNS}"),
+            format!("-A -o {PS_GROUP_COLUMNS}"),
+        ]
+        .iter()
+        .any(|known| known == args),
         _ => false,
     }
 }
@@ -457,6 +466,8 @@ pub(crate) fn is_host_probe_command(argv0: &str, args: &str) -> bool {
 /// Every tool the load probe runs, by the absolute paths it uses: children a
 /// waiting `aaf slot` spawns itself (see `slot_wait::waiting_slot_pids`).
 pub(crate) const HOST_PROBE_TOOLS: &[&str] = &[
+    "/bin/ps",
+    "/usr/bin/ps",
     "/usr/sbin/sysctl",
     "/sbin/sysctl",
     "/usr/bin/vm_stat",
