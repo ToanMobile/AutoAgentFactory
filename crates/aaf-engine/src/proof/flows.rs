@@ -434,7 +434,19 @@ pub fn run_single_flow_with_timeout(
     cmd.env("AAF_PROOF_ASSERTIONS", &assertions_path);
     cmd.env("AAF_PROOF_FLOW", &flow.name);
 
-    let done = crate::confine_core::proc::capture(cmd, timeout, Some(FLOW_LOG_TAIL_BYTES), true)?;
+    // A flow drives the device outside the heavy queue; the relay ends its
+    // group if `aaf` is signalled alone.
+    let mut relay = crate::throttle::RelaySupervisor::default();
+    let done = crate::confine_core::proc::capture_supervised_with_idle(
+        cmd,
+        timeout,
+        None,
+        Some(FLOW_LOG_TAIL_BYTES),
+        true,
+        &mut relay,
+    );
+    relay.finish();
+    let done = done?;
     let duration_ms = u64::try_from(done.duration.as_millis()).unwrap_or(u64::MAX);
     if done.timed_out {
         let raw_tail = String::from_utf8_lossy(&done.output);

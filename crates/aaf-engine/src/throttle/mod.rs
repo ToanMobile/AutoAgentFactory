@@ -42,6 +42,7 @@ pub use heavy::{
     unqueued_heavy_tool,
 };
 pub use probe::{GroupState, LoadProbe, Pressure, SystemProbe};
+pub(crate) use relay::RelaySupervisor;
 pub use relay::SignalRelay;
 pub use run::{SLOT_ENV, SlotJob, SlotRun};
 pub use slots::{Admission, Busy, SlotGuard};

@@ -151,6 +151,62 @@ fn timeout_kills_the_whole_process_group() {
     assert!(!alive(&pid), "sleep {pid} survived the timeout");
 }
 
+/// A light gate command (`test_scoped` listed in `light_commands`) runs in a
+/// process group of its own outside the heavy queue. A SIGTERM sent to `aaf`
+/// alone (a supervisor or `kill <pid>`) must still end that group, as it does
+/// for heavy commands: live on OfficeReader, `aaf_scoped_test.sh` and its
+/// nested `aaf slot -- ./gradlew` outlived the killed `aaf run`, were
+/// re-parented to launchd and kept queueing for an exclusive heavy slot.
+/// Only a signal relay watching the group can do that. The sandboxed command
+/// cannot list processes, so it writes its pid and waits while the test looks
+/// (from outside the sandbox) for a relay naming the command's process group.
+#[test]
+fn light_command_runs_under_a_signal_relay_for_its_group() {
+    let dir = TempDir::new().unwrap();
+    let pid_file = dir.path().join("pid");
+    let release = dir.path().join("release");
+    let script = format!(
+        "echo $$ > '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done",
+        pid_file.display(),
+        release.display()
+    );
+    let root = dir.path().to_path_buf();
+    let runner = std::thread::spawn(move || run_command(&root, "test_scoped", &script, LONG));
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut pid = String::new();
+    while pid.is_empty() && Instant::now() < deadline {
+        pid = fs::read_to_string(&pid_file)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!pid.is_empty(), "the command never started");
+    let pgid_out = Command::new("/bin/ps")
+        .args(["-o", "pgid=", "-p", &pid])
+        .output()
+        .unwrap();
+    let pgid = String::from_utf8_lossy(&pgid_out.stdout).trim().to_string();
+    assert!(!pgid.is_empty(), "no process group for pid {pid}");
+    let needle = format!("aaf-signal-relay {pgid} ");
+    let mut relayed = false;
+    while !relayed && Instant::now() < deadline {
+        let ps = Command::new("/bin/ps")
+            .args(["-A", "-o", "command="])
+            .output()
+            .unwrap();
+        relayed = String::from_utf8_lossy(&ps.stdout).contains(&needle);
+        if !relayed {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    fs::write(&release, b"").unwrap();
+    let result = runner.join().unwrap().unwrap();
+    assert!(result.passed(), "{}", result.log_tail);
+    assert!(relayed, "no aaf-signal-relay watched process group {pgid}");
+}
+
 /// Ends a helper by the pid it wrote, whatever the test's outcome.
 struct KillOnDrop(std::path::PathBuf);
 

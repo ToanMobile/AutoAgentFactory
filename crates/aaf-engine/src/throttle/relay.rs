@@ -283,6 +283,39 @@ impl Drop for SignalRelay {
     }
 }
 
+/// Supervises a command `aaf` runs outside the heavy queue (a light gate
+/// command, a proof flow or capture): it starts a [`SignalRelay`] for the
+/// command's process group on the first poll, as the heavy watchdog does, so
+/// a signal that ends `aaf` alone also ends the command instead of leaving
+/// its group (and any nested `aaf slot` waiting for a heavy slot) running
+/// under launchd. It never pauses the command.
+#[derive(Default)]
+pub(crate) struct RelaySupervisor {
+    relay: Option<SignalRelay>,
+    started: bool,
+}
+
+impl RelaySupervisor {
+    /// The command is over: lets the relay end without signalling the group.
+    pub(crate) fn finish(mut self) {
+        if let Some(relay) = self.relay.take() {
+            relay.stop();
+        }
+    }
+}
+
+impl crate::confine_core::proc::Supervise for RelaySupervisor {
+    fn tick(&mut self, pgid: u32, _elapsed: Duration) -> bool {
+        if !self.started {
+            self.started = true;
+            // Without the relay (no `/bin/sh`, no pipe) the command runs as
+            // before; supervision is best effort, never a reason to fail it.
+            self.relay = SignalRelay::start(pgid).ok();
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 impl SignalRelay {
     pub(crate) fn id(&self) -> u32 {
