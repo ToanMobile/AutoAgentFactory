@@ -13,6 +13,7 @@ use aaf_engine::factory::stage_router::writer_hook_executors;
 use aaf_engine::factory::{configured_audit_provider, resolve_auto_audit_executor, resolve_base};
 use aaf_engine::github_board::has_trusted_login;
 use aaf_engine::hook_settings::{
+    antigravity_json::{ANTIGRAVITY_HOOKS_JSON_REL, check_antigravity_hooks_json},
     check_base_for_executor, check_worktree_for_executor,
     multi_host::{HookHostTarget, HostHookStatus, check_host_if_present},
 };
@@ -277,6 +278,15 @@ pub(super) fn multi_host_hooks(repo_root: &Path) -> Result<String, String> {
         &mut ok_parts,
         &mut bad_parts,
     );
+    // What Antigravity (IDE / agy) actually loads; `aaf run` installs it.
+    match check_antigravity_hooks_json(repo_root) {
+        Ok(Some(reg)) => ok_parts.push(format!(
+            "antigravity-workspace={} ({ANTIGRAVITY_HOOKS_JSON_REL})",
+            reg.command
+        )),
+        Ok(None) => {}
+        Err(problem) => bad_parts.push(format!("{ANTIGRAVITY_HOOKS_JSON_REL}: {problem}")),
+    }
 
     if !bad_parts.is_empty() {
         return Err(bad_parts.join("; "));

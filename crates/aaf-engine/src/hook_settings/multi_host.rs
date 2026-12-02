@@ -26,7 +26,7 @@ use super::{
     hooks_switched_off, is_ours, parse, shell_quote,
 };
 
-fn format_host_command(command_path: &str, host_flag: &str) -> Result<String, String> {
+pub(super) fn format_host_command(command_path: &str, host_flag: &str) -> Result<String, String> {
     let trimmed = command_path.trim();
     if trimmed.is_empty() {
         return Err(format!("{HOOK_BINARY} command path must not be empty"));
@@ -39,7 +39,7 @@ fn format_host_command(command_path: &str, host_flag: &str) -> Result<String, St
 /// operators, redirections, substitutions, env assignments, or extra flags.
 ///
 /// Returns the unquoted program path on success.
-fn parse_host_command(command: &str, expected_host: &str) -> Result<String, String> {
+pub(super) fn parse_host_command(command: &str, expected_host: &str) -> Result<String, String> {
     let reject = || {
         format!(
             "the command {command:?} must invoke only {HOOK_BINARY} with `--host {expected_host}` \
@@ -309,27 +309,34 @@ fn register_host(
     };
     let (updated, change) = merge_host_hook(existing.as_deref(), command_path, spec)?;
     if let Some(text) = updated {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
-        }
-        let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let mut tmp_name = path
-            .file_name()
-            .map(OsStr::to_os_string)
-            .unwrap_or_default();
-        tmp_name.push(format!(".aaf-tmp-{}-{seq}", std::process::id()));
-        let tmp = path.with_file_name(tmp_name);
-        if let Err(err) = fs::write(&tmp, text) {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("cannot write {}: {err}", path.display()));
-        }
-        if let Err(err) = fs::rename(&tmp, &path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("cannot write {}: {err}", path.display()));
-        }
+        write_atomic(&path, &text)?;
     }
     Ok(change)
+}
+
+/// Writes `text` to `path` through a sibling temp file and a rename, so a
+/// reader never sees half a file. Creates the parent directory.
+pub(super) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
+    }
+    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_name = path
+        .file_name()
+        .map(OsStr::to_os_string)
+        .unwrap_or_default();
+    tmp_name.push(format!(".aaf-tmp-{}-{seq}", std::process::id()));
+    let tmp = path.with_file_name(tmp_name);
+    if let Err(err) = fs::write(&tmp, text) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {err}", path.display()));
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("cannot write {}: {err}", path.display()));
+    }
+    Ok(())
 }
 
 fn check_host(repo_root: &Path, spec: HostSpec) -> Result<Registered, String> {

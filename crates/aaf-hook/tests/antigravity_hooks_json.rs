@@ -81,6 +81,20 @@ fn writes_to_an_aaf_main_checkout_are_denied() {
             "run_command",
             json!({"CommandLine": "git commit -m direct", "WaitMsBeforeAsync": 0}),
         ),
+        // The IDE's own edit tools name the file `TargetFile` (not captured
+        // from a live IDE hook yet; the names match the IDE's tool list).
+        (
+            "write_to_file",
+            json!({"TargetFile": file, "CodeContent": "x\n", "Overwrite": true}),
+        ),
+        (
+            "replace_file_content",
+            json!({"TargetFile": file, "TargetContent": "x", "ReplacementContent": "y"}),
+        ),
+        (
+            "multi_replace_file_content",
+            json!({"TargetFile": file, "ReplacementChunks": []}),
+        ),
     ] {
         for host in [HookHost::Antigravity, HookHost::Auto] {
             let (code, body) = run(&fx, &payload(&fx, name, args.clone()), host);

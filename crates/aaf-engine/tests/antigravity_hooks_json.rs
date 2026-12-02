@@ -1,0 +1,97 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! `.agents/hooks.json`: the Antigravity workspace hook `aaf run` installs.
+//! Every case where writing could weaken a guard or surprise a person must
+//! refuse and leave the file as it was.
+
+use std::fs;
+
+use aaf_engine::hook_settings::HookChange;
+use aaf_engine::hook_settings::antigravity_json::{
+    ANTIGRAVITY_HOOKS_JSON_REL, covering_antigravity_hooks_json, ensure_antigravity_hooks_json,
+    merge_antigravity_hooks_json,
+};
+use serde_json::json;
+
+const HOOK: &str = "/opt/aaf/bin/aaf-hook";
+
+#[test]
+fn a_relative_hook_path_is_refused() {
+    // Antigravity blocks every call when the hook cannot start, and an IDE
+    // started from the Dock does not have the shell's PATH.
+    let err = merge_antigravity_hooks_json(None, "aaf-hook").unwrap_err();
+    assert!(err.contains("not absolute"), "{err}");
+}
+
+#[test]
+fn the_merge_is_idempotent_and_covering_finds_it() {
+    let (text, change) = merge_antigravity_hooks_json(None, HOOK).unwrap();
+    assert_eq!(change, HookChange::Added);
+    let text = text.unwrap();
+    let reg = covering_antigravity_hooks_json(&text).unwrap();
+    assert_eq!(reg.command, format!("{HOOK} --host antigravity"));
+    assert_eq!(
+        merge_antigravity_hooks_json(Some(&text), HOOK).unwrap(),
+        (None, HookChange::Unchanged)
+    );
+    let (_, moved) = merge_antigravity_hooks_json(Some(&text), "/usr/local/bin/aaf-hook").unwrap();
+    assert_eq!(moved, HookChange::Updated);
+}
+
+#[test]
+fn a_neutered_or_narrow_entry_does_not_count() {
+    for (matcher, command) in [
+        ("*", format!("{HOOK} --host antigravity || true")),
+        ("*", format!("{HOOK} --host claude")),
+        ("write_file", format!("{HOOK} --host antigravity")),
+    ] {
+        let text = json!({"aaf-hook": {"PreToolUse": [{
+            "matcher": matcher,
+            "hooks": [{"type": "command", "command": command}],
+        }]}})
+        .to_string();
+        assert!(
+            covering_antigravity_hooks_json(&text).is_err(),
+            "{matcher} {command}"
+        );
+    }
+}
+
+#[test]
+fn a_file_a_person_must_look_at_is_never_rewritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(ANTIGRAVITY_HOOKS_JSON_REL);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    fs::write(&path, "{ not json").unwrap();
+    assert!(ensure_antigravity_hooks_json(dir.path(), HOOK, false).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+
+    fs::write(&path, "{}").unwrap();
+    let err = ensure_antigravity_hooks_json(dir.path(), HOOK, true).unwrap_err();
+    assert!(err.contains("tracked"), "{err}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
+
+    fs::remove_file(&path).unwrap();
+    let target = dir.path().join("elsewhere.json");
+    fs::write(&target, "{}").unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let err = ensure_antigravity_hooks_json(dir.path(), HOOK, false).unwrap_err();
+    assert!(err.contains("symlink"), "{err}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{}");
+}
+
+#[test]
+fn a_missing_file_is_written_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        ensure_antigravity_hooks_json(dir.path(), HOOK, false).unwrap(),
+        HookChange::Added
+    );
+    let text = fs::read_to_string(dir.path().join(ANTIGRAVITY_HOOKS_JSON_REL)).unwrap();
+    assert!(covering_antigravity_hooks_json(&text).is_ok());
+    let leftovers: Vec<_> = fs::read_dir(dir.path().join(".agents"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+}
