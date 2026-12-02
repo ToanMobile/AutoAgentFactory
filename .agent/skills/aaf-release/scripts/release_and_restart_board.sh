@@ -11,7 +11,7 @@ AAF_REPO="${AAF_REPO:-$DEFAULT_AAF_REPO}"
 BUMP_PART="patch"
 BUMP_EXPLICIT=0
 DRY_RUN=0
-WATCH_CI=0
+WATCH_CI=1
 FORCE_RESTART=0
 RESUME_RUNNERS=0
 DRAIN_TIMEOUT_SECS=300
@@ -21,15 +21,17 @@ usage() {
 Usage: release_and_restart_board.sh [patch|minor|major] [OPTIONS]
 
 Release AutoAgentFactory to GitHub, atomically build/sign/install `aaf` &
-`aaf-hook` globally, and restart the entire AAF board stack (drain workers,
-Cockpit UI LaunchAgent, Watchdog LaunchAgent + reconcile pass, global skills).
+`aaf-hook` globally, restart the entire AAF board stack (drain workers,
+Cockpit UI LaunchAgent, Watchdog LaunchAgent + reconcile pass, global skills),
+and wait until the GitHub Release (4 tarballs + SHA256SUMS + minisig) is live.
 
 Arguments:
   patch | minor | major       SemVer part to bump (default: patch)
 
 Options:
   --dry-run                   Preview version, commits, active workers & steps without mutating anything
-  --watch-ci                  Watch GitHub Actions release.yml run until completion (requires `gh`)
+  --no-watch-ci               Do not wait for GitHub Actions release.yml to publish the Release page
+  --watch-ci                  Wait for GitHub Actions release.yml and verify GitHub Release assets (default)
   --drain-timeout <secs>      Max seconds to wait for active `aaf run` workers to drain (default: 300)
   --force-restart             Do not wait for active workers; force Cockpit UI restart immediately
   --resume-runners            Re-launch standalone drained repos via `aaf run --detach` after install
@@ -55,6 +57,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --watch-ci)
       WATCH_CI=1
+      shift
+      ;;
+    --no-watch-ci)
+      WATCH_CI=0
       shift
       ;;
     --force-restart)
@@ -246,7 +252,10 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "       - bump Cargo.toml + Cargo.lock -> ${NEXT_SEMVER}, commit, tag ${NEXT_TAG}, push origin main ${NEXT_TAG}"
   echo "       - build/sign macOS TCC/smoke-test aaf-hook/atomic install ~/.cargo/bin/{aaf,aaf-hook}"
   echo "       - restart com.autoagentfactory.ui & com.autoagentfactory.watchdog, sync global skills"
-  echo "    3. Verify Cockpit /api/health, run 'aaf watchdog --once', check GitHub release.yml & 'aaf status --all'."
+  echo "    3. Verify Cockpit /api/health, run 'aaf watchdog --once', check 'aaf status --all'."
+  if [[ "$WATCH_CI" -eq 1 ]]; then
+    echo "    4. Wait for GitHub Actions release.yml ('gh run watch') and verify published GitHub Release ${NEXT_TAG} + signed assets ('gh release view')."
+  fi
   echo "==> [DRY-RUN] Complete (no files, git refs, or services were modified)."
   exit 0
 fi
@@ -327,17 +336,37 @@ if [[ "$RESUME_RUNNERS" -eq 1 && ${#DRAINED_REPOS[@]} -gt 0 ]]; then
   done
 fi
 
+RELEASE_VERIFIED=0
 if command -v gh >/dev/null 2>&1; then
-  echo "==> GitHub Actions release.yml status:"
-  sleep 2
+  echo "==> Phase 4: Verifying GitHub Actions release.yml & GitHub Release ${NEXT_TAG}..."
+  RUN_ID=""
+  for _ in 1 2 3 4 5 6; do
+    RUN_ID="$(gh run list --repo ToanMobile/AutoAgentFactory --workflow release.yml --branch "${NEXT_TAG}" --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)"
+    [[ -n "$RUN_ID" ]] && break
+    sleep 3
+  done
   gh run list --repo ToanMobile/AutoAgentFactory --workflow release.yml --limit 2 || true
   if [[ "$WATCH_CI" -eq 1 ]]; then
-    RUN_ID="$(gh run list --repo ToanMobile/AutoAgentFactory --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)"
-    if [[ -n "$RUN_ID" ]]; then
-      echo "==> Watching release.yml run ${RUN_ID}..."
-      gh run watch "$RUN_ID" --repo ToanMobile/AutoAgentFactory --exit-status
+    if [[ -z "$RUN_ID" ]]; then
+      echo "error: could not find GitHub Actions release.yml run for tag ${NEXT_TAG}" >&2
+      exit 1
     fi
+    echo "==> Watching release.yml run ${RUN_ID} until GitHub Release ${NEXT_TAG} is published (~6-10 min)..."
+    gh run watch "$RUN_ID" --repo ToanMobile/AutoAgentFactory --exit-status
+    echo "==> Verifying published GitHub Release ${NEXT_TAG} and assets..."
+    gh release view "${NEXT_TAG}" --repo ToanMobile/AutoAgentFactory --json tagName,url,isDraft,assets \
+      --jq '"    url     : \(.url)\n    draft   : \(.isDraft)\n    assets  : \(.assets | length) (\(.assets | map(.name) | join(", ")))"'
+    ASSET_COUNT="$(gh release view "${NEXT_TAG}" --repo ToanMobile/AutoAgentFactory --json assets --jq '.assets | length')"
+    if [[ "${ASSET_COUNT:-0}" -lt 6 ]]; then
+      echo "error: GitHub Release ${NEXT_TAG} has only ${ASSET_COUNT:-0} assets (expected 4 tarballs + SHA256SUMS.txt + SHA256SUMS.txt.minisig)" >&2
+      exit 1
+    fi
+    RELEASE_VERIFIED=1
+  else
+    echo "    [INFO] Skipped waiting for release.yml (--no-watch-ci). Tag ${NEXT_TAG} is pushed; the Release page will appear once run ${RUN_ID:-pending} finishes (~6-10 min)."
   fi
+else
+  echo "    [WARN] gh CLI not found; cannot watch release.yml or verify GitHub Release page." >&2
 fi
 
 echo "==> Global AAF board status (aaf status --all):"
@@ -346,5 +375,9 @@ echo "==> Global AAF board status (aaf status --all):"
 echo "==> RELEASE & FULL BOARD RESTART COMPLETE"
 echo "    version : $("$AAF_BIN" --version)"
 echo "    tag     : ${NEXT_TAG}"
-echo "    release : https://github.com/ToanMobile/AutoAgentFactory/releases/tag/${NEXT_TAG}"
+if [[ "$RELEASE_VERIFIED" -eq 1 ]]; then
+  echo "    release : https://github.com/ToanMobile/AutoAgentFactory/releases/tag/${NEXT_TAG} (PUBLISHED & VERIFIED)"
+else
+  echo "    release : https://github.com/ToanMobile/AutoAgentFactory/releases/tag/${NEXT_TAG} (publishing in CI)"
+fi
 echo "    cockpit : http://127.0.0.1:4317/health"
