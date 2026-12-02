@@ -467,23 +467,26 @@ impl TaskStore for Db {
                 })
                 .map_err(sql_err)?;
             let mut woken = Vec::new();
-            let payload = r#"{"to":"ready","why":"auto_retry_due"}"#;
             for (id, blocked_raw) in candidates {
                 let Some(raw) = blocked_raw else { continue };
                 let reason: BlockedReason = from_json(&raw, "tasks.blocked_reason")?;
-                if !matches!(
-                    reason,
-                    BlockedReason::Infra { .. } | BlockedReason::Quota { .. }
-                ) {
-                    continue;
-                }
+                let to = match &reason {
+                    BlockedReason::Infra { detail }
+                        if detail.starts_with(aaf_domain::blocked::AUDIT_NO_VERDICT) =>
+                    {
+                        "gating"
+                    }
+                    BlockedReason::Infra { .. } | BlockedReason::Quota { .. } => "ready",
+                    _ => continue,
+                };
+                let payload = format!(r#"{{"to":"{to}","why":"auto_retry_due"}}"#);
                 let changed = tx
                     .prepare_cached(
-                        "UPDATE tasks SET state = 'ready', blocked_reason = NULL, \
+                        "UPDATE tasks SET state = ?3, blocked_reason = NULL, \
                          retry_after = NULL, auto_recover_count = auto_recover_count + 1, \
                          updated_at = ?1 WHERE id = ?2 AND state = 'blocked'",
                     )
-                    .and_then(|mut stmt| stmt.execute(params![now, id]))
+                    .and_then(|mut stmt| stmt.execute(params![now, id, to]))
                     .map_err(sql_err)?;
                 if changed == 0 {
                     continue;

@@ -2,6 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Start of the `Infra` detail of a task whose cross-audit still had no
+/// verdict after its retry. Its tree is finished work: waking it goes back
+/// to Gating (gate and dual review again), not to its agent.
+pub const AUDIT_NO_VERDICT: &str = "cross-audit gave no verdict after its retry";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BlockedReason {

@@ -164,10 +164,15 @@ fn verified_runtime_subdir(
     Ok(cur)
 }
 
-/// `agy` has no `--max-turns` flag, so a turn cap on the request is stated
-/// in the prompt; without it an uncapped run read 571k input tokens.
+/// `agy` has no `--max-turns` flag, so a turn cap on a read-only request
+/// (plan challenger, reviewer) is stated in the prompt; without it one
+/// uncapped run read 571k input tokens. A hint, not an enforced cap. Write
+/// runs are left alone: stopping early there could strand uncommitted work.
 fn budgeted_prompt(request: &AgentRequest) -> String {
-    match request.max_turns.filter(|&n| n > 0) {
+    let cap = request
+        .max_turns
+        .filter(|&n| n > 0 && request.sandbox.read_only);
+    match cap {
         Some(n) => format!(
             "Tool budget: at most {n} tool calls in this run. Read only what the task needs; \
              when the budget is spent, stop exploring and give your final answer from what you have.\n\n{}",
