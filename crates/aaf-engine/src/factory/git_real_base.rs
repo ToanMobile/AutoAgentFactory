@@ -123,6 +123,7 @@ pub(super) fn merge_pr_real(
     worktree: &TaskWorktree,
     pr_url: &str,
     head_sha: &str,
+    progress: &dyn Fn(&crate::throttle::Progress<'_>),
 ) -> PortResult<PrMergeOutcome> {
     let pr_number = parse_pr_number_from_url(pr_url).ok_or_else(|| {
         PortError::Invalid(format!("could not parse PR number from URL {pr_url:?}"))
@@ -163,7 +164,7 @@ pub(super) fn merge_pr_real(
         keep_non_aaf_local: false,
     };
     crate::git::ensure_plain_reflogs_all(&[repo_root, &worktree.path]).map_err(err)?;
-    merge_pr(&req, &SystemGh, &SystemClock, &|_| {}).map_err(err)
+    merge_pr(&req, &SystemGh, &SystemClock, progress).map_err(err)
 }
 
 #[cfg(test)]

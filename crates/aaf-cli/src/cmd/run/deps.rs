@@ -195,7 +195,12 @@ pub(super) fn build_deps(
                 ctx.data_dir.join("locks"),
                 base,
             )
-            .with_cwd(ctx.cwd.clone()),
+            .with_cwd(ctx.cwd.clone())
+            // The merge of an opened PR (`--land pr-merge`) waits for CI, the
+            // merge lock and the machine like a gate does: say so.
+            .with_merge_progress(Box::new(|tree, event| {
+                notice("run", &progress::line(tree, event))
+            })),
         ),
         gate: Arc::new(RealGate {
             data_dir: ctx.data_dir.clone(),
