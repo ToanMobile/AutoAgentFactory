@@ -121,7 +121,7 @@ pub(super) fn checks(fix: bool, ctx: &Ctx, repo_state: &RepoState) -> Vec<super:
 }
 
 /// Distinct repository roots of the tasks in `aaf.db` that still exist.
-fn known_repo_roots(ctx: &Ctx) -> Vec<std::path::PathBuf> {
+pub(super) fn known_repo_roots(ctx: &Ctx) -> Vec<std::path::PathBuf> {
     use aaf_domain::ports::TaskStore;
     let Ok(Some(db)) = crate::cmd::board::store::open_db_read_only(ctx) else {
         return Vec::new();

@@ -143,3 +143,37 @@ fn a_machine_without_antigravity_gets_no_file() {
     let out = world.run();
     assert!(world.read().is_none(), "{}", out.stderr);
 }
+
+#[test]
+fn doctor_install_guards_outside_a_repo_covers_every_known_repo() {
+    // `/aaf-update` runs this after a reinstall, so a repository no
+    // `aaf run` touched since is guarded too.
+    let world = World::new(true);
+    world.fx.add("a task, so aaf knows the repository");
+    let outside = world.fx.root().join("elsewhere");
+    fs::create_dir_all(&outside).unwrap();
+
+    let out = world.fx.aaf_in(
+        &outside,
+        &["doctor", "--install-guards"],
+        &[("PATH", world.path.as_str())],
+    );
+
+    let hooks = world.read().expect(&out.stderr);
+    assert_eq!(
+        hooks["aaf-hook"]["PreToolUse"][0]["hooks"][0]["command"],
+        json!(hook_command(&world.hook)),
+        "{}",
+        out.stderr
+    );
+    let again = world.fx.aaf_in(
+        &outside,
+        &["doctor", "--install-guards", "--json"],
+        &[("PATH", world.path.as_str())],
+    );
+    assert!(
+        again.json.to_string().contains("already current"),
+        "{}",
+        again.json
+    );
+}

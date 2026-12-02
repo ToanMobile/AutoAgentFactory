@@ -413,7 +413,14 @@ pub(super) fn cached_doctor_json(
     if let Some(repo_path) = effective_repo {
         eff_ctx.cwd = Path::new(repo_path).to_path_buf();
     }
-    let out = run_doctor(&DoctorArgs { fix: false }, &eff_ctx).map_err(|e| e.message)?;
+    let out = run_doctor(
+        &DoctorArgs {
+            fix: false,
+            install_guards: false,
+        },
+        &eff_ctx,
+    )
+    .map_err(|e| e.message)?;
     let mut object = out.fields;
     object.insert("ok".into(), json!(true));
     object.insert("healthy".into(), json!(out.status == "ok"));
