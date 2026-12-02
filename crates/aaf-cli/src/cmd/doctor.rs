@@ -14,6 +14,7 @@ mod heavy;
 mod hosts;
 mod seed;
 mod stale_defaults;
+mod strict_gates;
 
 use std::fs;
 use std::io;
@@ -500,6 +501,10 @@ pub fn run(args: &DoctorArgs, ctx: &Ctx) -> CmdResult {
         advisory(
             "head_lock_runner_configs",
             head_lock::runner_config_check(&effective.repo.gate.head_lock_globs),
+        ),
+        advisory(
+            "strict_gates",
+            strict_gates::check(&effective.repo.cross_audit),
         ),
         advisory("gradle_daemon", heavy::live_daemons(&daemons)),
         advisory(

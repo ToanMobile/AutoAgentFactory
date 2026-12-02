@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use aaf_domain::gate::{CommandResult, GateStatus, LockStatus, Receipt, Severity, StoreStatus};
+use aaf_domain::slot_log;
 
 use crate::gate::helpers::{command_failed_exit_reason, command_timed_out_reason};
 use crate::gate::runner::THROTTLE_NOTE;
@@ -85,35 +86,17 @@ pub(super) fn is_transient_oracle(receipt: &Receipt) -> bool {
     })
 }
 
-fn is_slot_wait_line(line: &str) -> bool {
-    let Some(rest) = line.trim().strip_prefix("aaf slot: ") else {
-        return false;
-    };
-    rest.contains(": waiting for a heavy slot (")
-        || (rest.contains(": waiting for the ")
-            && rest.contains(crate::throttle::CORRECTNESS_LOCK_WAIT_MARKER))
-        || rest.contains(": waiting for memory pressure to ease (")
-        || rest.contains(": waiting for CPU load ")
-        || rest.contains(": waiting for CPU busy ")
-}
-
-fn is_slot_no_slot_line(line: &str) -> bool {
-    line.trim()
-        .strip_prefix("aaf slot: ")
-        .is_some_and(|rest| rest.contains(": no heavy slot within "))
-}
-
 fn command_starved_for_slot(cmd: &CommandResult) -> bool {
     if cmd.passed() {
         return false;
     }
-    let Some(last_line) = cmd.log_tail.lines().rev().find(|l| !l.trim().is_empty()) else {
+    let Some(last_line) = slot_log::last_command_line(&cmd.log_tail) else {
         return false;
     };
     if cmd.timed_out {
-        return is_slot_wait_line(last_line);
+        return slot_log::is_slot_wait_line(last_line);
     }
-    cmd.exit_code == Some(EXIT_NO_SLOT) && is_slot_no_slot_line(last_line)
+    cmd.exit_code == Some(EXIT_NO_SLOT) && slot_log::is_slot_no_slot_line(last_line)
 }
 
 /// True when a `BLOCKED` gate receipt failed solely because a light wrapper

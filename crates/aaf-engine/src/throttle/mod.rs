@@ -130,7 +130,7 @@ pub enum Progress<'a> {
 /// the lock's name and the seconds waited (`"<label>: waiting for the <lock>
 /// lock another build holds, <secs>s"`). Shared by the renderer and the
 /// gate's slot-starvation classifier so the two cannot drift apart.
-pub const CORRECTNESS_LOCK_WAIT_MARKER: &str = " lock another build holds, ";
+pub use aaf_domain::slot_log::CORRECTNESS_LOCK_WAIT_MARKER;
 
 /// One heavy command to run.
 #[derive(Debug, Clone)]

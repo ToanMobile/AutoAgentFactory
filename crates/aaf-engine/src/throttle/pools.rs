@@ -117,7 +117,6 @@ pub(super) fn acquire_correctness_within(
         return Ok(Some(CorrectnessGuards::default()));
     };
     let mut backoff = Backoff::new(ask.jitter_seed ^ 0x9E37_79B9_7F4A_7C15);
-    let mut waited = false;
     // Says what it waits for, at once and then every `PROGRESS_EVERY_SECS`,
     // like the Layer-2 slot wait: a caller that watches output for silence
     // (a gate's `idle_timeout_secs`) must not take this wait for a hang.
@@ -139,60 +138,56 @@ pub(super) fn acquire_correctness_within(
         }
     };
 
+    // Each lock joins the guards as soon as it is held, so an early return
+    // while waiting for the next one releases it through `Drop`
+    // ([`unlock_all`]) like every other exit.
+    let mut guards = CorrectnessGuards::default();
+
     // 1. Unity pool lock (Unity only).
-    let unity = if tool == HeavyTool::Unity {
-        loop {
+    if tool == HeavyTool::Unity {
+        guards.unity = loop {
             if let Some(file) = try_lock_pool(data_dir, "unity", ask.max_unity_parallel.max(1))? {
                 break Some(file);
             }
             if budget.parent_exited() || budget.expired(clock.now()) {
                 return Ok(None);
             }
-            waited = true;
+            guards.waited = true;
             report("Unity pool");
             budget.sleep(sleeper, backoff.next_delay());
-        }
-    } else {
-        None
-    };
+        };
+    }
 
     // 2. Gradle pool lock (Gradle only, when capped).
-    let gradle = if tool == HeavyTool::Gradle && max_gradle_parallel > 0 {
-        loop {
+    if tool == HeavyTool::Gradle && max_gradle_parallel > 0 {
+        guards.gradle = loop {
             if let Some(file) = try_lock_pool(data_dir, "gradle", max_gradle_parallel)? {
                 break Some(file);
             }
             if budget.parent_exited() || budget.expired(clock.now()) {
                 return Ok(None);
             }
-            waited = true;
+            guards.waited = true;
             report("Gradle pool");
             budget.sleep(sleeper, backoff.next_delay());
-        }
-    } else {
-        None
-    };
+        };
+    }
 
     // 3. Per-worktree lock (any heavy build tool).
     let wt_name = worktree_lock_name(ask.cwd);
-    let worktree = loop {
+    guards.worktree = loop {
         if let Some(file) = try_lock_one(data_dir, &wt_name)? {
             break Some(file);
         }
         if budget.parent_exited() || budget.expired(clock.now()) {
             return Ok(None);
         }
-        waited = true;
+        guards.waited = true;
         report("checkout build");
         budget.sleep(sleeper, backoff.next_delay());
     };
 
-    Ok(Some(CorrectnessGuards {
-        unity,
-        gradle,
-        worktree,
-        waited,
-    }))
+    Ok(Some(guards))
 }
 
 #[cfg(test)]

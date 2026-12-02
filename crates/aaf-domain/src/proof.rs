@@ -52,6 +52,8 @@ pub const PROOF_ENV_EXIT_CODE: i32 = 75;
 /// without colliding with [`PROOF_ENV_EXIT_CODE`] (`DeviceUnavailable`).
 pub const PROOF_SLOT_BUSY_EXIT_CODE: i32 = 76;
 
+use crate::slot_log;
+
 const PROOF_PREFIX: &str = "proof required:";
 const DEVICE_DENIED_PREFIX: &str = "proof required: device denied:";
 
@@ -62,6 +64,9 @@ pub enum ProofBlockKind {
     DeviceUnavailable,
     /// Proof was rejected by device allowlist/denylist policy (not an offline device).
     PolicyDenied,
+    /// The visual UI check's model was rejected as retired or unknown: a
+    /// configuration fault that no wait or retry fixes, and not the device's.
+    VisualModelRejected,
 }
 
 impl ProofBlockKind {
@@ -69,6 +74,7 @@ impl ProofBlockKind {
         match self {
             Self::DeviceUnavailable => "device_unavailable",
             Self::PolicyDenied => "policy_denied",
+            Self::VisualModelRejected => "visual_model_rejected",
         }
     }
 }
@@ -88,8 +94,11 @@ fn has_structured_tempfail_exit(reason: &str) -> bool {
 }
 
 /// True when a `proof required:` reason indicates nested `aaf slot` contention
-/// (exit 76 or anchored `aaf slot:` wait/timeout diagnostics), rather than code
-/// or device failure.
+/// rather than a code or device failure: exit 76, an anchored "slot busy" /
+/// "no heavy slot" line, or a flow that timed out while its last line was an
+/// `aaf slot:` wait (heavy slot, memory, CPU, or a Layer-1 correctness lock).
+/// A wait line followed by other output only means the flow queued for a
+/// while before it ran, so it does not count.
 pub fn is_proof_slot_starvation_reason(reason: &str) -> bool {
     if !reason.starts_with(PROOF_PREFIX) {
         return false;
@@ -98,25 +107,41 @@ pub fn is_proof_slot_starvation_reason(reason: &str) -> bool {
     if reason.contains(&slot_busy_needle) {
         return true;
     }
-    proof_detail_lines(reason).lines().any(|line| {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        lower.starts_with("proof: aaf slot busy")
-            || trimmed.strip_prefix("aaf slot: ").is_some_and(|rest| {
-                rest.contains(": no heavy slot within ")
-                    || rest.contains(": waiting for a heavy slot (")
-                    || rest.contains(": waiting for memory pressure to ease (")
-                    || rest.contains(": waiting for CPU load ")
-                    || rest.contains(": waiting for CPU busy ")
-            })
-    })
+    let detail = proof_detail_lines(reason);
+    let never_started = detail.lines().any(|line| {
+        line.trim()
+            .to_ascii_lowercase()
+            .starts_with("proof: aaf slot busy")
+            || slot_log::is_slot_no_slot_line(line)
+    });
+    never_started
+        || (is_timed_out_proof_reason(reason)
+            && slot_log::last_command_line(detail).is_some_and(slot_log::is_slot_wait_line))
 }
 
+/// `proof flow <name> failed: timed out after <N>s` (flows) or
+/// `proof capture_cmd timed out after <N>s` (capture), before any `: <tail>`.
+const TIMED_OUT_NEEDLE: &str = " timed out after ";
+
+fn is_timed_out_proof_reason(reason: &str) -> bool {
+    reason
+        .find(TIMED_OUT_NEEDLE)
+        .is_some_and(|pos| !reason[..pos].contains('\n'))
+}
+
+/// The command's own output inside a proof reason: what follows
+/// `failed (exit ...): ` or `timed out after <N>s: `.
 fn proof_detail_lines(reason: &str) -> &str {
     if let Some(pos) = reason.find(" failed (exit ")
         && let Some(after_paren) = reason[pos..].find("): ")
     {
         return &reason[pos + after_paren + 3..];
+    }
+    if is_timed_out_proof_reason(reason)
+        && let Some(pos) = reason.find(TIMED_OUT_NEEDLE)
+        && let Some(after_secs) = reason[pos..].find("s: ")
+    {
+        return &reason[pos + after_secs + 3..];
     }
     reason.strip_prefix(PROOF_PREFIX).unwrap_or(reason).trim()
 }
@@ -127,15 +152,19 @@ fn is_anchored_policy_line(line: &str) -> bool {
         || lower.starts_with("device denied:")
 }
 
+fn is_anchored_visual_model_rejection_line(line: &str) -> bool {
+    let lower = line.trim().to_ascii_lowercase();
+    lower.starts_with("proof: visual ui check failed:")
+        && (lower.contains("invalid model selection")
+            || lower.contains("is not recognized as a known model"))
+}
+
 fn is_anchored_device_unavailable_line(line: &str) -> bool {
     let lower = line.trim().to_ascii_lowercase();
     if lower.contains("install_failed_shared_user_incompatible")
         || lower.starts_with("proof: avd mismatch on ")
         || lower.starts_with("proof: emulator binary not found")
         || lower.starts_with("proof: timed out waiting for ")
-        || (lower.starts_with("proof: visual ui check failed:")
-            && (lower.contains("invalid model selection")
-                || lower.contains("is not recognized as a known model")))
     {
         return true;
     }
@@ -189,6 +218,9 @@ pub fn classify_proof_env_block(reasons: &[String]) -> Option<ProofBlockKind> {
             if is_anchored_policy_line(line) {
                 return Some(ProofBlockKind::PolicyDenied);
             }
+            if is_anchored_visual_model_rejection_line(line) {
+                return Some(ProofBlockKind::VisualModelRejected);
+            }
             if is_anchored_device_unavailable_line(line) {
                 saw_unavailable = true;
             }
@@ -225,6 +257,10 @@ pub fn proof_only_block_message(reasons: &[String], has_host_automation: bool) -
             "proof blocked by device allowlist/denylist policy (operator must approve or update \
              device policy): {joined}"
         )),
+        Some(ProofBlockKind::VisualModelRejected) => Some(format!(
+            "proof visual-check model rejected as retired or unknown (operator must set \
+             AAF_VISUAL_MODEL or the flow's model to a current one, then unblock): {joined}"
+        )),
         Some(ProofBlockKind::DeviceUnavailable) if has_host_automation => Some(format!(
             "{PROOF_DEVICE_UNAVAILABLE_PREFIX} on host (operator must bring device online and \
              unblock): {joined}"
@@ -246,10 +282,15 @@ mod proof_env_tests {
         let retired = vec![
             "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(1)): proof: visual UI check failed: [agy/gemini-3.8-flash-medium] invalid model selection".to_string(),
         ];
+        // A retired model is a configuration fault: blocked for the operator
+        // at once, never a device pause with retries that cannot succeed.
         assert_eq!(
             classify_proof_env_block(&retired),
-            Some(ProofBlockKind::DeviceUnavailable)
+            Some(ProofBlockKind::VisualModelRejected)
         );
+        let msg = proof_only_block_message(&retired, true).unwrap();
+        assert!(msg.contains("AAF_VISUAL_MODEL"), "{msg}");
+        assert!(!is_device_unavailable_message(&retired[0]));
         let ui_bug = vec![
             "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(1)): proof: visual UI check failed: blank white screen on MainActivity".to_string(),
         ];

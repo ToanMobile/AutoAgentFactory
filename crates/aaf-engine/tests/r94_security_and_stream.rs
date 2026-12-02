@@ -557,3 +557,41 @@ fn agy_false_and_whitespace_error_fields_are_not_errors_and_claude_combines_resu
     assert!(lim.is_error && lim.limit_hit.is_some());
     assert_eq!(lim.limit_hit.unwrap().reset_at, Some(1_795_800_000));
 }
+
+/// R18: an Antigravity run that fails before the CLI starts (here its
+/// `~/.gemini` root is missing) still closes its stream log with a
+/// `finish` line, like the Claude and generic runners.
+#[test]
+fn agy_run_once_error_still_writes_stream_log_finish() {
+    use aaf_domain::ports::{AgentRequest, AgentRunner, SandboxPolicy};
+    use aaf_engine::executors::ExecEnv;
+    use aaf_engine::executors::agy::AgyRunner;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let env = ExecEnv {
+        home: Some(
+            tmp.path()
+                .join("no-such-home")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        data_dir: Some(data.to_string_lossy().into_owned()),
+        ..ExecEnv::default()
+    };
+    let runner = AgyRunner::new("/bin/agy", env);
+    let res = runner.run(&AgentRequest {
+        run_id: "r18-agy-err".into(),
+        prompt: "review".into(),
+        cwd: tmp.path().to_string_lossy().into_owned(),
+        account: None,
+        timeout_secs: 15,
+        max_turns: None,
+        sandbox: SandboxPolicy::default(),
+        json_schema: None,
+    });
+    assert!(res.is_err(), "{res:?}");
+    let raw = std::fs::read_to_string(data.join("streams/r18-agy-err.jsonl")).unwrap();
+    assert!(raw.contains("\"type\":\"start\""), "{raw}");
+    assert!(raw.contains("\"type\":\"finish\""), "{raw}");
+}
