@@ -92,6 +92,11 @@ pub(crate) fn progress_line(event: &Progress<'_>) -> String {
             };
             format!("{label}: waiting for a heavy slot ({why}), {waited_secs}s")
         }
+        Progress::WaitingForCorrectnessLock {
+            label,
+            lock,
+            waited_secs,
+        } => format!("{label}: waiting for the {lock} lock another build holds, {waited_secs}s"),
         Progress::WaitingForMemory {
             label,
             pressure,

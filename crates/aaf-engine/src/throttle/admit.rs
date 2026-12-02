@@ -41,7 +41,7 @@ fn resolve_admission_peak(
 }
 
 /// A waiting command reports at most this often while nothing changes.
-const PROGRESS_EVERY_SECS: i64 = 10;
+pub(super) const PROGRESS_EVERY_SECS: i64 = 10;
 
 /// A command that runs alone starts draining the slots once it has waited
 /// this long (see [`slots::try_drain`]).

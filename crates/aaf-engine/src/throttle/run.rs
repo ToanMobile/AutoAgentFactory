@@ -159,6 +159,8 @@ impl Throttle<'_> {
                 clock,
                 self.sleeper,
                 &mut budget,
+                ask.label,
+                self.progress,
             )?
             else {
                 return Ok(None);

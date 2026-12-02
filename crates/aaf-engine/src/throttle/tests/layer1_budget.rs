@@ -125,3 +125,60 @@ fn both_layers_together_keep_the_limit_to_the_millisecond() {
         );
     }
 }
+
+/// A Gradle command queued behind the Layer-1 correctness locks (Gradle pool
+/// or per-worktree lock) must say so while it waits, as the Layer-2 slot
+/// wait does. Live on GeelyEx2: a gate's `aaf slot -- ./gradlew` waited
+/// behind other builds' Gradle pool without one line of output, so the
+/// gate's `idle_timeout_secs = 600` killed the light `test_scoped` command as
+/// hung (`gate_failed`), the task burnt T3 agent runs and escalated to T5.
+#[test]
+fn a_layer1_wait_reports_progress_while_it_waits() {
+    let data = TempDir::new().unwrap();
+    let work = TempDir::new().unwrap();
+    let tool = work.path().join("gradlew");
+    write_executable(&tool, "#!/bin/sh\nexit 0\n");
+    let mut rig = Rig::calm();
+    rig.machine.exclusive_build_tools = false;
+    // Another build holds this checkout's Layer-1 lock for the whole wait.
+    let _held = acquire_correctness(
+        data.path(),
+        &CorrectnessAsk {
+            tool: Some(HeavyTool::Gradle),
+            cwd: work.path(),
+            max_unity_parallel: 1,
+            wait_limit_secs: Some(0),
+            jitter_seed: 1,
+        },
+        &*rig.clock,
+        &rig.sleeper,
+    )
+    .unwrap()
+    .unwrap();
+    let throttle = rig.throttle();
+    let command: Vec<OsString> = ["./gradlew", "test"].iter().map(OsString::from).collect();
+    let job = SlotJob {
+        repo_id: "dir",
+        label: "job",
+        argv: &command,
+        cwd: work.path(),
+        wait_limit_secs: Some(25),
+        exec_timeout: None,
+        estimate_rss_bytes: None,
+        inherit_stdin: false,
+    };
+    let got = throttle
+        .run_slot_with(data.path(), &*rig.clock, &job, &Inherited::default())
+        .unwrap();
+    assert!(got.is_none(), "the held lock must keep it waiting");
+    let waits: Vec<String> = rig
+        .events()
+        .into_iter()
+        .filter(|event| event.starts_with("Waiting"))
+        .collect();
+    assert!(
+        waits.len() >= 2,
+        "a 25 s Layer-1 wait reported {} progress events: {waits:?}",
+        waits.len()
+    );
+}
