@@ -374,6 +374,7 @@ impl ClaudeCodeRunner {
                     drop(log_guard);
                     guard.2 = cur;
                 }
+                super::pty::LineAction::Continue
             })),
         )?;
         let guard = state.lock().unwrap_or_else(PoisonError::into_inner);

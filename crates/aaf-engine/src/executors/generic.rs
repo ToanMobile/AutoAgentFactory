@@ -350,14 +350,17 @@ impl AgentRunner for GenericRunner {
                     Ok((0, 0))
                 }
             },
-            |spec, account, program, on_line| {
+            |spec, account, program, mut on_line| {
                 run_confined_with_tail(
                     spec,
                     request,
                     &self.env,
                     account,
                     program,
-                    Some(on_line),
+                    Some(Box::new(move |line: &str| {
+                        on_line(line);
+                        super::pty::LineAction::Continue
+                    })),
                     GENERIC_TAIL_BYTES,
                 )
             },

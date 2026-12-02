@@ -64,9 +64,17 @@ pub struct PtyOutput {
     pub pid: Option<u32>,
 }
 
+/// What an output watcher wants after a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineAction {
+    Continue,
+    /// Stop the run now: its process group is killed as on a timeout.
+    Stop,
+}
+
 /// Called on the drain thread with each complete output line, without the
 /// line terminator.
-pub type LineCallback = Box<dyn FnMut(&str) + Send>;
+pub type LineCallback = Box<dyn FnMut(&str) -> LineAction + Send>;
 
 fn io_err(context: &str, err: impl std::fmt::Display) -> PortError {
     PortError::Io(format!("{context}: {err}"))
@@ -129,12 +137,20 @@ pub fn run_pty_with_idle(
     let tail = Arc::new(Mutex::new(Tail::new(tail_bytes)));
     let last_activity = Arc::new(Mutex::new(Instant::now()));
     let loop_detected = Arc::new(AtomicBool::new(false));
+    let stop_requested = Arc::new(AtomicBool::new(false));
     let (drained_tx, drained_rx) = mpsc::channel::<()>();
     let drain_tail = Arc::clone(&tail);
     let drain_activity = Arc::clone(&last_activity);
     let drain_loop = Arc::clone(&loop_detected);
+    let drain_stop = Arc::clone(&stop_requested);
     thread::spawn(move || {
-        drain(reader, &drain_tail, &drain_activity, &drain_loop, on_line);
+        drain(
+            reader,
+            &drain_tail,
+            &drain_activity,
+            [&drain_loop, &drain_stop],
+            on_line,
+        );
         // The receiver is gone only when the run gave up waiting for EOF.
         let _ = drained_tx.send(());
     });
@@ -166,6 +182,10 @@ pub fn run_pty_with_idle(
     loop {
         if loop_detected.load(Ordering::Acquire) {
             watchdog_reason = Some("repeated-output loop");
+            break;
+        }
+        if stop_requested.load(Ordering::Acquire) {
+            watchdog_reason = Some("stopped by its output watcher");
             break;
         }
         let elapsed = started.elapsed();
@@ -303,13 +323,15 @@ impl Tail {
     }
 }
 
+/// `flags`: set on a repeated-output loop, and when `on_line` asks to stop.
 fn drain(
     mut reader: Box<dyn Read + Send>,
     tail: &Mutex<Tail>,
     last_activity: &Mutex<Instant>,
-    loop_detected: &AtomicBool,
+    flags: [&AtomicBool; 2],
     mut on_line: Option<LineCallback>,
 ) {
+    let [loop_detected, stop_requested] = flags;
     let mut buf = [0u8; 8192];
     let mut line: Vec<u8> = Vec::new();
     let mut line_overflowed = false;
@@ -348,8 +370,10 @@ fn drain(
                         last_line.clear();
                         repeat_count = 0;
                     }
-                    if let Some(callback) = on_line.as_mut() {
-                        emit(callback, &line);
+                    if let Some(callback) = on_line.as_mut()
+                        && emit(callback, &line) == LineAction::Stop
+                    {
+                        stop_requested.store(true, Ordering::Release);
                     }
                 }
                 line.clear();
@@ -365,12 +389,13 @@ fn drain(
         && !line.is_empty()
         && !line_overflowed
     {
-        emit(callback, &line);
+        // The stream has ended: nothing is left to stop.
+        let _ = emit(callback, &line);
     }
 }
 
-fn emit(callback: &mut LineCallback, line: &[u8]) {
+fn emit(callback: &mut LineCallback, line: &[u8]) -> LineAction {
     // The tty line discipline turns "\n" into "\r\n".
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    callback(&String::from_utf8_lossy(line));
+    callback(&String::from_utf8_lossy(line))
 }

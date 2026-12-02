@@ -5,6 +5,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use aaf_domain::account::ProviderKind;
 use aaf_domain::ports::{
@@ -17,6 +18,7 @@ use super::sandbox;
 use super::{AccountPaths, ExecEnv, find_on_path, open_stream_log, run_confined_with_tail};
 
 const RAW_LIMIT_CHARS: usize = 500;
+mod budget;
 mod classify;
 mod parse;
 use classify::classify_text_failure;
@@ -164,15 +166,21 @@ fn verified_runtime_subdir(
     Ok(cur)
 }
 
-/// `agy` has no `--max-turns` flag, so a turn cap on a read-only request
-/// (plan challenger, reviewer) is stated in the prompt; without it one
-/// uncapped run read 571k input tokens. A hint, not an enforced cap. Write
-/// runs are left alone: stopping early there could strand uncommitted work.
-fn budgeted_prompt(request: &AgentRequest) -> String {
-    let cap = request
+/// The tool-call cap of a read-only request (plan challenger, reviewer).
+/// Write runs are left alone: stopping early there could strand
+/// uncommitted work.
+fn tool_cap(request: &AgentRequest) -> Option<u32> {
+    request
         .max_turns
-        .filter(|&n| n > 0 && request.sandbox.read_only);
-    match cap {
+        .filter(|&n| n > 0 && request.sandbox.read_only)
+}
+
+/// `agy` has no `--max-turns` flag, so a turn cap on a read-only request is
+/// stated in the prompt (one uncapped run read 571k input tokens) and
+/// enforced by the host (R22): the run streams, and past the cap it is
+/// stopped and resumed with every tool denied (see `budget`).
+fn budgeted_prompt(request: &AgentRequest) -> String {
+    match tool_cap(request) {
         Some(n) => format!(
             "Tool budget: at most {n} tool calls in this run. Read only what the task needs; \
              when the budget is spent, stop exploring and give your final answer from what you have.\n\n{}",
@@ -231,9 +239,14 @@ impl AgyRunner {
             ));
         }
 
+        let format = if tool_cap(request).is_some() {
+            "stream-json"
+        } else {
+            "json"
+        };
         let mut args = vec![
             "--output-format".to_string(),
-            "json".to_string(),
+            format.to_string(),
             "--disable-slash-commands".to_string(),
         ];
         if request.sandbox.read_only {
@@ -273,6 +286,49 @@ impl AgyRunner {
             ],
             env_clear: false,
         })
+    }
+
+    /// The wrap-up turn of a read-only run stopped at its tool budget: the
+    /// same conversation, every tool denied, the request's output format.
+    fn resume_command(
+        &self,
+        request: &AgentRequest,
+        conversation_id: &str,
+        cap: u32,
+    ) -> PortResult<CommandSpec> {
+        if conversation_id.is_empty()
+            || !conversation_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return Err(PortError::Invalid(format!(
+                "agy conversation id {conversation_id:?}"
+            )));
+        }
+        let mut spec = self.command(request)?;
+        let mut args = vec![
+            "--output-format".to_string(),
+            "json".to_string(),
+            "--disable-slash-commands".to_string(),
+            "--mode".to_string(),
+            "plan".to_string(),
+            "--settings".to_string(),
+            budget::AGY_NO_TOOLS_SETTINGS.to_string(),
+            "--conversation".to_string(),
+            conversation_id.to_string(),
+        ];
+        let mut rest = spec.args.iter();
+        while let Some(arg) = rest.next() {
+            if matches!(arg.as_str(), "--model" | "--effort" | "--json-schema") {
+                args.push(arg.clone());
+                if let Some(value) = rest.next() {
+                    args.push(value.clone());
+                }
+            }
+        }
+        args.push(format!("-p={}", budget::wrap_up_prompt(cap)));
+        spec.args = args;
+        Ok(spec)
     }
 
     /// Builds least-privilege sandbox paths for `~/.gemini`, pre-creating the 6
@@ -494,8 +550,57 @@ impl AgyRunner {
             .json_schema
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
+        let Some(cap) = tool_cap(request) else {
+            let out = run_confined_with_tail(
+                spec.clone(),
+                request,
+                &self.env,
+                account,
+                "antigravity",
+                None,
+                GENERIC_TAIL_BYTES,
+            )?;
+            return Ok(outcome_from(out, None, expect_structured));
+        };
+        let watch = Arc::new(Mutex::new(budget::StreamWatch::new(cap)));
+        let feed = Arc::clone(&watch);
         let out = run_confined_with_tail(
             spec.clone(),
+            request,
+            &self.env,
+            account.clone(),
+            "antigravity",
+            Some(Box::new(move |line: &str| {
+                // Past the budget the run's process group is killed, as on a
+                // timeout; the wrap-up turn below then answers.
+                if feed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .feed(line)
+                {
+                    super::pty::LineAction::Stop
+                } else {
+                    super::pty::LineAction::Continue
+                }
+            })),
+            GENERIC_TAIL_BYTES,
+        )?;
+        let seen = std::mem::take(&mut *watch.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(result) = seen.result {
+            let mut out = out;
+            out.tail = budget::non_event_lines(&out.tail);
+            return Ok(outcome_from(out, Some(&result), expect_structured));
+        }
+        let Some(conversation) = seen.conversation_id.filter(|_| seen.over_budget) else {
+            // No result and not stopped by the budget: classify the failure
+            // from what is not an event (events quote the model's text).
+            let mut out = out;
+            out.tail = budget::non_event_lines(&out.tail);
+            return Ok(outcome_from(out, None, expect_structured));
+        };
+        let resume = self.resume_command(request, &conversation, cap)?;
+        let wrap = run_confined_with_tail(
+            resume,
             request,
             &self.env,
             account,
@@ -503,35 +608,50 @@ impl AgyRunner {
             None,
             GENERIC_TAIL_BYTES,
         )?;
-        let mut parsed = parse_agy_output(&out.tail, expect_structured);
-        let exit_code = if parsed.is_error && out.exit_code == Some(0) {
-            Some(1)
-        } else {
-            out.exit_code
-        };
-        let should_scan_tail = !parsed.is_local_cap_error
-            && (!parsed.usage_present || parsed.is_error || parsed.final_text.is_empty());
-        if exit_code != Some(0)
-            && parsed.limit_hit.is_none()
-            && parsed.infra.is_none()
-            && should_scan_tail
-        {
-            let non_json = strip_ansi_and_json_object(&out.tail);
-            if !non_json.trim().is_empty() {
-                let (limit, infra) = classify_text_failure(None, &non_json);
-                parsed.limit_hit = limit;
-                parsed.infra = infra;
-            }
+        let mut outcome = outcome_from(wrap, None, expect_structured);
+        // The resumed result's usage covers the whole conversation (verified
+        // live); never report less than the stopped run's finished steps.
+        outcome.tokens_in = outcome.tokens_in.max(seen.tokens_in);
+        outcome.tokens_out = outcome.tokens_out.max(seen.tokens_out);
+        Ok(outcome)
+    }
+}
+
+/// The outcome of one `agy` process: `result` is the final `result` object
+/// of a streamed run, else the output tail is parsed as `--output-format json`.
+fn outcome_from(
+    out: super::pty::PtyOutput,
+    result: Option<&str>,
+    expect_structured: bool,
+) -> AgentOutcome {
+    let mut parsed = parse_agy_output(result.unwrap_or(&out.tail), expect_structured);
+    let exit_code = if parsed.is_error && out.exit_code == Some(0) {
+        Some(1)
+    } else {
+        out.exit_code
+    };
+    let should_scan_tail = !parsed.is_local_cap_error
+        && (!parsed.usage_present || parsed.is_error || parsed.final_text.is_empty());
+    if exit_code != Some(0)
+        && parsed.limit_hit.is_none()
+        && parsed.infra.is_none()
+        && should_scan_tail
+    {
+        let non_json = strip_ansi_and_json_object(&out.tail);
+        if !non_json.trim().is_empty() {
+            let (limit, infra) = classify_text_failure(None, &non_json);
+            parsed.limit_hit = limit;
+            parsed.infra = infra;
         }
-        Ok(AgentOutcome {
-            exit_code,
-            timed_out: out.timed_out,
-            final_text: parsed.final_text,
-            tokens_in: parsed.tokens_in,
-            tokens_out: parsed.tokens_out,
-            limit_hit: parsed.limit_hit.filter(|_| !out.timed_out),
-            infra: parsed.infra.filter(|_| !out.timed_out),
-            log_tail: out.tail,
-        })
+    }
+    AgentOutcome {
+        exit_code,
+        timed_out: out.timed_out,
+        final_text: parsed.final_text,
+        tokens_in: parsed.tokens_in,
+        tokens_out: parsed.tokens_out,
+        limit_hit: parsed.limit_hit.filter(|_| !out.timed_out),
+        infra: parsed.infra.filter(|_| !out.timed_out),
+        log_tail: out.tail,
     }
 }

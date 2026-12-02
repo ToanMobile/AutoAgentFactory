@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use aaf_engine::executors::pty::{CommandSpec, PtyOutput, run_pty, run_pty_with_idle};
+use aaf_engine::executors::pty::{CommandSpec, LineAction, PtyOutput, run_pty, run_pty_with_idle};
 use aaf_engine::executors::reaper;
 
 fn sh(script: &str) -> CommandSpec {
@@ -108,7 +108,8 @@ fn line_callback_gets_each_line_without_terminators() {
         Duration::from_secs(30),
         4096,
         Some(Box::new(move |line| {
-            sink.lock().unwrap().push(line.to_string())
+            sink.lock().unwrap().push(line.to_string());
+            LineAction::Continue
         })),
     )
     .unwrap();
@@ -187,4 +188,27 @@ fn idle_timeout_and_repeated_loop_watchdogs_terminate_stalled_children() {
         "{:?}",
         looped.tail
     );
+}
+
+/// R22: an output watcher can stop a run; its group is killed at once
+/// instead of waiting for the timeout.
+#[test]
+fn a_line_callback_that_asks_to_stop_ends_the_run_early() {
+    let started = std::time::Instant::now();
+    let out = run_pty(
+        &sh("printf 'go\\n'; sleep 30; printf 'never\\n'"),
+        Duration::from_secs(60),
+        4096,
+        Some(Box::new(|line| {
+            if line == "go" {
+                LineAction::Stop
+            } else {
+                LineAction::Continue
+            }
+        })),
+    )
+    .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(20), "{out:?}");
+    assert!(!out.tail.contains("never"), "{}", out.tail);
+    assert!(out.tail.contains("stopped by its output watcher"), "{}", out.tail);
 }
