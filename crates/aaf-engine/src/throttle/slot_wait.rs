@@ -51,7 +51,9 @@ fn parse(listing: &str) -> Vec<Proc> {
                 ppid,
                 pgid,
                 stat,
-                argv1: it.next().map(str::to_string),
+                // The subcommand: the first argument that is not a global
+                // flag (`aaf --json slot ...`).
+                argv1: it.find(|a| !a.starts_with('-')).map(str::to_string),
                 argv0_name,
             })
         })

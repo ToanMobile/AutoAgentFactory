@@ -117,3 +117,14 @@ fn the_report_says_whether_the_slot_was_still_awaited_at_the_kill() {
         assert_eq!(report.waiting_at_kill, still_waiting);
     }
 }
+
+/// b168 (blind review P2-4): global flags before the subcommand
+/// (`aaf --json slot`) still name a slot waiter.
+#[test]
+fn global_flags_before_slot_still_name_a_waiter() {
+    let listing = "\
+  100     1   100 S    /bin/sh -c x
+  101   100   100 S    /opt/aaf/bin/aaf --json slot -- ./gradlew test
+";
+    assert_eq!(waiting_slot_pids(listing, 100, &|_| true), vec![101]);
+}
