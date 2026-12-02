@@ -543,7 +543,10 @@ fn real_cli_streams_json_under_pty_and_sandbox() {
         &wrap(&spec, &profile).unwrap(),
         std::time::Duration::from_secs(120),
         64 * 1024,
-        Some(Box::new(move |line| feed.lock().unwrap().feed_line(line))),
+        Some(Box::new(move |line| {
+            feed.lock().unwrap().feed_line(line);
+            aaf_engine::executors::pty::LineAction::Continue
+        })),
     )
     .unwrap();
     let summary = parser.lock().unwrap().summary();
