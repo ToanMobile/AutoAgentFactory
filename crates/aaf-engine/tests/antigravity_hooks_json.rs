@@ -95,3 +95,29 @@ fn a_missing_file_is_written_atomically() {
         .collect();
     assert_eq!(leftovers.len(), 1, "{leftovers:?}");
 }
+
+#[test]
+fn a_symlinked_agents_directory_is_refused() {
+    // R19: the leaf check alone let `.agents -> elsewhere` carry the write
+    // out of the checkout.
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.path().join(".agents")).unwrap();
+    let err = ensure_antigravity_hooks_json(dir.path(), HOOK, false).unwrap_err();
+    assert!(err.contains("symlink"), "{err}");
+    assert!(!elsewhere.join("hooks.json").exists());
+}
+
+#[test]
+fn a_relative_hook_command_does_not_count_as_registered() {
+    // Antigravity blocks every call when it cannot start the hook, and does
+    // not have the shell's PATH: only an absolute path is a working guard.
+    let text = json!({"aaf-hook": {"PreToolUse": [{
+        "matcher": "*",
+        "hooks": [{"type": "command", "command": "aaf-hook --host antigravity"}],
+    }]}})
+    .to_string();
+    let err = covering_antigravity_hooks_json(&text).unwrap_err();
+    assert!(err.contains("absolute"), "{err}");
+}

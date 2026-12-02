@@ -3,15 +3,17 @@
 //! and `Hooks` keep their shape) and set only where `aaf run` is wired: a router
 //! without it leaves `Adopting` tasks alone.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use aaf_domain::config::GlobalConfig;
 use aaf_domain::gate::GateMode;
 
+use super::super::adapters::GateProgress;
 use crate::git::{GhClient, MergeStrategy};
 use crate::pr_ops::PrMergeRequest;
+use crate::throttle::Progress;
 
 /// How long the lane waits for the repo merge lock before it retries later.
 const LANE_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -22,11 +24,32 @@ pub struct AdoptEnv {
     /// The request every dry run and merge of the lane starts from. The lane
     /// sets the PR, the pinned head and the adopt flags itself.
     pub request: PrMergeRequest,
+    /// Told what the lane's dry run and merge wait for (CI, the merge lock, a
+    /// slot, a Layer-1 lock) and for which task; `None` drops it. R19: the
+    /// path agents are sent to must not sit silent like GeelyEx2 run7 did.
+    progress: Option<GateProgress>,
 }
 
 impl AdoptEnv {
     pub fn new(gh: Arc<dyn GhClient>, request: PrMergeRequest) -> Self {
-        Self { gh, request }
+        Self {
+            gh,
+            request,
+            progress: None,
+        }
+    }
+
+    /// Where the lane reports its waits (`aaf run` prints them).
+    pub fn with_progress(mut self, progress: GateProgress) -> Self {
+        self.progress = Some(progress);
+        self
+    }
+
+    /// Hands one throttle report of task `task_id` to the sink, if any.
+    pub fn report(&self, task_id: &str, event: &Progress<'_>) {
+        if let Some(sink) = &self.progress {
+            sink(Path::new(task_id), event);
+        }
     }
 
     /// The request template of an unattended merge: squash, scoped gate, a

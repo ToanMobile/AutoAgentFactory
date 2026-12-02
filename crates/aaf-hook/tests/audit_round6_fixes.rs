@@ -527,3 +527,21 @@ fn wave4_shell_awk_eval_glued_opt_and_env_argv0_bypasses() {
         ],
     );
 }
+
+/// R19: `.agents/hooks.json` is the only Antigravity guard registration
+/// (b156); an agent must not remove or rewrite it like the other hook files.
+#[test]
+fn the_antigravity_workspace_hook_file_is_protected() {
+    let fx = Fixture::new();
+    fx.write(".agents/hooks.json", "{}");
+    fx.write(".opencode/hooks.json", "{}");
+    run_corpus(
+        &fx,
+        &[
+            ("rm .agents/hooks.json", DELETE),
+            ("echo '{}' > .agents/hooks.json", DELETE),
+            ("rm .opencode/hooks.json", DELETE),
+            ("cat .agents/hooks.json", ALLOW),
+        ],
+    );
+}

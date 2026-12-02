@@ -113,6 +113,13 @@ fn load_global_config() -> Option<GlobalConfig> {
     aaf_domain::builtin_defaults::parse_global(&text).ok()
 }
 
+/// The opened PR the factory merges: its task worktree, URL and gated head.
+pub(super) struct PrToMerge<'a> {
+    pub worktree: &'a TaskWorktree,
+    pub pr_url: &'a str,
+    pub head_sha: &'a str,
+}
+
 /// Runs [`crate::git::pr_merge::merge_pr`] for an opened PR URL.
 /// Callers must NOT hold any `MergeLock` when calling this function.
 pub(super) fn merge_pr_real(
@@ -120,11 +127,14 @@ pub(super) fn merge_pr_real(
     locks_dir: &Path,
     remote: &str,
     lock_timeout: Duration,
-    worktree: &TaskWorktree,
-    pr_url: &str,
-    head_sha: &str,
+    pr: &PrToMerge<'_>,
     progress: &dyn Fn(&crate::throttle::Progress<'_>),
 ) -> PortResult<PrMergeOutcome> {
+    let PrToMerge {
+        worktree,
+        pr_url,
+        head_sha,
+    } = *pr;
     let pr_number = parse_pr_number_from_url(pr_url).ok_or_else(|| {
         PortError::Invalid(format!("could not parse PR number from URL {pr_url:?}"))
     })?;

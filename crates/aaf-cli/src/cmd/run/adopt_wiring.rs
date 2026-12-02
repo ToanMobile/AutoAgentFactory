@@ -78,7 +78,11 @@ pub(super) fn attach(
         Some(cfg.global.clone()),
         true,
     );
-    Ok(router.with_adopt_env(AdoptEnv::new(Arc::new(SystemGh), template)))
+    // The adopt lane's dry run and merge wait like a gate: say so.
+    let env = AdoptEnv::new(Arc::new(SystemGh), template).with_progress(Box::new(|tree, event| {
+        crate::output::notice("run", &super::progress::line(tree, event))
+    }));
+    Ok(router.with_adopt_env(env))
 }
 
 #[cfg(test)]

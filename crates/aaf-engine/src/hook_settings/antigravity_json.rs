@@ -114,6 +114,12 @@ pub fn covering_antigravity_hooks_json(text: &str) -> Result<Registered, String>
                 continue;
             }
             match parse_host_command(command, HOST_FLAG) {
+                Ok(program) if !Path::new(&program).is_absolute() => {
+                    problem = Some(format!(
+                        "the aaf-hook path {program:?} is not absolute; Antigravity blocks every \
+                         call when its hook cannot start"
+                    ));
+                }
                 Ok(_) => {
                     return Ok(Registered {
                         matcher: matcher.to_string(),
@@ -138,6 +144,16 @@ pub fn ensure_antigravity_hooks_json(
     tracked: bool,
 ) -> Result<HookChange, String> {
     let path = repo_root.join(ANTIGRAVITY_HOOKS_JSON_REL);
+    // The directory too: `.agents -> elsewhere` would carry the write out of
+    // the checkout.
+    if let Some(dir) = path.parent()
+        && fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(format!(
+            "{} is a symlink",
+            dir.strip_prefix(repo_root).unwrap_or(dir).display()
+        ));
+    }
     let existing = match fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(format!("{ANTIGRAVITY_HOOKS_JSON_REL} is a symlink"));

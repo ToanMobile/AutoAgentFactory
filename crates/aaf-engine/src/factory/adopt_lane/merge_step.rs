@@ -16,7 +16,7 @@ impl Lane<'_> {
             None,
             &*self.env.gh,
             &*self.deps.clock,
-            &|_| {},
+            &|event| self.env.report(&self.task_id, event),
             Some(&still_pinned),
         )
         .map_err(|e| Exit::retry("merge_error", e.to_string()))?;
