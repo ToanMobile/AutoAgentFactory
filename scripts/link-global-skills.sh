@@ -14,6 +14,7 @@ fi
 
 SKILLS=(
   "aaf-update:$REPO_ROOT/.agent/skills/aaf-update"
+  "aaf-release:$REPO_ROOT/.agent/skills/aaf-release"
   "aaf-audit:$REPO_ROOT/.agent/skills/aaf-audit"
   "aaf_heath:$REPO_ROOT/.agent/skills/aaf_heath"
   "aaf_clean:$REPO_ROOT/.agent/skills/aaf_clean"
