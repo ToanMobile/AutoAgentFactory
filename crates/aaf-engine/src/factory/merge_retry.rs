@@ -247,6 +247,15 @@ pub(crate) fn retry_task(deps: &Deps, task: &Task) -> PortResult<bool> {
             }
             Ok(true)
         }
+        PrMergeOutcome::Blocked { code, reason, .. } if code == "merge_conflict" => {
+            record_block_why(deps, &task.id, &p.url, &p.head_sha, &code, &reason)?;
+            // b168 (blind review P2-9): the base moved into a conflict while
+            // the PR waited. Back to gating: its land finds the conflict and
+            // hands it to the ladder (rebase, gate, dual review, same PR).
+            let why = format!("pull request {} conflicts with the base on retry", p.url);
+            deps.move_to(&task.id, TaskState::Gating, None, &why)?;
+            Ok(false)
+        }
         PrMergeOutcome::Blocked { code, reason, .. } => {
             record_block_why(deps, &task.id, &p.url, &p.head_sha, &code, &reason)?;
             Ok(false)

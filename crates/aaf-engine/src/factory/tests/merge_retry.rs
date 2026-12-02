@@ -320,3 +320,23 @@ fn a_pr_merge_land_refused_for_a_conflict_goes_to_the_unblock_ladder() {
     assert_eq!(step["reason"]["kind"], "merge_conflict", "{step}");
     assert!(step.to_string().contains("src/a.rs"), "{step}");
 }
+
+/// b168 (blind review P2-9): a retry after `base_moved` that finds the PR
+/// now conflicts with the base must not wait in review for a human: the
+/// task goes back to gating, whose land routes the conflict to the ladder.
+#[test]
+fn a_retry_that_finds_a_conflict_sends_the_task_back_to_gating() {
+    let world = World::new();
+    review_task_blocked(&world, "t1", "base_moved", 1_000);
+    script(
+        &world,
+        vec![PrMergeOutcome::Blocked {
+            code: "merge_conflict".into(),
+            reason: "merge conflict with base abc: src/a.rs".into(),
+            receipt: None,
+        }],
+    );
+    set_clock(&world, 5_000);
+    assert!(!retry_task(&world.deps(), &world.task("t1")).unwrap());
+    assert_eq!(world.state("t1"), TaskState::Gating);
+}
