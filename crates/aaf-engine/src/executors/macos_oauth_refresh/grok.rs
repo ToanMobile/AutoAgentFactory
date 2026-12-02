@@ -349,8 +349,11 @@ where
         lock.write_stamp(Stamp::Noop(after_now));
         return (false, tokens);
     }
+    // As in the preflight (b155): a clean ping that leaves the token expired
+    // means the refresh token no longer works, not that the network failed.
     let stamp = match res {
         Err(InfraKind::Auth) => Stamp::ErrAuth(after_now),
+        Ok(()) if expired_after => Stamp::ErrAuth(after_now),
         _ => Stamp::ErrNet(after_now),
     };
     lock.write_stamp(stamp);

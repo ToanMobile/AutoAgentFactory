@@ -46,3 +46,42 @@ fn the_pr_merge_path_forwards_its_waits_to_the_run() {
     assert_eq!(seen[0].0, PathBuf::from("/wt/t-1"));
     assert!(seen[0].1.contains("510"), "{}", seen[0].1);
 }
+
+/// R19: the adopt lane (`aaf board adopt`, where agents are sent since b157)
+/// dropped its dry-run and merge waits the same way.
+#[test]
+fn the_adopt_lane_forwards_its_waits_to_the_run() {
+    use aaf_engine::factory::AdoptEnv;
+    use aaf_engine::git::SystemGh;
+
+    let seen: Arc<Mutex<Vec<(PathBuf, String)>>> = Arc::default();
+    let sink = Arc::clone(&seen);
+    let template = AdoptEnv::request_template(
+        PathBuf::from("/repo"),
+        PathBuf::from("/data"),
+        "origin",
+        None,
+        true,
+    );
+    let env = AdoptEnv::new(Arc::new(SystemGh), template).with_progress(Box::new(
+        move |tree: &Path, event: &Progress<'_>| {
+            sink.lock()
+                .unwrap()
+                .push((tree.to_path_buf(), format!("{event:?}")));
+        },
+    ));
+
+    env.report(
+        "t-adopt",
+        &Progress::WaitingForMergeLock {
+            pr_number: 600,
+            waited_secs: 10,
+            timeout_secs: 60,
+        },
+    );
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "the wait was dropped");
+    assert_eq!(seen[0].0, PathBuf::from("t-adopt"));
+    assert!(seen[0].1.contains("600"), "{}", seen[0].1);
+}

@@ -320,6 +320,8 @@ const NAMES: &[&str] = &[
     ".mcp.json",
 ];
 const NESTED: &[(&str, &str)] = &[
+    // The Antigravity workspace hook `aaf run` installs (b156).
+    (".agents", "hooks.json"),
     (".autofactory", "config.toml"),
     (".autofactory", "memory.md"),
     (".claude", "settings.json"),
@@ -328,6 +330,7 @@ const NESTED: &[(&str, &str)] = &[
     (".codex", "hooks.json"),
     (".gemini", "settings.json"),
     (".gemini", "settings.local.json"),
+    (".opencode", "hooks.json"),
     (".grok", "config.toml"),
     (".grok", "auth.json"),
 ];

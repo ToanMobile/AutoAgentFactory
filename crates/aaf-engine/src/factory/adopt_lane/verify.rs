@@ -139,8 +139,9 @@ impl Lane<'_> {
     /// was merged at the pin in the meantime.
     pub(super) fn dry_run(&self) -> Flow<Option<Dry>> {
         let req = self.request(true);
+        let report = |event: &crate::throttle::Progress<'_>| self.env.report(&self.task_id, event);
         let (outcome, _) =
-            merge_pr_with_check(&req, None, &*self.env.gh, &*self.deps.clock, &|_| {}, None)
+            merge_pr_with_check(&req, None, &*self.env.gh, &*self.deps.clock, &report, None)
                 .map_err(|e| Exit::retry("merge_error", e.to_string()))?;
         match outcome {
             PrMergeOutcome::DryRunClear {

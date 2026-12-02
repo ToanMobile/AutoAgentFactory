@@ -570,7 +570,9 @@ fn build_format_repair_prompt(
          Do not modify any file. Reformat the split as ONLY a valid JSON array (no prose before \
          or after) of at most {MAX_PLANS} objects with keys \"title\" (single-line string, \
          <= {MAX_TITLE_CHARS} chars), \"description\" (non-empty string), and \"acceptance\" \
-         (non-empty array of <= {MAX_ACCEPTANCE_ITEMS} non-empty strings). Every subtask must be \
+         (non-empty array of <= {MAX_ACCEPTANCE_ITEMS} non-empty strings), and optionally \
+         \"depends_on_previous\" (boolean): keep it true on a subtask that needs code the one \
+         right before it adds. Every subtask must be \
          independently gate-green (always pair new tests with their production fix in the same \
          subtask). \
          Answer [] if the task cannot be split.\n\
@@ -582,4 +584,34 @@ fn build_format_repair_prompt(
         kind = reason.kind(),
         title = neutralize_untrusted_tags(&task.title),
     )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod repair_tests {
+    use aaf_domain::task::{ImmutableSpec, Priority, Task};
+
+    use super::*;
+
+    #[test]
+    fn the_format_repair_keeps_the_ordering_flag() {
+        // R19: b154 taught the first answer to mark a subtask that builds on
+        // the previous one; a repaired answer must keep that mark.
+        let task = Task::new_root(
+            "t-1",
+            "/repo",
+            "title",
+            ImmutableSpec {
+                description: "d".to_string(),
+                acceptance: vec!["a".to_string()],
+            },
+            Priority::P2,
+            0,
+        );
+        let reason = BlockedReason::Stuck {
+            detail: "x".to_string(),
+        };
+        let prompt = build_format_repair_prompt(&task, &reason, "digest", "not json");
+        assert!(prompt.contains("\"depends_on_previous\""), "{prompt}");
+    }
 }

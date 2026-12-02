@@ -289,3 +289,42 @@ fn grok_refresh_ping_that_leaves_the_token_expired_is_an_auth_failure() {
     assert_eq!(err.kind, InfraKind::Auth, "{}", err.raw);
     assert!(err.raw.contains("grok login"), "{}", err.raw);
 }
+
+/// R19: the reactive post-run refresh had the same hole b155 closed in the
+/// preflight: a clean ping that leaves the token expired was stamped as a
+/// network failure, so the next preflight retried it as one.
+#[cfg(target_os = "macos")]
+#[test]
+fn reactive_grok_refresh_that_leaves_the_token_expired_is_an_auth_failure() {
+    use aaf_engine::executors::macos_oauth_refresh::{
+        preflight_grok_with_runner, refresh_grok_now_with_runner,
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data_dir = tmp.path().join("data");
+    let grok_dir = home.join(".grok");
+    fs::create_dir_all(&grok_dir).unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(
+        grok_dir.join("auth.json"),
+        r#"{"https://auth.x.ai::s1":{"auth_mode":"Oidc","refresh_token":"rt",
+            "create_time":"2026-11-30T18:00:00Z","expires_at":"2026-12-01T00:00:00Z"}}"#,
+    )
+    .unwrap();
+    let env = ExecEnv {
+        home: Some(home.to_string_lossy().into_owned()),
+        data_dir: Some(data_dir.to_string_lossy().into_owned()),
+        ..ExecEnv::default()
+    };
+    let now = 1_796_085_000i64; // 30 minutes after expiry
+    let recovered =
+        refresh_grok_now_with_runner(&grok_dir, &env, Some("before-run"), &|| now, || Ok(()));
+    assert!(!recovered);
+
+    let err = preflight_grok_with_runner(&grok_dir, &env, &|| now + 1, || {
+        panic!("the backoff of the failed refresh must hold")
+    })
+    .expect_err("an expired token cannot run");
+    assert_eq!(err.kind, InfraKind::Auth, "{}", err.raw);
+}

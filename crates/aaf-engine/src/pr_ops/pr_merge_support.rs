@@ -341,7 +341,11 @@ pub(super) fn sync_checked_out_local_base(
             "local checkout is on `{current}` (not `{base_branch}`); skipped local fast-forward"
         );
     }
-    let dirty = git(repo_root, &["status", "--porcelain"]).unwrap_or_else(|_| "dirty".into());
+    // Tracked changes only, like `merge_queue`: an untracked file (the
+    // `.agents/hooks.json` guard `aaf run` installs) is no reason to skip, and
+    // `merge --ff-only` itself refuses to overwrite one.
+    let dirty =
+        git(repo_root, &["status", "--porcelain", "-uno"]).unwrap_or_else(|_| "dirty".into());
     if !dirty.is_empty() {
         return format!(
             "warning: local `{base_branch}` has uncommitted changes; skipped local fast-forward"

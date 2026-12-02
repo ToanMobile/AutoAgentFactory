@@ -12,7 +12,7 @@ use aaf_domain::ports::{PortError, PortResult};
 use super::adapters::GateProgress;
 use super::commit_lock::{self, CommitLock};
 use super::git_real_base::{
-    NO_HOOKS, abort_rebase, git_no_hooks, merge_pr_real, refuse_nested_repositories,
+    NO_HOOKS, PrToMerge, abort_rebase, git_no_hooks, merge_pr_real, refuse_nested_repositories,
 };
 use super::ports::{GitOps, Integration, IntegrationGuard};
 use crate::git::base_ref::{BaseRef, DEFAULT_REMOTE};
@@ -589,9 +589,11 @@ impl GitOps for RealGit {
             &self.locks_dir,
             self.remote(),
             MERGE_LOCK_TIMEOUT,
-            worktree,
-            pr_url,
-            head_sha,
+            &PrToMerge {
+                worktree,
+                pr_url,
+                head_sha,
+            },
             &|event| self.report_merge_progress(&worktree.path, event),
         )
     }
