@@ -15,9 +15,16 @@ use super::scheduler::Scheduler;
 use crate::git::TaskWorktree;
 use crate::pr_ops::PrMergeOutcome;
 
-/// Block codes that only need time to clear.
-pub(crate) const RETRYABLE_MERGE_CODES: &[&str] =
-    &["ci_pending", "merge_in_progress", "merge_error"];
+/// Block codes that only need time to clear. `base_moved` (R20, live
+/// GeelyEx2 PR #510): other sessions kept pushing the base through every
+/// optimistic re-verification; later, with the base quiet, the same PR is
+/// verified and merged again, still re-gated on the new base.
+pub(crate) const RETRYABLE_MERGE_CODES: &[&str] = &[
+    "ci_pending",
+    "merge_in_progress",
+    "merge_error",
+    "base_moved",
+];
 /// Attempts in all, counting the one made when the task landed.
 pub(crate) const MERGE_RETRY_MAX: u32 = 8;
 const BACKOFF_BASE_SECS: i64 = 60;

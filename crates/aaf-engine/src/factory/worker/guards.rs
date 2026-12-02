@@ -141,6 +141,31 @@ pub(super) fn block_if_cross_branch_contaminated(
     Ok(true)
 }
 
+/// Blocks a task whose own commits carry an `AAF-Task:` line for another
+/// task: once merged it would close that task with none of its work done
+/// (R20). The line belongs only to commits that finish their own task.
+pub(super) fn block_if_foreign_task_trailer(
+    deps: &Deps,
+    task: &Task,
+    worktree: &TaskWorktree,
+) -> PortResult<bool> {
+    let foreign = deps.git.foreign_task_trailers(worktree, &task.id)?;
+    if foreign.is_empty() {
+        return Ok(false);
+    }
+    let why = format!(
+        "{} has `AAF-Task:` lines for other tasks ({}): merged, they would close those tasks \
+         without their work — remove the lines (reword the commits) so only `AAF-Task: {}` \
+         remains, then `aaf board unblock {}`",
+        worktree.branch,
+        foreign.join(", "),
+        task.id,
+        task.id
+    );
+    unblock::block_untried(deps, &task.id, &why)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

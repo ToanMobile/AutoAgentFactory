@@ -61,6 +61,7 @@ pub fn run(args: &DoneArgs, ctx: &Ctx) -> CmdResult {
         force: args.force,
         by: "human",
         source: "aaf_board_done",
+        landed_commit: None,
     };
 
     let outcome = match db

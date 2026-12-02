@@ -42,6 +42,9 @@ impl LandedSource {
 pub struct LandedClaim {
     pub task_id: String,
     pub commit: String,
+    /// The PR's head commit (branch claims): what the task's own branch must
+    /// point at for its worktree and branch to be removed as merged.
+    pub head_oid: Option<String>,
     pub pr_number: Option<u64>,
     pub source: LandedSource,
 }
@@ -83,6 +86,7 @@ pub fn parse_trailer_log(log: &str) -> Vec<LandedClaim> {
                     out.push(LandedClaim {
                         task_id: id.to_string(),
                         commit: sha.to_string(),
+                        head_oid: None,
                         pr_number: None,
                         source: LandedSource::Trailer,
                     });

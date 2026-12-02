@@ -513,6 +513,11 @@ impl GitOps for RealGit {
         self.foreign_aaf_branch_ancestors_impl(worktree)
     }
 
+    fn foreign_task_trailers(&self, worktree: &TaskWorktree, own: &str) -> PortResult<Vec<String>> {
+        self.foreign_task_trailers_impl(worktree, own)
+            .map_err(|e| aaf_domain::ports::PortError::Io(e.to_string()))
+    }
+
     fn merge(
         &self,
         worktree: &TaskWorktree,

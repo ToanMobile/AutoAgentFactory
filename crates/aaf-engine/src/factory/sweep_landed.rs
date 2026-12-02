@@ -1,13 +1,20 @@
 //! Closes tasks whose work reached the base outside the factory's own
-//! landing (see [`super::landed`]), once per `aaf run`, after the base is
-//! fetched. A closed task releases its dependents like any other `Done`.
+//! landing (see [`super::landed`]): when `aaf run` starts, and every
+//! [`LANDED_SWEEP_EVERY_SECS`] while it keeps running (`--auto`), each time
+//! after fetching the base. A closed task releases its dependents like any
+//! other `Done`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use aaf_domain::ports::PortResult;
 use aaf_domain::task::TaskState;
 
+use super::landed::{LandedClaim, LandedSource};
 use super::scheduler::Scheduler;
+
+/// How often a long-running `aaf run` looks for work landed elsewhere (one
+/// `git log --grep` and at most one `gh pr list` each time).
+pub(super) const LANDED_SWEEP_EVERY_SECS: i64 = 300;
 
 /// States a task can be in and still be closed from the base: never one an
 /// agent or the adopt lane is working on.
@@ -18,50 +25,98 @@ const CLOSABLE: [TaskState; 4] = [
     TaskState::Review,
 ];
 
+/// A task in `review` has a factory PR of its own: only that PR merging
+/// (a branch claim) closes it, never a trailer in someone else's commit.
+fn claim_applies(claim: &LandedClaim, state: TaskState) -> bool {
+    CLOSABLE.contains(&state)
+        && !(state == TaskState::Review && claim.source == LandedSource::Trailer)
+}
+
+/// Subtasks (`<id>-s<N>`) first, deepest first, so a parent whose last open
+/// subtasks land in the same sweep can close after them.
+fn depth(task_id: &str) -> usize {
+    task_id.matches("-s").count()
+}
+
 impl Scheduler<'_> {
+    /// The periodic sweep of a running loop: fetches the base and sweeps at
+    /// most every [`LANDED_SWEEP_EVERY_SECS`].
+    pub(super) fn maybe_sweep_landed(&mut self) -> PortResult<()> {
+        let now = self.deps.now();
+        if self
+            .state
+            .last_landed_sweep_now
+            .is_some_and(|at| now.saturating_sub(at) < LANDED_SWEEP_EVERY_SECS)
+        {
+            return Ok(());
+        }
+        self.state.last_landed_sweep_now = Some(now);
+        if self.fetch_base() {
+            self.sweep_landed()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn sweep_landed(&mut self) -> PortResult<()> {
         let deps = self.deps;
+        self.state.last_landed_sweep_now = Some(deps.now());
         let repo = deps.settings.repo_root.as_str();
-        let open: HashSet<String> = deps
+        let states: HashMap<String, TaskState> = deps
             .store
             .list_tasks(Some(repo), None)?
             .into_iter()
             .filter(|t| CLOSABLE.contains(&t.state))
-            .map(|t| t.id)
+            .map(|t| (t.id, t.state))
             .collect();
+        let open: HashSet<String> = states.keys().cloned().collect();
         let found = deps.git.landed_claims(&open);
         for warning in found.warnings {
             self.summary.errors.push(format!("landed sweep: {warning}"));
         }
+        let mut claims: Vec<LandedClaim> = found
+            .claims
+            .into_iter()
+            .filter(|c| {
+                states
+                    .get(&c.task_id)
+                    .is_some_and(|&state| claim_applies(c, state))
+            })
+            .collect();
+        claims.sort_by_key(|c| std::cmp::Reverse(depth(&c.task_id)));
         let mut closed = HashSet::new();
-        for claim in found.claims {
-            if closed.contains(&claim.task_id) || !open.contains(&claim.task_id) {
-                continue;
+        // A parent refused for an open subtask may close once that subtask
+        // closed earlier in the same sweep: repeat while anything closes.
+        loop {
+            let before = closed.len();
+            for claim in &claims {
+                if closed.contains(&claim.task_id) {
+                    continue;
+                }
+                let short = &claim.commit[..claim.commit.len().min(12)];
+                let reason = match claim.pr_number {
+                    Some(pr) => format!(
+                        "landed on the base in {short} (PR #{pr}, {})",
+                        claim.source.as_str()
+                    ),
+                    None => format!("landed on the base in {short} ({})", claim.source.as_str()),
+                };
+                // Refusals (unfinished subtasks, a run that started
+                // meanwhile) leave the task as it is.
+                if let Some(Ok(outcome)) = deps.store.complete_landed_task(
+                    &claim.task_id,
+                    &reason,
+                    &claim.commit,
+                    claim.head_oid.as_deref(),
+                    claim.pr_number,
+                    deps.now(),
+                )? {
+                    self.clear_restarts_for_task(&outcome.task_id);
+                    closed.insert(outcome.task_id.clone());
+                    self.summary.done.push(outcome.task_id);
+                }
             }
-            let reason = match claim.pr_number {
-                Some(pr) => format!(
-                    "landed on the base in {} (PR #{pr}, {})",
-                    &claim.commit[..claim.commit.len().min(12)],
-                    claim.source.as_str()
-                ),
-                None => format!(
-                    "landed on the base in {} ({})",
-                    &claim.commit[..claim.commit.len().min(12)],
-                    claim.source.as_str()
-                ),
-            };
-            // Refusals (unfinished subtasks, a run that started meanwhile)
-            // leave the task as it is; the next sweep looks again.
-            if let Some(Ok(outcome)) = deps.store.complete_landed_task(
-                &claim.task_id,
-                &reason,
-                &claim.commit,
-                claim.pr_number,
-                deps.now(),
-            )? {
-                self.clear_restarts_for_task(&outcome.task_id);
-                closed.insert(outcome.task_id.clone());
-                self.summary.done.push(outcome.task_id);
+            if closed.len() == before {
+                break;
             }
         }
         Ok(())
