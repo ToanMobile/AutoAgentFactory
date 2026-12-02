@@ -539,3 +539,31 @@ fn antigravity_locked_pool_enforces_exclusive_lock_even_with_zero_accounts() {
     assert!(pool.acquire_for("t-c", Purpose::Audit).unwrap().is_none());
     drop(grant2);
 }
+
+/// R22 (agy P2): a lone plan challenger whose provider cannot log in parks
+/// its own task (plan v2 item 2), as parallel challengers already do; it
+/// never halts the whole factory.
+#[test]
+fn a_lone_challenger_that_cannot_log_in_parks_its_task_not_the_factory() {
+    let w = World::new(3, &[("t1", Priority::P1)]);
+    w.author
+        .push(plan_v("Initial plan", "src/new_widget.rs", json!([]), &[]).to_string());
+    {
+        let mut auth = out(1, "", None);
+        auth.infra = Some(aaf_domain::ports::InfraFailure {
+            kind: aaf_domain::ports::InfraKind::Auth,
+            raw: "OIDC token expired; please log in again".into(),
+        });
+        w.chal.0.lock().unwrap().0.push_back(auth);
+    }
+    let sum = w.run_once();
+    assert_eq!(sum.halted, None, "{sum:?}");
+    assert_eq!(w.db.get_task("t1").unwrap().state, TaskState::Ready);
+    let waits =
+        w.db.events_for_task_by_kinds("t1", &[EventKind::CrossAudit], 10)
+            .unwrap();
+    assert!(
+        waits.iter().any(|e| e.payload_json.contains("auth_wait")),
+        "{waits:?}"
+    );
+}

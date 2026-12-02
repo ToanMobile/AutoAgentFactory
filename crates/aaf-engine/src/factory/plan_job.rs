@@ -758,6 +758,23 @@ fn handle_limit_or_infra(ctx: &TurnCtx<'_>, outcome: &AgentOutcome) -> PortResul
         )?));
     }
     if let Some(infra) = &outcome.infra {
+        if ctx.role == "challenger" {
+            // R22 (agy P2): a lone challenger that cannot work parks its own
+            // task, as parallel challengers and reviewers do (plan v2 item 2).
+            ctx.deps.move_to(
+                &ctx.task.id,
+                TaskState::Ready,
+                None,
+                "plan challenger CLI failed; not counted as an attempt",
+            )?;
+            return Ok(Some(reviewer_infra_next_with(
+                ctx.deps,
+                &ctx.task.id,
+                ctx.grant,
+                &*ctx.target.accounts,
+                infra,
+            )?));
+        }
         return Ok(Some(worker::halt_on_infra_with(
             ctx.deps,
             &ctx.task.id,

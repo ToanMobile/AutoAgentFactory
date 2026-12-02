@@ -122,11 +122,12 @@ pub fn is_human_unblock_event(event: &FactoryEvent) -> bool {
 ///
 /// Stops scanning immediately upon hitting [`EventKind::ReworkRequested`] or
 /// [`is_human_unblock_event`] so `steer + unblock` starts Round 1 cleanly
-/// (R3-CONC-3).
+/// (R3-CONC-3). A rework that only re-gates the same tree (`rerun: false`)
+/// does not run the agent again, so it keeps the epoch (R22).
 pub fn replay_debate_state(events_newest_first: &[FactoryEvent]) -> DebateSnapshot {
     let epoch: Vec<&FactoryEvent> = events_newest_first
         .iter()
-        .take_while(|ev| ev.kind != EventKind::ReworkRequested && !is_human_unblock_event(ev))
+        .take_while(|ev| !ends_epoch(ev))
         .collect();
     let mut snap = DebateSnapshot::default();
     for ev in epoch.into_iter().rev() {
@@ -137,6 +138,14 @@ pub fn replay_debate_state(events_newest_first: &[FactoryEvent]) -> DebateSnapsh
         }
     }
     snap
+}
+
+fn ends_epoch(ev: &FactoryEvent) -> bool {
+    if ev.kind == EventKind::ReworkRequested {
+        return !serde_json::from_str::<Value>(&ev.payload_json)
+            .is_ok_and(|p| p["rerun"].as_bool() == Some(false));
+    }
+    is_human_unblock_event(ev)
 }
 
 fn parse_plan_and_hash(payload: &Value) -> Option<(PlanContract, String)> {

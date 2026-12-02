@@ -438,6 +438,18 @@ const SYSCTL: &[&str] = &["/usr/sbin/sysctl", "/sbin/sysctl"];
 const VM_STAT: &[&str] = &["/usr/bin/vm_stat"];
 const IOSTAT: &[&str] = &["/usr/sbin/iostat", "/usr/bin/iostat"];
 
+/// Every tool the load probe runs, by the absolute paths it uses: children a
+/// waiting `aaf slot` spawns itself (see `slot_wait::waiting_slot_pids`).
+pub(crate) const HOST_PROBE_TOOLS: &[&str] = &[
+    "/bin/ps",
+    "/usr/bin/ps",
+    "/usr/sbin/sysctl",
+    "/sbin/sysctl",
+    "/usr/bin/vm_stat",
+    "/usr/sbin/iostat",
+    "/usr/bin/iostat",
+];
+
 /// Reads the real machine: `sysctl` and `vm_stat` on macOS, `/proc` elsewhere.
 #[derive(Debug, Clone, Copy)]
 pub struct SystemProbe {

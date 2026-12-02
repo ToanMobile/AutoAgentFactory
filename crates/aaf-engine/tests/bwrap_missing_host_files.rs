@@ -54,3 +54,22 @@ fn the_autofactory_dir_stays_writable_when_its_files_are_missing() {
     assert!(!has(&argv, &["--ro-bind", &af, &af]), "{argv:?}");
     assert!(!has(&argv, &["--tmpfs", &af]), "{argv:?}");
 }
+
+/// R22 (agy P1): a dangling symlink at a host file path was taken as
+/// existing and then skipped because it does not resolve, leaving its host
+/// dir writable (the link can be replaced, or its target created).
+#[cfg(unix)]
+#[test]
+fn a_dangling_symlink_at_a_host_file_binds_its_dir_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let wt = dir.path().canonicalize().unwrap().join("wt");
+    std::fs::create_dir_all(wt.join(".codex")).unwrap();
+    std::os::unix::fs::symlink(
+        dir.path().join("nowhere.json"),
+        wt.join(".codex/hooks.json"),
+    )
+    .unwrap();
+    let argv = argv_for(&wt);
+    let codex = wt.join(".codex").to_string_lossy().into_owned();
+    assert!(has(&argv, &["--ro-bind", &codex, &codex]), "{argv:?}");
+}

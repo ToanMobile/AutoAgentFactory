@@ -82,7 +82,19 @@ pub(super) fn run_digest(args: &HandoverArgs, ctx: &Ctx) -> CmdResult {
                 // Own counter: an adopted PR is neither blocked nor coding.
                 TaskState::Adopting => counts.adopting += 1,
             }
-            for r in db.runs_for_task(&t.id).unwrap_or_default() {
+            // R22 (grok): only runs inside the window are billed to it, as in
+            // `aaf report` (a live run, or one that ended at or after the cutoff).
+            for r in db
+                .runs_for_task(&t.id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| {
+                    cutoff.is_none_or(|c| {
+                        r.status == aaf_domain::run::RunStatus::Running
+                            || r.ended_at.unwrap_or(r.started_at) >= c
+                    })
+                })
+            {
                 tokens_in = tokens_in.saturating_add(r.tokens_in);
                 tokens_out = tokens_out.saturating_add(r.tokens_out);
                 let entry = per_account.entry(r.account_id).or_insert((0, 0));

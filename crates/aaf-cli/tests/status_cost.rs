@@ -221,3 +221,61 @@ fn status_hides_usd_by_default_and_shows_usd_only_for_api_billed_account() {
         .unwrap();
     assert!((digest_usd - 10.5).abs() < 1e-9, "got {digest_usd}");
 }
+
+/// R22 (grok P2): `aaf handover --since N` summed every run of a task
+/// touched in the window; a run that ended before the cutoff is not billed
+/// to the window (as `aaf report` already does).
+#[test]
+fn handover_since_counts_only_runs_inside_the_window() {
+    let fx = Fixture::new();
+    let task_id = fx.add("Window the handover tokens");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    {
+        let db = fx.db();
+        for (id, ended, tokens) in [("r-old", 1_010, 1_000_000u64), ("r-new", now - 60, 7)] {
+            db.insert_run(&RunRecord {
+                id: id.to_string(),
+                task_id: task_id.clone(),
+                account_id: None,
+                executor: "claude".to_string(),
+                worktree_path: fx.repo.to_string_lossy().into_owned(),
+                branch: "aaf/t".to_string(),
+                status: RunStatus::Running,
+                exit_code: None,
+                tokens_in: 0,
+                tokens_out: 0,
+                started_at: ended - 10,
+                ended_at: None,
+            })
+            .unwrap();
+            db.finish_run(
+                id,
+                &RunFinish {
+                    status: RunStatus::Succeeded,
+                    exit_code: Some(0),
+                    tokens_in: tokens,
+                    tokens_out: tokens,
+                    ended_at: ended,
+                },
+            )
+            .unwrap();
+        }
+    }
+    let digest = fx.aaf(&["handover", "--since", "24", "--format", "json"]);
+    assert_eq!(digest.code, 0, "{}", digest.stderr);
+    assert_eq!(
+        digest.json["digest"]["tokens_in"],
+        json!(7),
+        "{}",
+        digest.json
+    );
+    assert_eq!(
+        digest.json["digest"]["tokens_out"],
+        json!(7),
+        "{}",
+        digest.json
+    );
+}

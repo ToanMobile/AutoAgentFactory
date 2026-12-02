@@ -66,3 +66,22 @@ fn a_flake_in_a_test_the_task_itself_changed_is_not_filed() {
             .is_none()
     );
 }
+
+/// R22 (agy P2): a production file whose name also appears in the failing
+/// output (Gradle prints the classes it compiles) does not make the flake the
+/// task's own test; only a test file the task changed does.
+#[test]
+fn a_production_file_named_in_the_output_still_files_the_flake() {
+    let world = World::new();
+    world.add("t1");
+    let deps = world.deps();
+    let prod = "diff --git a/app/src/main/Config.kt b/app/src/main/Config.kt\n";
+    let mut receipt = flaky_receipt();
+    receipt.commands[0].log_tail =
+        "> Task :app:compileDebugKotlin Config\nEnergyStripTest > rounds_kwh FAILED\n".into();
+    assert!(
+        note_task_flake(&deps, "t1", &receipt, prod)
+            .unwrap()
+            .is_some()
+    );
+}

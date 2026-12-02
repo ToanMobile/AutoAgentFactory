@@ -541,6 +541,12 @@ pub(super) fn reviewer_infra_next_with(
     let Next::Halt(why) = next else {
         return Ok(next);
     };
+    // R22 (agy P2): a sibling reviewer past the cap may have blocked the
+    // task already; never move `Blocked -> Blocked`.
+    let state = deps.store.get_task(task_id)?.state;
+    if state == aaf_domain::task::TaskState::Blocked {
+        return Ok(Next::Blocked);
+    }
     let who = grant
         .account
         .as_ref()
@@ -557,18 +563,24 @@ pub(super) fn reviewer_infra_next_with(
     )?;
     // An adopted PR's task cannot become Blocked (b168, blind review P2-5):
     // it keeps waiting and the adopt lane's own retry cap ends it.
-    let adopting = deps.store.get_task(task_id)?.state == aaf_domain::task::TaskState::Adopting;
+    let adopting = state == aaf_domain::task::TaskState::Adopting;
     if !adopting
         && super::post_audit::count_auth_waits(deps, task_id)? > super::post_audit::MAX_AUTH_WAITS
     {
-        unblock::block_untried(
+        let blocked = unblock::block_untried(
             deps,
             task_id,
             &format!(
                 "reviewer {who} cannot log in: {}",
                 unblock::one_line(&why, 300)
             ),
-        )?;
+        );
+        // The sibling won the race between the check above and this move.
+        if let Err(err) = blocked
+            && deps.store.get_task(task_id)?.state != aaf_domain::task::TaskState::Blocked
+        {
+            return Err(err);
+        }
         return Ok(Next::Blocked);
     }
     Ok(Next::Wait {
