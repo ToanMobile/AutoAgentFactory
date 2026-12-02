@@ -255,20 +255,32 @@ fn parse_payload_with_host(
             Err(bad_input("the payload is not a JSON object")),
         );
     };
+    // Antigravity's `hooks.json` contract nests the call under `toolCall`.
+    let tool_call = payload.get("toolCall").and_then(Value::as_object);
     let tool = payload
         .get("tool_name")
         .or_else(|| payload.get("tool"))
+        .or_else(|| tool_call.and_then(|call| call.get("name")))
         .and_then(Value::as_str)
         .unwrap_or("");
     let tool_input = payload
         .get("tool_input")
         .or_else(|| payload.get("args"))
-        .or_else(|| payload.get("arguments"));
-    let resolved_host = if requested == HookHost::Auto {
+        .or_else(|| payload.get("arguments"))
+        .or_else(|| tool_call.and_then(|call| call.get("args")));
+    let resolved_host = if requested == HookHost::Auto && tool_call.is_some() {
+        HookHost::Antigravity
+    } else if requested == HookHost::Auto {
         detect_host(payload, tool)
     } else {
         requested
     };
+    if tool_call.is_some() && tool.is_empty() {
+        return (
+            resolved_host,
+            Err(bad_input("toolCall without a tool name")),
+        );
+    }
     let cwd = extract_cwd(payload);
     let cwd_override = match extract_cwd_override(tool_input) {
         Ok(dir) => dir,
@@ -368,6 +380,16 @@ pub fn decide_for_host(input: &[u8], env: &HookEnv, host: HookHost) -> (Decision
     (decision, parsed.resolved_host)
 }
 
+/// The allow answer for Antigravity's `hooks.json` `PreToolUse` contract.
+pub const HOOKS_JSON_DEFER: &str = r#"{"decision":"ask"}"#;
+
+/// True for a payload of Antigravity's `hooks.json` contract (`toolCall`).
+fn is_hooks_json_call(input: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(input)
+        .ok()
+        .is_some_and(|v| v.get("toolCall").is_some_and(Value::is_object))
+}
+
 /// Renders a [`Decision`] into the JSON schema expected by `host`.
 pub fn render_for_host(decision: &Decision, host: HookHost) -> Outcome {
     match decision {
@@ -424,7 +446,13 @@ pub fn run_for_host(input: &[u8], env: &HookEnv, host: HookHost) -> Outcome {
     };
     panic::catch_unwind(AssertUnwindSafe(|| {
         let (decision, resolved) = decide_for_host(input, env, host);
-        render_for_host(&decision, resolved)
+        let mut out = render_for_host(&decision, resolved);
+        if matches!(decision, Decision::Allow) && is_hooks_json_call(input) {
+            // `hooks.json` reads a missing `decision` as a deny and `allow`
+            // as "skip the user's prompt"; `ask` defers to the session.
+            out.stdout = HOOKS_JSON_DEFER.to_string();
+        }
+        out
     }))
     .unwrap_or_else(|_| {
         render_for_host(
