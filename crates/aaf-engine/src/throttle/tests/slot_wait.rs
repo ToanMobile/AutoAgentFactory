@@ -1,0 +1,78 @@
+//! Plan v2 item 1: which `aaf slot` processes below a light gate command
+//! count as waiting for a heavy slot (and pause the command's clock).
+
+use crate::throttle::slot_wait::waiting_slot_pids;
+
+const LISTING: &str = "\
+  100     1   100 S    /bin/sh -c bash scripts/aaf_scoped_test.sh
+  101   100   100 S    bash scripts/aaf_scoped_test.sh
+  102   101   100 S    aaf slot -- ./gradlew test
+  200     1   200 S    aaf slot -- ./gradlew other-repo
+";
+
+#[test]
+fn a_childless_aaf_slot_in_the_tree_is_waiting() {
+    assert_eq!(waiting_slot_pids(LISTING, 100, &|_| true), vec![102]);
+}
+
+#[test]
+fn another_groups_waiter_does_not_count() {
+    assert!(waiting_slot_pids(LISTING, 300, &|_| true).is_empty());
+    assert_eq!(waiting_slot_pids(LISTING, 200, &|_| true), vec![200]);
+}
+
+#[test]
+fn an_admitted_slot_with_its_command_running_is_not_waiting() {
+    let listing = format!("{LISTING}  103   102   100 S    ./gradlew test\n");
+    assert!(waiting_slot_pids(&listing, 100, &|_| true).is_empty());
+}
+
+#[test]
+fn a_stopped_or_zombie_slot_process_is_not_waiting() {
+    for stat in ["T", "Z+", "T+"] {
+        let listing = format!("  100     1   100 {stat}    aaf slot -- x\n");
+        assert!(
+            waiting_slot_pids(&listing, 100, &|_| true).is_empty(),
+            "{stat}"
+        );
+    }
+}
+
+/// A script's own program named `aaf` (or `exec -a aaf`) is not this binary.
+#[test]
+fn a_process_that_is_not_this_aaf_binary_is_not_waiting() {
+    assert!(waiting_slot_pids(LISTING, 100, &|_| false).is_empty());
+}
+
+#[test]
+fn a_helper_that_left_the_group_is_still_in_the_tree() {
+    let listing = "\
+  100     1   100 S    /bin/sh -c x
+  101   100   555 S    /opt/aaf/bin/aaf slot -- y
+";
+    assert_eq!(waiting_slot_pids(listing, 100, &|_| true), vec![101]);
+}
+
+/// The pause holds while a waiter is seen and ends at the cap, so a queue
+/// that never admits still lets the command's own clock run out.
+#[test]
+fn the_pause_lasts_while_waiting_and_stops_at_the_cap() {
+    use crate::confine_core::proc::Supervise;
+    use crate::throttle::slot_wait::SlotWaitSupervisor;
+    use std::time::Duration;
+
+    let mut sup =
+        SlotWaitSupervisor::with_probe(Duration::from_secs(10), Box::new(|pgid| pgid == 7));
+    let mut paused = Vec::new();
+    for s in [0u64, 3, 6, 9, 12, 15] {
+        paused.push(sup.tick(7, Duration::from_secs(s)));
+    }
+    assert_eq!(paused, vec![true, true, true, true, false, false]);
+    assert!(sup.finish() >= Duration::from_secs(10));
+
+    // Nothing waiting: never paused.
+    let mut idle = SlotWaitSupervisor::with_probe(Duration::from_secs(10), Box::new(|_| false));
+    assert!(!idle.tick(7, Duration::ZERO));
+    assert!(!idle.tick(7, Duration::from_secs(5)));
+    assert_eq!(idle.finish(), Duration::ZERO);
+}

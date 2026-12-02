@@ -579,3 +579,45 @@ fn gc_low_disk_check_and_lightweight_sweep() {
     assert!(!old_stream.exists());
     assert_eq!(report.removed_files.len(), 1);
 }
+
+/// Plan v2 item 7 (live GeelyEx2 t-0ef5b03b-s1): one reviewer failed, the
+/// cross-audit stayed inconclusive after its retry and the task was blocked
+/// as infra. Waking it to Ready re-ran the implementer on finished work and
+/// regated it (the regate then hit a proof flake and escalated). The tree
+/// is unchanged, so it goes back to Gating: gate and dual review again.
+#[test]
+fn a_task_blocked_on_an_inconclusive_cross_audit_wakes_to_gating() {
+    let tmp = TempDir::new().unwrap();
+    let db = Db::open(&tmp.path().join("aaf.db")).unwrap();
+    let repo = "/repo-wake-audit";
+    let cases = [
+        (
+            "t-audit",
+            format!(
+                "{}: inconclusive: grok failed",
+                aaf_domain::blocked::AUDIT_NO_VERDICT
+            ),
+            TaskState::Gating,
+        ),
+        ("t-net", "503 from provider".to_string(), TaskState::Ready),
+    ];
+    for (id, detail, _) in &cases {
+        db.insert_task(&make_task(id, repo)).unwrap();
+        let reason = BlockedReason::Infra {
+            detail: detail.clone(),
+        };
+        db.set_state(id, TaskState::Blocked, Some(&reason), 100)
+            .unwrap();
+        db.set_retry_schedule(id, Some(200), 0, 100).unwrap();
+    }
+    let woken = db.wake_due_blocked_tasks(repo, 200).unwrap();
+    assert_eq!(woken.len(), 2);
+    for (id, _, want) in &cases {
+        let t = db.get_task(id).unwrap();
+        assert_eq!(t.state, *want, "{id}");
+        assert_eq!(t.blocked_reason, None, "{id}");
+        let evs = db.events_for_task(id, 5).unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&evs[0].payload_json).unwrap();
+        assert_eq!(payload["to"], want.as_str(), "{id}");
+    }
+}

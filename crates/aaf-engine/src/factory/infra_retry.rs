@@ -103,7 +103,7 @@ pub(crate) fn block_inconclusive_audit(
         block(deps, task, &reason, "budget_frozen", &why, false)?;
         return Ok(true);
     }
-    let detail = format!("cross-audit gave no verdict after its retry: {detail}");
+    let detail = format!("{}: {detail}", aaf_domain::blocked::AUDIT_NO_VERDICT);
     let reason = BlockedReason::Infra {
         detail: super::unblock::one_line(&detail, 300),
     };

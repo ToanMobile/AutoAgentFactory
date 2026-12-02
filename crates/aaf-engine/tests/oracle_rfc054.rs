@@ -411,6 +411,7 @@ impl GateRunner for TimedGate {
                 timed_out: false,
                 duration_ms: ms,
                 log_tail: String::new(),
+                slot_wait_ms: 0,
             })
             .collect();
         Ok(Receipt {

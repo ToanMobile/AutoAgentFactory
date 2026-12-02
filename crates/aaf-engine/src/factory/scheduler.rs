@@ -283,6 +283,12 @@ impl<'a> Scheduler<'a> {
                 // Before anything is started: work a chat session merged
                 // meanwhile must not be picked up again.
                 self.maybe_sweep_landed()?;
+                // Plan v2 item 7: due merge retries and merged PRs are swept
+                // while other tasks work too, not only once the loop is idle
+                // (a due merge retry otherwise waited out every long job).
+                if self.mode == Mode::Auto {
+                    self.maybe_sweep_review(&mut false)?;
+                }
                 self.start_jobs(scope)?;
                 self.start_adopt_job(scope, hooks.reap)?;
             }

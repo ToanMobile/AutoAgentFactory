@@ -229,6 +229,15 @@ pub struct CommandResult {
     pub duration_ms: u64,
     /// Last bytes of combined output, for the human reading the receipt.
     pub log_tail: String,
+    /// Plan v2 item 1: time the command's clock was paused because an
+    /// `aaf slot` below it was still waiting for a heavy slot, as the host
+    /// observed it (never read from the command's output).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub slot_wait_ms: u64,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 impl CommandResult {

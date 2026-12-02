@@ -230,6 +230,7 @@ mod tests {
             timed_out: false,
             duration_ms: 1,
             log_tail: String::new(),
+            slot_wait_ms: 0,
         }
     }
 

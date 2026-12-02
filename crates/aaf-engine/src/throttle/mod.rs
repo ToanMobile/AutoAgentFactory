@@ -20,6 +20,7 @@ mod relay;
 mod reservation;
 mod run;
 mod slot_file;
+pub(crate) mod slot_wait;
 pub mod slots;
 pub mod stats;
 #[cfg(test)]

@@ -90,18 +90,25 @@ fn command_starved_for_slot(cmd: &CommandResult) -> bool {
     if cmd.passed() {
         return false;
     }
+    // Plan v2 item 1: only the wait the host measured counts; the output is
+    // the repository's to print, so slot lines alone prove nothing.
+    if cmd.timed_out {
+        // The clock stopped while `aaf slot` waited (up to the command's own
+        // budget), so a command that still timed out waited about all of it.
+        return cmd.slot_wait_ms > 0
+            && cmd.slot_wait_ms.saturating_mul(10) >= cmd.duration_ms.saturating_mul(9);
+    }
     let Some(last_line) = slot_log::last_command_line(&cmd.log_tail) else {
         return false;
     };
-    if cmd.timed_out {
-        // R20 (live GeelyEx2 t-e609177c-s3): admitted late, the command ran
-        // out of time after printing build output; half its time or more
-        // spent waiting for a slot is starvation, not the change.
-        return slot_log::is_slot_wait_line(last_line)
-            || slot_log::slot_wait_secs(&cmd.log_tail).saturating_mul(2_000) >= cmd.duration_ms;
-    }
-    cmd.exit_code == Some(EXIT_NO_SLOT) && slot_log::is_slot_no_slot_line(last_line)
+    cmd.exit_code == Some(EXIT_NO_SLOT)
+        && slot_log::is_slot_no_slot_line(last_line)
+        && cmd.slot_wait_ms >= MIN_MEASURED_SLOT_WAIT_MS
 }
+
+/// An `aaf slot` that gave up waiting (exit 75) was seen waiting by the host
+/// for at least this long.
+const MIN_MEASURED_SLOT_WAIT_MS: u64 = 1_000;
 
 /// True when a `BLOCKED` gate receipt failed solely because a light wrapper
 /// command (e.g. `test_scoped` calling `aaf slot -- ...`) could not acquire

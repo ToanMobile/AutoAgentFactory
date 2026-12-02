@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use aaf_domain::event::EventKind;
-use aaf_domain::ports::{AgentOutcome, AgentRequest, AgentRunner, EventSink, PortResult};
+use aaf_domain::ports::{
+    AgentOutcome, AgentRequest, AgentRunner, EventSink, PortResult, RunStore, TaskStore,
+};
 use aaf_domain::task::TaskState;
 
 use super::fakes::ok_outcome;
@@ -71,6 +73,29 @@ fn gate_results(world: &World) -> usize {
         .count()
 }
 
+/// Plan v2 item 5: a pass on the rerun files one deflake task for the
+/// command; its own runs are not t1's.
+fn deflake_tasks(world: &World) -> Vec<String> {
+    world
+        .db
+        .list_tasks(None, None)
+        .unwrap()
+        .into_iter()
+        .filter(|t| {
+            t.fingerprint
+                .as_deref()
+                .is_some_and(|f| f.starts_with("full-gate:flaky:"))
+        })
+        .map(|t| t.id)
+        .collect()
+}
+
+fn runs_of(world: &World, ids: &[String]) -> u32 {
+    ids.iter()
+        .map(|id| world.db.runs_for_task(id).unwrap().len() as u32)
+        .sum()
+}
+
 #[test]
 fn a_flaky_gate_failure_heals_on_a_rerun_that_changes_nothing() {
     let fx = Fixture::new();
@@ -85,16 +110,23 @@ fn a_flaky_gate_failure_heals_on_a_rerun_that_changes_nothing() {
     // real re-gate): the pass heals it without another agent run.
     // 3 = gate + 1 passing rerun + re-gate.
     let first = run(&deps, Mode::Once, &hooks).unwrap();
-    assert_eq!((first.agent_runs, first.gate_runs), (1, 2), "{first:?}");
+    let deflake = deflake_tasks(&world);
+    assert_eq!(deflake.len(), 1, "one deflake task: {first:?}");
+    let t1_agent_runs = first.agent_runs - runs_of(&world, &deflake);
+    assert_eq!((t1_agent_runs, first.gate_runs), (1, 2), "{first:?}");
+    assert_eq!(world.db.runs_for_task("t1").unwrap().len(), 1);
     assert_eq!(gate_command_runs(&counter), 3, "the gate command ran again");
     assert_eq!(first.review, vec!["t1"], "{first:?}");
-    assert!(first.blocked.is_empty(), "{first:?}");
+    assert!(!first.blocked.iter().any(|id| id == "t1"), "{first:?}");
     assert_eq!(world.state("t1"), TaskState::Review);
 
-    // Healed for good: nothing is run again.
+    // Healed for good: nothing of t1 is run again, and the flake is not
+    // filed twice.
     let second = run(&deps, Mode::Once, &hooks).unwrap();
-    assert_eq!((second.agent_runs, second.gate_runs), (0, 0), "{second:?}");
+    assert_eq!(second.gate_runs, 0, "{second:?}");
+    assert_eq!(world.db.runs_for_task("t1").unwrap().len(), 1);
     assert_eq!(gate_command_runs(&counter), 3);
+    assert_eq!(deflake_tasks(&world), deflake);
 }
 
 #[test]
@@ -115,7 +147,10 @@ fn a_flaky_gate_failure_heals_in_auto_mode_with_one_gate_per_agent_run() {
         summaries.push(run(&deps, Mode::Auto, &hooks).unwrap());
     }
     assert_eq!(world.state("t1"), TaskState::Review, "{summaries:?}");
-    let agent_runs: u32 = summaries.iter().map(|s| s.agent_runs).sum();
+    let deflake = deflake_tasks(&world);
+    assert_eq!(deflake.len(), 1, "one deflake task: {summaries:?}");
+    let agent_runs: u32 =
+        summaries.iter().map(|s| s.agent_runs).sum::<u32>() - runs_of(&world, &deflake);
     let gate_runs: u32 = summaries.iter().map(|s| s.gate_runs).sum();
     // One agent run; the failed tests rerun on that tree until one passes
     // (here the first), then one real re-gate (main G1): gate + 1 rerun +
@@ -128,7 +163,9 @@ fn a_flaky_gate_failure_heals_in_auto_mode_with_one_gate_per_agent_run() {
     );
     assert_eq!(gate_results(&world), 2, "the gate and the re-gate");
     assert!(
-        summaries.iter().all(|s| s.blocked.is_empty()),
+        summaries
+            .iter()
+            .all(|s| !s.blocked.iter().any(|id| id == "t1")),
         "{summaries:?}"
     );
 }

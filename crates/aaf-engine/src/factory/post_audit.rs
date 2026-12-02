@@ -13,9 +13,9 @@ mod helpers;
 
 pub use helpers::is_large_diff;
 pub(crate) use helpers::{
-    audit_infra_next, collect_rework_findings, find_interrupted_post_gate_fail,
-    has_behavioral_red_unproven, is_large_worktree_diff, load_verified_audit_verdict,
-    proof_verified,
+    MAX_AUTH_WAITS, audit_infra_next, collect_rework_findings, count_auth_waits,
+    find_interrupted_post_gate_fail, has_behavioral_red_unproven, is_large_worktree_diff,
+    load_verified_audit_verdict, proof_verified,
 };
 use helpers::{collect_mechanical_findings, reject_post_audit, reject_post_audit_with_findings};
 

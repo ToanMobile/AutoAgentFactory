@@ -397,10 +397,10 @@ fn secondary_provider_configured(deps: &Deps) -> bool {
     !audit_backend::same_audit_provider(run_exec, audit_exec)
 }
 
-const MAX_AUTH_WAITS: usize = 3;
+pub(crate) const MAX_AUTH_WAITS: usize = 3;
 const AUTH_WAIT_HISTORY: u32 = 200;
 
-fn count_auth_waits(deps: &Deps, task_id: &str) -> PortResult<usize> {
+pub(crate) fn count_auth_waits(deps: &Deps, task_id: &str) -> PortResult<usize> {
     let kinds = [
         EventKind::CrossAudit,
         EventKind::TaskStateChanged,

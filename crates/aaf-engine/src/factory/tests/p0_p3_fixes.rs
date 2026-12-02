@@ -432,29 +432,37 @@ fn a_timeout_after_a_late_slot_admission_is_slot_starvation() {
     use aaf_domain::gate::{CommandResult, GateStatus};
 
     let tree = std::path::Path::new("/wt/t-late");
-    let mut late = super::fakes::receipt(
+    let mut starved = super::fakes::receipt(
         tree,
         GateStatus::Blocked,
         vec!["command test_scoped timed out".into()],
     );
-    late.commands.push(CommandResult {
+    // Plan v2 item 1: the clock stopped while `aaf slot` waited; a command
+    // that still timed out spent its whole budget waiting, as the host saw.
+    starved.commands.push(CommandResult {
         name: "test_scoped".into(),
         command: "bash scripts/aaf_scoped_test.sh".into(),
         exit_code: None,
         timed_out: true,
         duration_ms: 1_800_509,
-        log_tail:
-            "aaf slot: ./gradlew: waiting for the Gradle pool lock another build holds, 900s\n\
-                   aaf slot: ./gradlew: admitted to heavy slot 0 after 1400s\n\
-                   > Task :composeUi:testAndroidHostTest\n"
-                .into(),
+        log_tail: "aaf slot: ./gradlew: waiting for a heavy slot, 1800s\n".into(),
+        slot_wait_ms: 1_800_000,
     });
-    assert!(is_transient_slot_starvation(&late));
+    assert!(is_transient_slot_starvation(&starved));
 
-    // A command that ran almost its whole time is the change's own timeout.
-    let mut slow = late.clone();
-    slow.commands[0].log_tail = "aaf slot: ./gradlew: admitted to heavy slot 0 after 30s\n\
-                                 > Task :composeUi:testAndroidHostTest\n"
-        .into();
+    // A command that got its budget after a short wait is the change's own
+    // timeout.
+    let mut slow = starved.clone();
+    slow.commands[0].slot_wait_ms = 30_000;
     assert!(!is_transient_slot_starvation(&slow));
+
+    // Reviewers (R21 plan): what the command printed is the repository's to
+    // choose; slot lines with no wait the host measured prove nothing.
+    let mut spoofed = starved.clone();
+    spoofed.commands[0].slot_wait_ms = 0;
+    spoofed.commands[0].log_tail =
+        "aaf slot: ./gradlew: waiting for the Gradle pool lock another build holds, 900s\n\
+         aaf slot: ./gradlew: admitted to heavy slot 0 after 1400s\n"
+            .into();
+    assert!(!is_transient_slot_starvation(&spoofed));
 }

@@ -560,6 +560,7 @@ fn opt12_1_12_2_and_12_3_audit_and_diagnostics() {
         timed_out: false,
         duration_ms: 10,
         log_tail: "\x1b[31merror[E0425]: missing `x`\x1b[0m\n".into(),
+        slot_wait_ms: 0,
     });
     let mut sig = FailureSignal::empty();
     sig.gate = Some(r);

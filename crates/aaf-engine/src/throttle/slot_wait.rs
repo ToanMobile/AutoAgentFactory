@@ -1,0 +1,202 @@
+//! Plan v2 item 1: a light gate command (`test_scoped` calling `aaf slot`)
+//! must not spend its own time budget waiting in the machine-wide heavy
+//! queue. The supervisor pauses the command's clock while a real `aaf slot`
+//! below it is still waiting for admission.
+//!
+//! Everything is observed from the host, never read from the command's
+//! output (which the repository's scripts control): a waiter is a process in
+//! the command's tree whose executable is this same `aaf` binary (by file
+//! identity, not `argv[0]`), whose second argument is `slot`, that is not
+//! stopped or a zombie, and that has not started its command yet (no child).
+//! The pause is capped, so a waiter that never gets a slot still ends.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::RelaySupervisor;
+use super::probe::{self, PS};
+
+/// How often the process tree is looked at.
+const PROBE_EVERY: Duration = Duration::from_secs(3);
+const LSOF: &[&str] = &["/usr/sbin/lsof", "/usr/bin/lsof"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Proc {
+    pid: u32,
+    ppid: u32,
+    pgid: u32,
+    stat: String,
+    argv1: Option<String>,
+    argv0_name: String,
+}
+
+fn parse(listing: &str) -> Vec<Proc> {
+    listing
+        .lines()
+        .filter_map(|line| {
+            let mut it = line.split_whitespace();
+            let pid = it.next()?.parse().ok()?;
+            let ppid = it.next()?.parse().ok()?;
+            let pgid = it.next()?.parse().ok()?;
+            let stat = it.next()?.to_string();
+            let argv0 = it.next()?;
+            let argv0_name = Path::new(argv0)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(argv0)
+                .to_string();
+            Some(Proc {
+                pid,
+                ppid,
+                pgid,
+                stat,
+                argv1: it.next().map(str::to_string),
+                argv0_name,
+            })
+        })
+        .collect()
+}
+
+/// Pids of `aaf slot` processes in the tree of process group `root_pgid`
+/// that are still waiting: running or sleeping, and without a child.
+/// `is_this_aaf` confirms the executable by file identity.
+pub(crate) fn waiting_slot_pids(
+    listing: &str,
+    root_pgid: u32,
+    is_this_aaf: &dyn Fn(u32) -> bool,
+) -> Vec<u32> {
+    let procs = parse(listing);
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for p in &procs {
+        children.entry(p.ppid).or_default().push(p.pid);
+    }
+    // The group itself and everything below any of its members (helpers
+    // that left the group are still below the command).
+    let mut tree: HashSet<u32> = procs
+        .iter()
+        .filter(|p| p.pgid == root_pgid)
+        .map(|p| p.pid)
+        .collect();
+    let mut frontier: Vec<u32> = tree.iter().copied().collect();
+    while let Some(pid) = frontier.pop() {
+        for &child in children.get(&pid).into_iter().flatten() {
+            if tree.insert(child) {
+                frontier.push(child);
+            }
+        }
+    }
+    procs
+        .iter()
+        .filter(|p| tree.contains(&p.pid))
+        .filter(|p| p.argv0_name == "aaf" && p.argv1.as_deref() == Some("slot"))
+        .filter(|p| !p.stat.starts_with(['T', 'Z']))
+        .filter(|p| children.get(&p.pid).is_none_or(Vec::is_empty))
+        .filter(|p| is_this_aaf(p.pid))
+        .map(|p| p.pid)
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn exe_of(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn exe_of(pid: u32) -> Option<PathBuf> {
+    // The first `txt` entry of a process is its executable.
+    let out = probe::tool_output(LSOF, &["-a", "-p", &pid.to_string(), "-d", "txt", "-Fn"])?;
+    out.lines()
+        .find_map(|l| l.strip_prefix('n'))
+        .map(PathBuf::from)
+}
+
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => false,
+    }
+}
+
+/// Light-command supervisor: [`RelaySupervisor`] plus the slot-wait pause.
+pub(crate) struct SlotWaitSupervisor {
+    relay: RelaySupervisor,
+    aaf_exe: Option<PathBuf>,
+    cap: Duration,
+    last_probe: Option<Duration>,
+    last_tick: Option<Duration>,
+    waiting: bool,
+    waited: Duration,
+    /// Tests: stands in for the process-tree probe.
+    fake_probe: Option<Box<dyn FnMut(u32) -> bool + Send>>,
+}
+
+impl SlotWaitSupervisor {
+    #[cfg(test)]
+    pub(crate) fn with_probe(cap: Duration, probe: Box<dyn FnMut(u32) -> bool + Send>) -> Self {
+        let mut sup = Self::new(cap);
+        sup.fake_probe = Some(probe);
+        sup
+    }
+
+    /// `cap`: the most command time a slot wait may pause.
+    pub(crate) fn new(cap: Duration) -> Self {
+        Self {
+            relay: RelaySupervisor::default(),
+            aaf_exe: std::env::current_exe().ok(),
+            cap,
+            last_probe: None,
+            last_tick: None,
+            waiting: false,
+            waited: Duration::ZERO,
+            fake_probe: None,
+        }
+    }
+
+    /// Time the clock was paused for a waiting `aaf slot`.
+    pub(crate) fn finish(self) -> Duration {
+        self.relay.finish();
+        self.waited
+    }
+
+    fn probe(&mut self, pgid: u32) -> bool {
+        if let Some(fake) = self.fake_probe.as_mut() {
+            return fake(pgid);
+        }
+        let Some(exe) = self.aaf_exe.as_deref() else {
+            return false;
+        };
+        let Some(listing) =
+            probe::tool_output(PS, &["-A", "-ww", "-o", "pid=,ppid=,pgid=,stat=,command="])
+        else {
+            return false;
+        };
+        let is_this_aaf = |pid: u32| exe_of(pid).is_some_and(|p| same_file(&p, exe));
+        !waiting_slot_pids(&listing, pgid, &is_this_aaf).is_empty()
+    }
+}
+
+impl crate::confine_core::proc::Supervise for SlotWaitSupervisor {
+    fn tick(&mut self, pgid: u32, elapsed: Duration) -> bool {
+        self.relay.tick(pgid, elapsed);
+        if self.waiting
+            && let Some(prev) = self.last_tick
+        {
+            self.waited += elapsed.saturating_sub(prev);
+        }
+        self.last_tick = Some(elapsed);
+        if self
+            .last_probe
+            .is_none_or(|at| elapsed.saturating_sub(at) >= PROBE_EVERY)
+        {
+            self.last_probe = Some(elapsed);
+            self.waiting = self.probe(pgid);
+        }
+        if self.waited >= self.cap {
+            self.waiting = false;
+        }
+        self.waiting
+    }
+}

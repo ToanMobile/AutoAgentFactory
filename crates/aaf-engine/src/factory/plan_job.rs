@@ -12,7 +12,7 @@ use aaf_domain::task::{Task, TaskState};
 use serde_json::json;
 
 use super::audit_backend::{self, handle_audit_limit};
-use super::audit_turn::{infra_next_with, outcome_failure_text, try_max_turns_wrap_up};
+use super::audit_turn::{outcome_failure_text, reviewer_infra_next_with, try_max_turns_wrap_up};
 use super::ports::{Grant, IntegrationGuard};
 use super::prompt::{PLAN_EXECUTOR, PromptContext, STEER_PREFIX};
 use super::stage_router::{StageTarget, hook_host_executors, is_tier_s_skip_debate};
@@ -508,7 +508,7 @@ pub(crate) fn run_parallel_challenger_turn(
             return handle_audit_limit(deps, &*target.accounts, task_id, grant, hit);
         }
         if let Some(infra) = &outcome.infra {
-            return infra_next_with(deps, task_id, grant, &*target.accounts, infra);
+            return reviewer_infra_next_with(deps, task_id, grant, &*target.accounts, infra);
         }
         if !outcome.succeeded() {
             if let Some(wrap) = try_max_turns_wrap_up(

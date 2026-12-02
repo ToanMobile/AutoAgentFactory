@@ -103,8 +103,9 @@ fn tier_four_creates_subtasks_that_hold_the_parent_back() {
     world.once();
     let summary = world.once();
 
-    // The parent is Ready again but its new dependencies keep it waiting;
-    // the two subtasks ran in the same invocation.
+    // The parent is Ready again but its new dependencies keep it waiting.
+    // Neither plan names its files, so they cannot be shown independent:
+    // subtask 2 waits for subtask 1 (plan v2 item 4) and only s1 ran.
     assert_eq!(world.state("t1"), TaskState::Ready);
     let children = world.db.children_of("t1").unwrap();
     let ids: Vec<&str> = children.iter().map(|c| c.id.as_str()).collect();
@@ -113,8 +114,9 @@ fn tier_four_creates_subtasks_that_hold_the_parent_back() {
     let mut deps = world.db.deps_of("t1").unwrap();
     deps.sort();
     assert_eq!(deps, vec!["t1-s1", "t1-s2"]);
-    assert_eq!(summary.review, vec!["t1-s1", "t1-s2"]);
-    assert_eq!(summary.agent_runs, 3);
+    assert_eq!(world.db.deps_of("t1-s2").unwrap(), vec!["t1-s1"]);
+    assert_eq!(summary.review, vec!["t1-s1"]);
+    assert_eq!(summary.agent_runs, 2);
     assert!(world.task("t1").context_notes[1].starts_with("unblock[T4] digest="));
 
     // Nothing more to start: the parent waits for its subtasks to be done.

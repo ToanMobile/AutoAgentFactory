@@ -196,3 +196,65 @@ fn a_merge_refused_because_the_base_kept_moving_is_retried() {
     assert!(retry_task(&deps, &world.task("t1")).unwrap());
     assert_eq!(world.state("t1"), TaskState::Done);
 }
+
+/// Plan v2 item 7: the periodic review sweep ran only when the factory was
+/// idle, so a PR whose merge retry fell due stayed open for as long as any
+/// other task worked.
+#[test]
+fn a_due_merge_retry_runs_while_another_task_is_still_working() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    use aaf_domain::ports::{AgentOutcome, AgentRequest, AgentRunner, PortResult};
+
+    use super::fakes::{FakeClock, FakeGit, ok_outcome};
+    use crate::factory::{Hooks, Mode, run};
+
+    struct SlowRunner {
+        clock: Arc<FakeClock>,
+        git: Arc<FakeGit>,
+        merged_while_busy: Arc<AtomicBool>,
+    }
+    impl AgentRunner for SlowRunner {
+        fn run(&self, req: &AgentRequest) -> PortResult<AgentOutcome> {
+            if req.prompt.contains("task t2") {
+                // The retry of t1 falls due while t2 is still running.
+                self.clock.0.fetch_add(600, Ordering::SeqCst);
+                let until = Instant::now() + Duration::from_secs(12);
+                while Instant::now() < until {
+                    if !self.git.0.lock().unwrap().merge_pr_calls.is_empty() {
+                        self.merged_while_busy.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            Ok(ok_outcome())
+        }
+    }
+
+    let world = World::new();
+    review_task_blocked(&world, "t1", "base_moved", 1_000);
+    script(&world, vec![merged()]);
+    // Not due yet when the run starts: the start-up sweep leaves t1 alone.
+    set_clock(&world, 1_010);
+    world.add("t2");
+    let merged_while_busy = Arc::new(AtomicBool::new(false));
+    let mut deps = world.deps();
+    deps.runner = Arc::new(SlowRunner {
+        clock: world.clock.clone(),
+        git: world.git.clone(),
+        merged_while_busy: merged_while_busy.clone(),
+    });
+    let hooks = Hooks {
+        idle: &|| false,
+        reap: &|_| Ok(()),
+    };
+    let summary = run(&deps, Mode::Auto, &hooks).unwrap();
+    assert!(
+        merged_while_busy.load(Ordering::SeqCst),
+        "the due merge retry waited for t2 to finish: {summary:?}"
+    );
+    assert_eq!(world.state("t1"), TaskState::Done);
+}
