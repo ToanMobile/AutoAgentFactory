@@ -317,7 +317,11 @@ pub(crate) fn run_command_confined(
             duration_ms: u64::try_from(done.duration.as_millis()).unwrap_or(u64::MAX),
             log_tail: String::from_utf8_lossy(&done.output).into_owned(),
             slot_wait_ms: u64::try_from(slot_wait.waited.as_millis()).unwrap_or(u64::MAX),
-            slot_waiting_at_kill: done.timed_out && slot_wait.waiting_at_kill,
+            slot_waiting_at_kill: if done.timed_out {
+                slot_wait.waiting_at_kill
+            } else {
+                slot_wait.waiting_at_end
+            },
         },
         mode,
     ))

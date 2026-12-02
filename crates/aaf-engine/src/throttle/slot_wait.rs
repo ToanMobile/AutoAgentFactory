@@ -28,6 +28,7 @@ struct Proc {
     pgid: u32,
     stat: String,
     argv1: Option<String>,
+    argv0: String,
     argv0_name: String,
 }
 
@@ -54,6 +55,7 @@ fn parse(listing: &str) -> Vec<Proc> {
                 // The subcommand: the first argument that is not a global
                 // flag (`aaf --json slot ...`).
                 argv1: it.find(|a| !a.starts_with('-')).map(str::to_string),
+                argv0: argv0.to_string(),
                 argv0_name,
             })
         })
@@ -65,10 +67,15 @@ fn parse(listing: &str) -> Vec<Proc> {
 /// `is_this_aaf` confirms the executable by file identity. Empty unless the
 /// waiters and their ancestors are all that runs in the tree: a waiter left
 /// in the background beside real work does not stop that work's clock.
+///
+/// R22: the host load probes a waiting `aaf slot` runs (`sysctl`, `vm_stat`,
+/// `iostat`, by absolute path) do not make it look admitted; `is_host_probe`
+/// confirms such a child by file identity.
 pub(crate) fn waiting_slot_pids(
     listing: &str,
     root_pgid: u32,
     is_this_aaf: &dyn Fn(u32) -> bool,
+    is_host_probe: &dyn Fn(u32) -> bool,
 ) -> Vec<u32> {
     let procs = parse(listing);
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -90,12 +97,24 @@ pub(crate) fn waiting_slot_pids(
             }
         }
     }
+    let probes: HashSet<u32> = procs
+        .iter()
+        .filter(|p| tree.contains(&p.pid))
+        .filter(|p| probe::HOST_PROBE_TOOLS.contains(&p.argv0.as_str()))
+        .filter(|p| children.get(&p.pid).is_none_or(Vec::is_empty))
+        .filter(|p| is_host_probe(p.pid))
+        .map(|p| p.pid)
+        .collect();
     let waiters: Vec<u32> = procs
         .iter()
         .filter(|p| tree.contains(&p.pid))
         .filter(|p| p.argv0_name == "aaf" && p.argv1.as_deref() == Some("slot"))
         .filter(|p| !p.stat.starts_with(['T', 'Z']))
-        .filter(|p| children.get(&p.pid).is_none_or(Vec::is_empty))
+        .filter(|p| {
+            children
+                .get(&p.pid)
+                .is_none_or(|kids| kids.iter().all(|k| probes.contains(k)))
+        })
         .filter(|p| is_this_aaf(p.pid))
         .map(|p| p.pid)
         .collect();
@@ -109,6 +128,9 @@ pub(crate) fn waiting_slot_pids(
                 None => break,
             }
         }
+    }
+    for &w in &waiters {
+        covered.extend(children.get(&w).into_iter().flatten().copied());
     }
     let other_work = procs
         .iter()
@@ -148,6 +170,9 @@ pub(crate) struct SlotWaitReport {
     /// An `aaf slot` below the command was still waiting when the command
     /// was killed for its timeout: it never got its slot.
     pub waiting_at_kill: bool,
+    /// The host's last look (at most `PROBE_EVERY` before the end) saw an
+    /// `aaf slot` below the command still waiting.
+    pub waiting_at_end: bool,
 }
 
 /// Light-command supervisor: [`RelaySupervisor`] plus the slot-wait pause.
@@ -158,6 +183,8 @@ pub(crate) struct SlotWaitSupervisor {
     last_probe: Option<Duration>,
     last_tick: Option<Duration>,
     waiting: bool,
+    /// The last probe's answer, kept past the cap.
+    seen_waiting: bool,
     waited: Duration,
     waiting_at_kill: bool,
     /// Tests: stands in for the process-tree probe.
@@ -181,6 +208,7 @@ impl SlotWaitSupervisor {
             last_probe: None,
             last_tick: None,
             waiting: false,
+            seen_waiting: false,
             waited: Duration::ZERO,
             waiting_at_kill: false,
             fake_probe: None,
@@ -193,6 +221,7 @@ impl SlotWaitSupervisor {
         SlotWaitReport {
             waited: self.waited,
             waiting_at_kill: self.waiting_at_kill,
+            waiting_at_end: self.seen_waiting,
         }
     }
 
@@ -209,7 +238,14 @@ impl SlotWaitSupervisor {
             return false;
         };
         let is_this_aaf = |pid: u32| exe_of(pid).is_some_and(|p| same_file(&p, exe));
-        !waiting_slot_pids(&listing, pgid, &is_this_aaf).is_empty()
+        let is_host_probe = |pid: u32| {
+            exe_of(pid).is_some_and(|p| {
+                probe::HOST_PROBE_TOOLS
+                    .iter()
+                    .any(|tool| same_file(&p, Path::new(tool)))
+            })
+        };
+        !waiting_slot_pids(&listing, pgid, &is_this_aaf, &is_host_probe).is_empty()
     }
 }
 
@@ -227,7 +263,8 @@ impl crate::confine_core::proc::Supervise for SlotWaitSupervisor {
             .is_none_or(|at| elapsed.saturating_sub(at) >= PROBE_EVERY)
         {
             self.last_probe = Some(elapsed);
-            self.waiting = self.probe(pgid);
+            self.seen_waiting = self.probe(pgid);
+            self.waiting = self.seen_waiting;
         }
         if self.waited >= self.cap {
             self.waiting = false;
@@ -240,5 +277,6 @@ impl crate::confine_core::proc::Supervise for SlotWaitSupervisor {
         // One fresh look, past the cap too: still waiting means the command
         // never got its slot (blind review P2-1).
         self.waiting_at_kill = self.probe(pgid);
+        self.seen_waiting = self.waiting_at_kill;
     }
 }

@@ -73,3 +73,25 @@ fn an_adopting_task_past_the_cap_waits_instead_of_failing_to_block() {
     }
     assert_eq!(world.state("t1"), TaskState::Adopting);
 }
+
+/// R22 (agy P2): two sibling reviewers (dual review, parallel challengers)
+/// can both pass the cap; the second finds the task already Blocked and
+/// must not fail on the illegal `Blocked -> Blocked` move.
+#[test]
+fn a_second_sibling_past_the_cap_finds_the_task_blocked_and_does_not_fail() {
+    let world = World::new();
+    world.add("t1");
+    let deps = world.deps();
+    let infra = InfraFailure {
+        kind: InfraKind::Auth,
+        raw: "grok OIDC token expired".into(),
+    };
+    let grant = Grant::new(None, None);
+    for _ in 0..=crate::factory::post_audit::MAX_AUTH_WAITS {
+        let _ = reviewer_infra_next_with(&deps, "t1", &grant, &*world.pool, &infra).unwrap();
+    }
+    assert_eq!(world.state("t1"), TaskState::Blocked);
+    let next = reviewer_infra_next_with(&deps, "t1", &grant, &*world.pool, &infra).unwrap();
+    assert!(matches!(next, Next::Blocked));
+    assert_eq!(world.state("t1"), TaskState::Blocked);
+}

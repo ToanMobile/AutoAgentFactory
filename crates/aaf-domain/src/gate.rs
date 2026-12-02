@@ -235,7 +235,8 @@ pub struct CommandResult {
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub slot_wait_ms: u64,
     /// The host still saw that `aaf slot` waiting when the command was
-    /// killed for its timeout: it never got its slot.
+    /// killed for its timeout, or at its last look before the command
+    /// exited on its own: it never got its slot.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slot_waiting_at_kill: bool,
 }

@@ -105,8 +105,11 @@ pub fn is_proof_slot_starvation_reason(reason: &str) -> bool {
     else {
         return false;
     };
+    // The host writes `<flow name> failed: <marker>`; a flow name is
+    // `[a-z0-9_-]{1,40}`, so any other text before the marker is the flow's.
     rest.split_once(" failed: ").is_some_and(|(name, after)| {
-        !name.contains('\n') && after.starts_with(PROOF_SLOT_NEVER_GRANTED)
+        crate::proof_flow_config::is_valid_flow_name(name)
+            && after.starts_with(PROOF_SLOT_NEVER_GRANTED)
     })
 }
 
@@ -302,6 +305,9 @@ mod proof_env_tests {
             "proof required: proof verification failed: proof flow smoke failed (exit Some(76)): proof: aaf slot busy".to_string(),
             format!("proof required: proof verification failed: proof flow smoke failed (exit Some(1)): {PROOF_SLOT_NEVER_GRANTED}"),
             format!("proof required: proof verification failed: proof flow smoke failed: timed out after 9s: x failed: {PROOF_SLOT_NEVER_GRANTED}"),
+            // R22 (claude): the exit path has no ` failed: ` of its own, so
+            // the flow's first output line could supply one.
+            format!("proof required: proof verification failed: proof flow smoke failed (exit Some(1)): x failed: {PROOF_SLOT_NEVER_GRANTED}"),
         ] {
             assert!(!is_proof_slot_starvation_reason(&spoof), "{spoof}");
         }

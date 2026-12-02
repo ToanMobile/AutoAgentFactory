@@ -98,6 +98,29 @@ pub(crate) fn record_block(
     record_block_why(deps, task_id, url, head_sha, code, "")
 }
 
+/// Ends the `why` of the move a merge retry makes when the PR conflicts with
+/// the base: the gate that follows rebases first (see `finish::pre_gate_rebase`).
+pub(crate) const RETRY_CONFLICT_MARK: &str = "conflicts with the base on retry";
+
+/// True when the task's newest state move is the retry's move to gating for a
+/// conflict, so its next gate must rebase onto the base before running.
+pub(crate) fn retry_conflict_pending(deps: &Deps, task_id: &str) -> PortResult<bool> {
+    let newest = deps
+        .store
+        .events_for_task_by_kinds(task_id, &[EventKind::TaskStateChanged], 1)?;
+    Ok(newest.first().is_some_and(|ev| {
+        serde_json::from_str::<serde_json::Value>(&ev.payload_json)
+            .ok()
+            .is_some_and(|p| {
+                p["to"].as_str() == Some("gating")
+                    && p["by"].as_str() == Some("factory")
+                    && p["why"]
+                        .as_str()
+                        .is_some_and(|w| w.ends_with(RETRY_CONFLICT_MARK))
+            })
+    }))
+}
+
 /// [`record_block`] that also keeps why the merge was refused (one line,
 /// capped), so a `gate_blocked` or `merge_conflict` can be diagnosed.
 pub(crate) fn record_block_why(
@@ -252,8 +275,23 @@ pub(crate) fn retry_task(deps: &Deps, task: &Task) -> PortResult<bool> {
             // b168 (blind review P2-9): the base moved into a conflict while
             // the PR waited. Back to gating: its land finds the conflict and
             // hands it to the ladder (rebase, gate, dual review, same PR).
-            let why = format!("pull request {} conflicts with the base on retry", p.url);
-            deps.move_to(&task.id, TaskState::Gating, None, &why)?;
+            // R22 (agy P1): the retry runs on a snapshot off the scheduler
+            // thread; only a task still in review goes back to gating.
+            if !deps.store.compare_and_set_state(
+                &task.id,
+                TaskState::Review,
+                TaskState::Gating,
+                None,
+                deps.now(),
+            )? {
+                return Ok(false);
+            }
+            let why = format!("pull request {} {RETRY_CONFLICT_MARK}", p.url);
+            deps.emit(
+                EventKind::TaskStateChanged,
+                &task.id,
+                json!({ "from": "review", "to": "gating", "why": why, "by": "factory" }),
+            )?;
             Ok(false)
         }
         PrMergeOutcome::Blocked { code, reason, .. } => {

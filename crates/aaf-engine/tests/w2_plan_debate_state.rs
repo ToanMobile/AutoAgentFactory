@@ -490,3 +490,40 @@ fn plan_debate_enforces_open_questions_needs_human_multi_ac_and_non_doc_tests() 
     let ev_nh = evaluate_critique(&task, tmp.path(), &cfg, 1, &doc_test_plan, &nh, &[], &[]);
     assert!(!ev_nh.converged && ev_nh.needs_human);
 }
+
+/// R22 (claude): `aaf board rework` without `--rerun` only re-gates the same
+/// tree; the agent does not run again, so the converged plan stays. Live
+/// t-505acc09-s1 re-ran a full 3-round debate (~746k tokens) after two such
+/// reworks. A rework that reruns the agent (or an old payload without the
+/// flag) still starts a new epoch.
+#[test]
+fn a_regate_only_rework_keeps_the_converged_plan() {
+    let plan = make_plan(vec!["src/a.rs"], vec![("AC-1", "tests/a.rs")], "M");
+    let hash = canonical_plan_hash(&plan);
+    let converged = ev(
+        EventKind::PlanConverged,
+        json!({"plan_contract": plan, "plan_contract_hash": hash}),
+        10,
+    );
+    let regate = ev(
+        EventKind::ReworkRequested,
+        json!({"reason": "re-gate", "to": "gating", "rerun": false}),
+        20,
+    );
+    let rerun = ev(
+        EventKind::ReworkRequested,
+        json!({"reason": "redo", "to": "ready", "rerun": true}),
+        30,
+    );
+    let legacy = ev(EventKind::ReworkRequested, json!({"reason": "redo"}), 30);
+
+    let kept = replay_debate_state(&[regate.clone(), converged.clone()]);
+    assert!(matches!(next_step(&kept, 3), DebateNext::Converged { .. }));
+    let fresh = replay_debate_state(&[rerun, regate.clone(), converged.clone()]);
+    assert_eq!(next_step(&fresh, 3), DebateNext::RunAuthor { round: 1 });
+    let fresh_legacy = replay_debate_state(&[legacy, regate, converged]);
+    assert_eq!(
+        next_step(&fresh_legacy, 3),
+        DebateNext::RunAuthor { round: 1 }
+    );
+}

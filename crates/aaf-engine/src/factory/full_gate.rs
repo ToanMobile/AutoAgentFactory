@@ -334,8 +334,8 @@ fn flaky_task(deps: &Deps, receipt: &Receipt, sha: &str) -> PortResult<String> {
 /// `task_id` failed and passed when the failing command ran again with no
 /// change. Files (or notes on) the one open flaky-test task for that
 /// command, so the test gets fixed at its source; the gate itself is not
-/// loosened. When the task's own diff touched a file the failure names, the
-/// flake is the task's own test: nothing is filed (`None`).
+/// loosened. When the task's own diff touched a test file the failure names,
+/// the flake is the task's own test: nothing is filed (`None`).
 pub(crate) fn note_task_flake(
     deps: &Deps,
     task_id: &str,
@@ -357,6 +357,8 @@ pub(crate) fn note_task_flake(
         .lines()
         .filter_map(|l| l.strip_prefix("diff --git a/"))
         .filter_map(|rest| rest.split(" b/").next())
+        // R22: only a test file the task changed makes the flake its own.
+        .filter(|p| crate::gate::oracle::is_oracle_test_path(p))
         .filter_map(|p| Path::new(p).file_stem()?.to_str())
         .filter(|stem| stem.len() >= 4)
         .any(|stem| words.contains(stem));

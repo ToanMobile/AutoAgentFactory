@@ -211,9 +211,29 @@ pub(super) fn conflict_resolution(
 
 /// Rebases a solo job onto the current base before gating in `LandMode::Auto`
 /// (skipped when `proof.required`, which binds commit SHAs to the signed proof).
+/// R22: in any land mode, a task a merge retry sent back for a conflict is
+/// rebased first (after a base fetch), so its stale tree is never gated and
+/// reviewed only for the land to find the same conflict; a conflict here goes
+/// straight to the ladder.
 fn pre_gate_rebase(deps: &Deps, job: &GateJob) -> PreRebase {
-    if deps.settings.effective_land() != LandMode::Auto || deps.settings.repo.proof.required {
-        return PreRebase::Ready(None);
+    let auto =
+        deps.settings.effective_land() == LandMode::Auto && !deps.settings.repo.proof.required;
+    if !auto {
+        match super::merge_retry::retry_conflict_pending(deps, &job.task_id) {
+            Ok(true) => {}
+            Ok(false) => return PreRebase::Ready(None),
+            Err(err) => return PreRebase::Done(Err(err.to_string())),
+        }
+        if let Err(err) = deps.git.fetch_base() {
+            return PreRebase::Done(Err(err.to_string()));
+        }
+        return match deps.git.rebase(&job.worktree) {
+            Ok(files) if files.is_empty() => PreRebase::Ready(None),
+            Ok(files) => PreRebase::Done(
+                conflict_resolution(deps, &job.task_id, files).map_err(|e| e.to_string()),
+            ),
+            Err(err) => PreRebase::Done(Err(err.to_string())),
+        };
     }
     let base_before = deps.git.base_sha().ok();
     match deps.git.rebase(&job.worktree) {

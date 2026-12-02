@@ -103,7 +103,11 @@ fn command_starved_for_slot(cmd: &CommandResult) -> bool {
     let Some(last_line) = slot_log::last_command_line(&cmd.log_tail) else {
         return false;
     };
+    // R22 (grok): the host's last look before the exit still saw the slot
+    // awaited; a command admitted after a wait that then exits 75 is not
+    // starvation.
     cmd.exit_code == Some(EXIT_NO_SLOT)
+        && cmd.slot_waiting_at_kill
         && slot_log::is_slot_no_slot_line(last_line)
         && cmd.slot_wait_ms >= MIN_MEASURED_SLOT_WAIT_MS
 }

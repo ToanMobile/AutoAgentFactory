@@ -174,8 +174,18 @@ impl<'a> RoOverlay<'a> {
     /// its two files are head-locked.
     pub(super) fn protect_worktree_entry(&mut self, wt: &Path, rel: &str) -> Result<(), String> {
         let path = wt.join(rel);
-        if path.exists() || is_leaf_symlink(&path) {
+        if path.exists() {
             return self.protect_existing(&path);
+        }
+        if is_leaf_symlink(&path) {
+            // R22: a dangling link resolves to nothing to bind; its host dir
+            // is bound read-only instead (`.autofactory` stays writable).
+            return match path.parent() {
+                Some(dir) if dir != wt && !dir.starts_with(wt.join(".autofactory")) => {
+                    self.bind_with_target(dir)
+                }
+                _ => Ok(()),
+            };
         }
         let mut cur = wt.to_path_buf();
         for comp in Path::new(rel).components() {

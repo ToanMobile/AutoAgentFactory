@@ -536,7 +536,7 @@ fn settle_retries_transient_slot_starvation_without_rework_or_strike() {
         log_tail: "aaf slot: ./gradlew: no heavy slot within 300s; the command was not started\n"
             .into(),
         slot_wait_ms: 300_000,
-        slot_waiting_at_kill: false,
+        slot_waiting_at_kill: true,
     }];
     // Plan v2 item 1: the same line with no wait the host saw is the
     // repository's own exit 75, not starvation.
@@ -544,6 +544,13 @@ fn settle_retries_transient_slot_starvation_without_rework_or_strike() {
     spoofed75.commands[0].slot_wait_ms = 0;
     assert!(!crate::factory::finish::is_transient_slot_starvation(
         &spoofed75
+    ));
+    // R22 (grok): a wait, then the admitted command printing the give-up
+    // line and exiting 75: the host's last look saw no waiter any more.
+    let mut admitted75 = rec75.clone();
+    admitted75.commands[0].slot_waiting_at_kill = false;
+    assert!(!crate::factory::finish::is_transient_slot_starvation(
+        &admitted75
     ));
     let res75 = settle(
         &deps,

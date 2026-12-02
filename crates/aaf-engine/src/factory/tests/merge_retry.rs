@@ -346,3 +346,90 @@ fn a_retry_that_finds_a_conflict_sends_the_task_back_to_gating() {
     assert!(!retry_task(&world.deps(), &world.task("t1")).unwrap());
     assert_eq!(world.state("t1"), TaskState::Gating);
 }
+
+/// R22 (agy P1): the retry runs off the scheduler thread on a snapshot. A
+/// task that moved on meanwhile (an operator rework put it back to work)
+/// must not be pulled into gating by a stale retry.
+#[test]
+fn a_conflicting_retry_leaves_a_task_that_already_left_review_alone() {
+    let world = World::new();
+    review_task_blocked(&world, "t1", "base_moved", 1_000);
+    let snapshot = world.task("t1");
+    world
+        .db
+        .set_state("t1", TaskState::Ready, None, 1_001)
+        .unwrap();
+    world
+        .db
+        .set_state("t1", TaskState::Running, None, 1_002)
+        .unwrap();
+    script(
+        &world,
+        vec![PrMergeOutcome::Blocked {
+            code: "merge_conflict".into(),
+            reason: "merge conflict with base abc: src/a.rs".into(),
+            receipt: None,
+        }],
+    );
+    set_clock(&world, 5_000);
+    assert!(!retry_task(&world.deps(), &snapshot).unwrap());
+    assert_eq!(world.state("t1"), TaskState::Running);
+}
+
+/// R22 (agy P1, claude axis 3): a PR whose retry found a conflict is rebased
+/// onto the base before its gate runs again, so the stale tree is never
+/// gated and reviewed only for the land to rediscover the conflict.
+#[test]
+fn a_conflicting_retry_rebases_before_the_task_is_gated_again() {
+    let mut world = World::new();
+    world.repo.run.land = LandMode::PrMerge;
+    world.add("t1");
+    {
+        let mut git = world.git.0.lock().unwrap();
+        git.pr = Some(PrOutcome::Opened { url: URL.into() });
+        git.merge_pr_script = vec![blocked("base_moved")].into();
+    }
+    world.once();
+    assert_eq!(world.state("t1"), TaskState::Review);
+    script(
+        &world,
+        vec![
+            PrMergeOutcome::Blocked {
+                code: "merge_conflict".into(),
+                reason: "merge conflict with base abc: src/a.rs".into(),
+                receipt: None,
+            },
+            merged(),
+        ],
+    );
+    let now = world.clock.0.load(Ordering::SeqCst);
+    // The gated head the retry pins its merge to (the fake land has none).
+    let pinned = aaf_domain::event::FactoryEvent::new(
+        EventKind::MergeResult,
+        json!({"merged": false, "kind": "pr_merge", "code": "base_moved", "url": URL, "head_sha": "abc123"})
+            .to_string(),
+        now,
+    )
+    .for_task("t1");
+    world.db.emit(&pinned).unwrap();
+    set_clock(&world, now + 10_000);
+    assert!(!retry_task(&world.deps(), &world.task("t1")).unwrap());
+    assert_eq!(world.state("t1"), TaskState::Gating);
+    world.once();
+    assert_eq!(world.state("t1"), TaskState::Done);
+    let ops = world.git.0.lock().unwrap().ops.clone();
+    let merges: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| **o == "merge_pr")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(merges.len(), 3, "{ops:?}");
+    let between = &ops[merges[1]..merges[2]];
+    let fetch = between.iter().position(|o| *o == "fetch");
+    let rebase = between.iter().position(|o| *o == "rebase");
+    assert!(
+        matches!((fetch, rebase), (Some(f), Some(r)) if f < r),
+        "{ops:?}"
+    );
+}

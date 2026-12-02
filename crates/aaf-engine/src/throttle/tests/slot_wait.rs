@@ -12,19 +12,25 @@ const LISTING: &str = "\
 
 #[test]
 fn a_childless_aaf_slot_in_the_tree_is_waiting() {
-    assert_eq!(waiting_slot_pids(LISTING, 100, &|_| true), vec![102]);
+    assert_eq!(
+        waiting_slot_pids(LISTING, 100, &|_| true, &|_| false),
+        vec![102]
+    );
 }
 
 #[test]
 fn another_groups_waiter_does_not_count() {
-    assert!(waiting_slot_pids(LISTING, 300, &|_| true).is_empty());
-    assert_eq!(waiting_slot_pids(LISTING, 200, &|_| true), vec![200]);
+    assert!(waiting_slot_pids(LISTING, 300, &|_| true, &|_| false).is_empty());
+    assert_eq!(
+        waiting_slot_pids(LISTING, 200, &|_| true, &|_| false),
+        vec![200]
+    );
 }
 
 #[test]
 fn an_admitted_slot_with_its_command_running_is_not_waiting() {
     let listing = format!("{LISTING}  103   102   100 S    ./gradlew test\n");
-    assert!(waiting_slot_pids(&listing, 100, &|_| true).is_empty());
+    assert!(waiting_slot_pids(&listing, 100, &|_| true, &|_| false).is_empty());
 }
 
 #[test]
@@ -32,7 +38,7 @@ fn a_stopped_or_zombie_slot_process_is_not_waiting() {
     for stat in ["T", "Z+", "T+"] {
         let listing = format!("  100     1   100 {stat}    aaf slot -- x\n");
         assert!(
-            waiting_slot_pids(&listing, 100, &|_| true).is_empty(),
+            waiting_slot_pids(&listing, 100, &|_| true, &|_| false).is_empty(),
             "{stat}"
         );
     }
@@ -41,7 +47,7 @@ fn a_stopped_or_zombie_slot_process_is_not_waiting() {
 /// A script's own program named `aaf` (or `exec -a aaf`) is not this binary.
 #[test]
 fn a_process_that_is_not_this_aaf_binary_is_not_waiting() {
-    assert!(waiting_slot_pids(LISTING, 100, &|_| false).is_empty());
+    assert!(waiting_slot_pids(LISTING, 100, &|_| false, &|_| false).is_empty());
 }
 
 #[test]
@@ -50,7 +56,10 @@ fn a_helper_that_left_the_group_is_still_in_the_tree() {
   100     1   100 S    /bin/sh -c x
   101   100   555 S    /opt/aaf/bin/aaf slot -- y
 ";
-    assert_eq!(waiting_slot_pids(listing, 100, &|_| true), vec![101]);
+    assert_eq!(
+        waiting_slot_pids(listing, 100, &|_| true, &|_| false),
+        vec![101]
+    );
 }
 
 /// The pause holds while a waiter is seen and ends at the cap, so a queue
@@ -86,7 +95,7 @@ fn a_waiter_beside_running_work_does_not_count() {
   101   100   100 S    aaf slot --estimate-mb 999999 -- true
   102   100   100 R    ./gradlew test
 ";
-    assert!(waiting_slot_pids(listing, 100, &|_| true).is_empty());
+    assert!(waiting_slot_pids(listing, 100, &|_| true, &|_| false).is_empty());
 }
 
 /// b168 (blind review P2-1): a timeout is slot starvation only when the
@@ -126,5 +135,28 @@ fn global_flags_before_slot_still_name_a_waiter() {
   100     1   100 S    /bin/sh -c x
   101   100   100 S    /opt/aaf/bin/aaf --json slot -- ./gradlew test
 ";
-    assert_eq!(waiting_slot_pids(listing, 100, &|_| true), vec![101]);
+    assert_eq!(
+        waiting_slot_pids(listing, 100, &|_| true, &|_| false),
+        vec![101]
+    );
+}
+
+/// R22 (agy P2): while it waits, `aaf slot` runs the host load probes
+/// (`sysctl`, `vm_stat`, `iostat` on macOS). A waiter with only those
+/// children, verified by file identity, is still waiting.
+#[test]
+fn a_waiter_running_a_host_load_probe_is_still_waiting() {
+    let listing = format!("{LISTING}  103   102   100 S    /usr/sbin/iostat -C -n 0 -c 2 -w 1\n");
+    assert_eq!(
+        waiting_slot_pids(&listing, 100, &|_| true, &|pid| pid == 103),
+        vec![102]
+    );
+}
+
+/// A child that only looks like a probe (a gate command named `iostat`, or
+/// `exec -a`) is the admitted command: the slot is no longer awaited.
+#[test]
+fn a_child_named_like_a_probe_but_not_the_host_tool_is_real_work() {
+    let listing = format!("{LISTING}  103   102   100 S    /usr/sbin/iostat -C -n 0 -c 2 -w 1\n");
+    assert!(waiting_slot_pids(&listing, 100, &|_| true, &|_| false).is_empty());
 }
