@@ -283,6 +283,14 @@ pub(super) fn land_pr_merge(
             unblock::root_succeeded(deps, task)?;
             Ok(Resolution::Settled(TaskState::Done))
         }
+        Ok(PrMergeOutcome::Blocked { code, reason, .. }) if code == "merge_conflict" => {
+            // The base moved under the factory's own PR: rebase, gate and
+            // review again through the ladder instead of waiting in review
+            // for a human (live GeelyEx2 PR #515). The rebased branch is
+            // pushed to the same PR with --force-with-lease.
+            merge_retry::record_block(deps, &task.id, &url, head_sha, &code)?;
+            conflict_resolution(deps, &task.id, conflict_files(&reason))
+        }
         Ok(PrMergeOutcome::Blocked { code, reason, .. }) => {
             merge_retry::record_block(deps, &task.id, &url, head_sha, &code)?;
             let short = unblock::one_line(&reason, 240);
@@ -507,4 +515,23 @@ pub(crate) fn close(deps: &Deps, task: &Task) -> PortResult<()> {
         task_id: task.id.clone(),
         closed_at: deps.now(),
     })
+}
+
+/// The files a `merge_conflict` refusal names after its last `": "`
+/// (`merge conflict with base <sha>: a, b`); never empty, so the ladder
+/// always sees a conflict.
+fn conflict_files(reason: &str) -> Vec<String> {
+    let files: Vec<String> = reason
+        .rsplit_once(": ")
+        .map_or("", |(_, tail)| tail)
+        .split(", ")
+        .map(str::trim)
+        .filter(|f| !f.is_empty() && !f.contains(' '))
+        .map(str::to_string)
+        .collect();
+    if files.is_empty() {
+        vec![super::unblock::one_line(reason, 200)]
+    } else {
+        files
+    }
 }

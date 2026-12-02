@@ -258,3 +258,39 @@ fn a_due_merge_retry_runs_while_another_task_is_still_working() {
     );
     assert_eq!(world.state("t1"), TaskState::Done);
 }
+
+/// Live GeelyEx2 PR #515 (t-505acc09-s1): the base moved under an open
+/// factory PR and its merge was refused `merge_conflict`. The task sat in
+/// review for a human. A conflict is the factory's own work: the task goes
+/// to the unblock ladder (rebase onto the base, gate and review again).
+#[test]
+fn a_pr_merge_land_refused_for_a_conflict_goes_to_the_unblock_ladder() {
+    let mut world = World::new();
+    world.repo.run.land = LandMode::PrMerge;
+    world.add("t1");
+    {
+        let mut git = world.git.0.lock().unwrap();
+        git.pr = Some(PrOutcome::Opened { url: URL.into() });
+        git.merge_pr_script = vec![
+            PrMergeOutcome::Blocked {
+                code: "merge_conflict".into(),
+                reason: "merge conflict with base abc: src/a.rs, src/b.rs".into(),
+                receipt: None,
+            },
+            merged(),
+        ]
+        .into();
+    }
+    world.once();
+    // Rebased, gated and reviewed again, then the same PR merged.
+    assert_eq!(world.state("t1"), TaskState::Done);
+    assert_eq!(merge_calls(&world), 2);
+    let steps = world
+        .db
+        .events_for_task_by_kinds("t1", &[EventKind::UnblockStep], 10)
+        .unwrap();
+    assert!(!steps.is_empty(), "no unblock step");
+    let step: serde_json::Value = serde_json::from_str(&steps[0].payload_json).unwrap();
+    assert_eq!(step["reason"]["kind"], "merge_conflict", "{step}");
+    assert!(step.to_string().contains("src/a.rs"), "{step}");
+}
