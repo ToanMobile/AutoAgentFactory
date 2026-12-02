@@ -59,16 +59,59 @@ struct Sink {
     data: Vec<u8>,
     /// Keep only this many trailing bytes; `None` keeps everything.
     cap: Option<usize>,
+    /// R21: `aaf slot:` lines that scrolled out of a capped tail. Admission
+    /// is printed before the build, and a timed-out gate command is
+    /// classified slot-starved from those lines.
+    slot_lines: Vec<u8>,
 }
 
+/// Bytes of scrolled-out `aaf slot:` lines kept (oldest dropped first, so a
+/// long tail can under-count the wait but never over-count it).
+const SLOT_LINES_CAP: usize = 1024;
+/// How far past the cut a line end is looked for, so a cut never splits a
+/// line (a longer line is cut where it is).
+const LINE_END_REACH: usize = 512;
+
 impl Sink {
+    fn new(cap: Option<usize>) -> Self {
+        Self {
+            data: Vec::new(),
+            cap,
+            slot_lines: Vec::new(),
+        }
+    }
+
+    fn evict(&mut self, cut: usize) {
+        let reach = (cut + LINE_END_REACH).min(self.data.len());
+        let cut = self.data[cut..reach]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(cut, |i| cut + i + 1);
+        let prefix = aaf_domain::slot_log::SLOT_LINE_PREFIX.as_bytes();
+        for line in self.data[..cut].split(|&b| b == b'\n') {
+            let start = line.iter().position(|b| !b.is_ascii_whitespace());
+            if start.is_some_and(|i| line[i..].starts_with(prefix)) {
+                self.slot_lines.extend_from_slice(line);
+                self.slot_lines.push(b'\n');
+            }
+        }
+        if self.slot_lines.len() > SLOT_LINES_CAP {
+            let over = self.slot_lines.len() - SLOT_LINES_CAP;
+            let drop = self.slot_lines[over..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(self.slot_lines.len(), |i| over + i + 1);
+            self.slot_lines.drain(..drop);
+        }
+        self.data.drain(..cut);
+    }
+
     fn push(&mut self, chunk: &[u8]) {
         self.data.extend_from_slice(chunk);
         if let Some(cap) = self.cap
             && self.data.len() > cap.saturating_mul(2)
         {
-            let cut = self.data.len() - cap;
-            self.data.drain(..cut);
+            self.evict(self.data.len() - cap);
         }
     }
 
@@ -76,10 +119,11 @@ impl Sink {
         if let Some(cap) = self.cap
             && self.data.len() > cap
         {
-            let cut = self.data.len() - cap;
-            self.data.drain(..cut);
+            self.evict(self.data.len() - cap);
         }
-        std::mem::take(&mut self.data)
+        let mut out = std::mem::take(&mut self.slot_lines);
+        out.append(&mut self.data);
+        out
     }
 }
 
@@ -444,10 +488,7 @@ pub(crate) fn capture_supervised_with_idle(
     // The command builder holds this process's copies of the write end;
     // while they are open the reader never sees the end of the output.
     drop(cmd);
-    let sink = Arc::new(Mutex::new(Sink {
-        data: Vec::new(),
-        cap,
-    }));
+    let sink = Arc::new(Mutex::new(Sink::new(cap)));
     let (done_tx, done_rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let last_output_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));

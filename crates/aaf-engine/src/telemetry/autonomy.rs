@@ -28,6 +28,10 @@ pub struct AutonomyMetrics {
     pub gate_first_pass_rate_pct: Option<f64>,
     #[serde(default)]
     pub gate_infra_blocked: u64,
+    /// The part of [`Self::gate_infra_blocked`] that was heavy-slot
+    /// starvation rather than an offline proof device (R21).
+    #[serde(default)]
+    pub gate_slot_starved: u64,
     #[serde(default)]
     pub gate_code_tasks_evaluated: u64,
     #[serde(default)]
@@ -118,6 +122,7 @@ pub fn compute_autonomy_metrics(
         key: (bool, i64, usize),
         clear: bool,
         infra_blocked: bool,
+        slot_starved: bool,
     }
     let mut observable_done: HashSet<&str> = HashSet::new();
     let mut human_intervened: HashSet<&str> = HashSet::new();
@@ -146,9 +151,9 @@ pub fn compute_autonomy_metrics(
                 if let Some(tid) = ev.task_id.as_deref() {
                     let key = (ev.id.is_none(), ev.id.unwrap_or(ev.created_at), idx);
                     let clear = is_gate_clear(&ev.payload_json);
-                    let infra_blocked = !clear
-                        && (is_gate_proof_device_unavailable(&ev.payload_json)
-                            || is_gate_slot_starved(&ev.payload_json));
+                    let slot_starved = !clear && is_gate_slot_starved(&ev.payload_json);
+                    let infra_blocked = slot_starved
+                        || (!clear && is_gate_proof_device_unavailable(&ev.payload_json));
                     first_gate
                         .entry(tid)
                         .and_modify(|best| {
@@ -156,12 +161,14 @@ pub fn compute_autonomy_metrics(
                                 best.key = key;
                                 best.clear = clear;
                                 best.infra_blocked = infra_blocked;
+                                best.slot_starved = slot_starved;
                             }
                         })
                         .or_insert(FirstGate {
                             key,
                             clear,
                             infra_blocked,
+                            slot_starved,
                         });
                     if !infra_blocked {
                         first_code_gate
@@ -204,6 +211,8 @@ pub fn compute_autonomy_metrics(
         u64::try_from(first_gate.values().filter(|g| g.clear).count()).unwrap_or(u64::MAX);
     let gate_infra_blocked =
         u64::try_from(first_gate.values().filter(|g| g.infra_blocked).count()).unwrap_or(u64::MAX);
+    let gate_slot_starved =
+        u64::try_from(first_gate.values().filter(|g| g.slot_starved).count()).unwrap_or(u64::MAX);
     let gate_code_tasks_evaluated = u64::try_from(first_code_gate.len()).unwrap_or(u64::MAX);
     let gate_code_first_pass_clear =
         u64::try_from(first_code_gate.values().filter(|(_, clear)| *clear).count())
@@ -219,6 +228,7 @@ pub fn compute_autonomy_metrics(
         gate_first_pass_clear,
         gate_first_pass_rate_pct: rate_pct(gate_first_pass_clear, gate_tasks_evaluated),
         gate_infra_blocked,
+        gate_slot_starved,
         gate_code_tasks_evaluated,
         gate_code_first_pass_clear,
         gate_code_first_pass_rate_pct: rate_pct(
@@ -275,8 +285,10 @@ fn is_human_state_change(payload_json: &str) -> bool {
     if from == Some("backlog") && to == Some("ready") {
         return false;
     }
+    // R21: a merge closes as `aaf_merge` whoever ran it; `unattended`
+    // says whether that was the factory (absent on older events).
     if from == Some("review") && to == Some("done") && why.starts_with("merged PR") {
-        return false;
+        return p["unattended"].as_bool() == Some(false);
     }
     let actor_is_human = |field: &str| {
         p[field].as_str().is_some_and(|actor| {
@@ -461,6 +473,25 @@ mod tests {
             EventKind::TaskStateChanged,
             &json!({"from": "gating", "to": "done", "by": "factory", "why": "merged"}).to_string()
         ));
+    }
+
+    /// R21 (claude): `aaf merge` typed by a person and the factory's own
+    /// unattended merge both close through `pr_cleanup` as `aaf_merge`; only
+    /// the unattended one is autonomous.
+    #[test]
+    fn a_merge_typed_by_a_person_counts_as_human_work() {
+        let merged = |unattended: Option<bool>| {
+            let mut p = json!({"from": "review", "to": "done", "by": "aaf_merge",
+                               "why": "merged PR #510"});
+            if let Some(u) = unattended {
+                p["unattended"] = json!(u);
+            }
+            is_human_intervention_event(EventKind::TaskStateChanged, &p.to_string())
+        };
+        assert!(merged(Some(false)));
+        assert!(!merged(Some(true)));
+        // Events written before R21 carry no flag: read as before.
+        assert!(!merged(None));
     }
 
     #[test]

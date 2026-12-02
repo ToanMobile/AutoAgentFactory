@@ -82,7 +82,14 @@ impl Scheduler<'_> {
                     .is_some_and(|&state| claim_applies(c, state))
             })
             .collect();
-        claims.sort_by_key(|c| std::cmp::Reverse(depth(&c.task_id)));
+        // R21: for one task, its own merged PR (number and head) before a
+        // trailer naming it.
+        claims.sort_by_key(|c| {
+            (
+                std::cmp::Reverse(depth(&c.task_id)),
+                c.source != LandedSource::Branch,
+            )
+        });
         let mut closed = HashSet::new();
         // A parent refused for an open subtask may close once that subtask
         // closed earlier in the same sweep: repeat while anything closes.
@@ -101,18 +108,29 @@ impl Scheduler<'_> {
                     None => format!("landed on the base in {short} ({})", claim.source.as_str()),
                 };
                 // Refusals (unfinished subtasks, a run that started
-                // meanwhile) leave the task as it is.
-                if let Some(Ok(outcome)) = deps.store.complete_landed_task(
+                // meanwhile) leave the task as it is; a store error is
+                // reported and the sweep goes on (R21: it runs inside the
+                // `--auto` loop, which it must never end).
+                match deps.store.complete_landed_task(
                     &claim.task_id,
                     &reason,
                     &claim.commit,
                     claim.head_oid.as_deref(),
                     claim.pr_number,
                     deps.now(),
-                )? {
-                    self.clear_restarts_for_task(&outcome.task_id);
-                    closed.insert(outcome.task_id.clone());
-                    self.summary.done.push(outcome.task_id);
+                ) {
+                    Ok(Some(Ok(outcome))) => {
+                        self.clear_restarts_for_task(&outcome.task_id);
+                        closed.insert(outcome.task_id.clone());
+                        self.summary.done.push(outcome.task_id);
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        closed.insert(claim.task_id.clone());
+                        self.summary
+                            .errors
+                            .push(format!("landed sweep: {}: {err}", claim.task_id));
+                    }
                 }
             }
             if closed.len() == before {

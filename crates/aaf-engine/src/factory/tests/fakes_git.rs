@@ -74,6 +74,9 @@ pub struct GitState {
     pub landed: crate::factory::landed::LandedClaims,
     /// The open task ids of every `landed_claims` call.
     pub landed_calls: Vec<Vec<String>>,
+    /// Runs inside `landed_claims`, between the sweep's task read and its
+    /// closes (to change the store under it).
+    pub on_landed: Option<Box<dyn Fn() + Send>>,
     /// `AAF-Task:` ids `foreign_task_trailers` finds in every task's commits.
     pub trailer_ids: Vec<String>,
 }
@@ -301,6 +304,9 @@ impl GitOps for FakeGit {
         let mut seen: Vec<String> = open.iter().cloned().collect();
         seen.sort();
         state.landed_calls.push(seen);
+        if let Some(hook) = &state.on_landed {
+            hook();
+        }
         crate::factory::landed::LandedClaims {
             claims: state
                 .landed

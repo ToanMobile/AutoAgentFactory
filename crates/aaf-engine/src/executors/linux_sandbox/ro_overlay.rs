@@ -165,6 +165,40 @@ impl<'a> RoOverlay<'a> {
         Ok(())
     }
 
+    /// R21: a worktree host file that is missing at start must not be
+    /// creatable either (Seatbelt denies creating it). The first missing
+    /// entry on the way is sealed: a missing top-level directory becomes an
+    /// empty read-only mount (an empty directory git never records), and an
+    /// existing host directory (`.claude`, `.grok`, …, head-locked as a
+    /// whole) is bound read-only. AAF's own `.autofactory` stays writable;
+    /// its two files are head-locked.
+    pub(super) fn protect_worktree_entry(&mut self, wt: &Path, rel: &str) -> Result<(), String> {
+        let path = wt.join(rel);
+        if path.exists() || is_leaf_symlink(&path) {
+            return self.protect_existing(&path);
+        }
+        let mut cur = wt.to_path_buf();
+        for comp in Path::new(rel).components() {
+            let parent = cur.clone();
+            cur.push(comp);
+            if std::fs::symlink_metadata(&cur).is_ok() {
+                continue;
+            }
+            if parent == wt {
+                self.pin_ancestors(&cur)?;
+                let s = abs_path_str(&cur, "sealed host dir")?.to_string();
+                if self.bound_ro.insert(s.clone()) {
+                    self.argv
+                        .extend(["--tmpfs".into(), s.clone(), "--remount-ro".into(), s]);
+                }
+            } else if !parent.starts_with(wt.join(".autofactory")) {
+                self.bind_with_target(&parent)?;
+            }
+            break;
+        }
+        Ok(())
+    }
+
     /// SEC-129: lock existing pseudo-refs and merge/rebase/bisect/index state
     /// at the root of the common git dir for linked worktrees.
     fn protect_common_pseudo_refs(&mut self, git_dir: &Path) -> Result<(), String> {

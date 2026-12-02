@@ -223,3 +223,34 @@ fn backlog_dwell_does_not_penalize_flow_efficiency() {
     assert!(flow.active);
     assert_eq!(flow.score, flow.max_score);
 }
+
+/// R21 (agy): slot-starved gates count as infrastructure since b163; the
+/// report must not tell the operator to bring an emulator online for them.
+#[test]
+fn slot_starved_gates_get_their_own_bottleneck_not_the_offline_device_one() {
+    let mut r = empty_report();
+    r.autonomy = AutonomyMetrics {
+        gate_tasks_evaluated: 4,
+        gate_first_pass_clear: 1,
+        gate_infra_blocked: 2,
+        gate_slot_starved: 2,
+        gate_code_tasks_evaluated: 2,
+        gate_code_first_pass_clear: 1,
+        ..AutonomyMetrics::default()
+    };
+    let res = compute_factory_score(&r);
+    assert!(
+        res.bottlenecks
+            .iter()
+            .any(|b| b.key == "heavy_slot_starved"),
+        "{:?}",
+        res.bottlenecks
+    );
+    assert!(
+        !res.bottlenecks
+            .iter()
+            .any(|b| b.key == "proof_device_offline"),
+        "{:?}",
+        res.bottlenecks
+    );
+}

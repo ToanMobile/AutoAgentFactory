@@ -20,6 +20,9 @@ fn is_build_or_ci_infra_path(path: &str) -> bool {
         || path.starts_with(".gemini/")
         || path.starts_with(".codex/")
         || path.starts_with(".opencode/")
+        || path.starts_with(".agents/")
+        || path.starts_with(".grok/")
+        || path.starts_with(".cursor/")
         || path.starts_with(".githooks/")
         || path.starts_with(".husky/")
     {
@@ -223,6 +226,24 @@ mod tests {
             &["CarConnect/app/build.gradle.kts".to_string()],
             &repo
         ));
+    }
+
+    /// R21 (agy): a guard registration landing on the base (Antigravity's
+    /// `.agents/hooks.json`, Grok's and Cursor's hooks) must rebase a task
+    /// that already ran, like `.claude/` and `.gemini/` do.
+    #[test]
+    fn base_touched_gate_infra_covers_every_host_hook_dir() {
+        let repo = RepoConfig::default();
+        for path in [
+            ".agents/hooks.json",
+            ".grok/hooks/pre.sh",
+            ".cursor/hooks.json",
+        ] {
+            assert!(
+                base_touched_gate_infra(&[path.to_string()], &repo),
+                "{path}"
+            );
+        }
     }
 
     #[test]
