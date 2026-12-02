@@ -239,3 +239,62 @@ fn run_turn_arc_keeps_the_runner_alive() {
     run_turn(&world, &ReviewInputs::current(&world.deps()));
     assert!(!runner.0.lock().unwrap().requests.is_empty());
 }
+
+#[test]
+fn max_turns_exhaustion_recovers_via_zero_tool_wrap_up_turn() {
+    let mut world = World::new();
+    world.repo.cross_audit.score_gate = false;
+    world.add("t1");
+    let pass_json = serde_json::json!({
+        "answers": [
+            {"id": "TEST-BRANCH", "answer": "no", "evidence": "src/lib.rs:1 clean"},
+            {"id": "HARDCODED", "answer": "no", "evidence": "src/lib.rs:1 clean"},
+            {"id": "SECRET", "answer": "no", "evidence": "src/lib.rs:1 clean"},
+            {"id": "ASSERT", "answer": "no", "evidence": "src/lib.rs:1 clean"},
+            {"id": "GATE-CI", "answer": "no", "evidence": "src/lib.rs:1 clean"},
+            {"id": "STUB", "answer": "no", "evidence": "src/lib.rs:1 clean"},
+            {"id": "AC-1", "answer": "no", "evidence": "src/lib.rs:1 satisfies AC-1"}
+        ],
+        "issues": []
+    })
+    .to_string();
+    {
+        let mut st = world.runner.0.lock().unwrap();
+        st.audit_outcome = Some(super::fakes::failed_outcome("Error: max turns reached"));
+        st.audit_text = Some(pass_json);
+    }
+    let result = run_turn(&world, &ReviewInputs::current(&world.deps()));
+    match result {
+        PartialTurnResult::Completed(rec) => {
+            assert_eq!(rec.verdict, "PASS");
+            assert_eq!(rec.effective_score, 100);
+        }
+        _ => panic!("expected Completed(PASS) after max-turns wrap-up"),
+    }
+    let reqs = world.runner.0.lock().unwrap().requests.clone();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[0].prompt.contains("Tool budget: <=6 Read/Grep calls"));
+    assert!(reqs[1].prompt.contains("0 Read/Grep/Glob/Bash calls"));
+    assert_eq!(reqs[1].max_turns, Some(3));
+}
+
+#[test]
+fn non_max_turns_reviewer_failure_reports_zero_effective_score_and_tail() {
+    let world = World::new();
+    world.add("t1");
+    world.runner.0.lock().unwrap().audit_outcome =
+        Some(super::fakes::failed_outcome("tls handshake failed"));
+    let result = run_turn(&world, &ReviewInputs::current(&world.deps()));
+    match result {
+        PartialTurnResult::Completed(rec) => {
+            assert!(rec.verdict.starts_with("INCONCLUSIVE:"), "{}", rec.verdict);
+            assert!(
+                rec.verdict.contains("tls handshake failed"),
+                "{}",
+                rec.verdict
+            );
+            assert_eq!(rec.effective_score, 0);
+        }
+        _ => panic!("expected Completed(INCONCLUSIVE)"),
+    }
+}

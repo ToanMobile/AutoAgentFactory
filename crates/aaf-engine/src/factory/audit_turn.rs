@@ -40,6 +40,65 @@ const HISTORY_EVENTS: u32 = 50;
 /// Maximum format/citation-repair retries when an auditor returns `Inconclusive`.
 pub(super) const MAX_AUDITOR_INCONCLUSIVE_RETRIES: usize = 2;
 
+/// True when a non-timed-out CLI run exited because it exhausted `--max-turns`
+/// before emitting its final JSON reply (e.g. `grok`: `Error: max turns reached`).
+pub(super) fn is_max_turns_exhausted(outcome: &AgentOutcome) -> bool {
+    if outcome.timed_out {
+        return false;
+    }
+    let matches = |s: &str| {
+        let low = s.to_ascii_lowercase();
+        low.contains("max turns reached")
+            || low.contains("maximum turns")
+            || low.contains("max_turns")
+    };
+    matches(&outcome.log_tail) || matches(&outcome.final_text)
+}
+
+/// Builds a 0-tool wrap-up prompt after a read-only turn hit `--max-turns`
+/// while exploring files, forcing an immediate JSON verdict from the supplied context.
+pub(super) fn max_turns_wrap_up_prompt(role: &str, base_prompt: &str) -> String {
+    format!(
+        "PREVIOUS {role} TURN HIT THE MAX-TURNS LIMIT WHILE EXPLORING FILES. \
+         Do NOT call any tools (0 Read/Grep/Glob/Bash calls). Evaluate strictly \
+         from the supplied context below and IMMEDIATELY output ONLY the final \
+         strict JSON object.\n\n{base_prompt}"
+    )
+}
+
+/// Returns a 0-tool wrap-up prompt on `attempt == 0` when a failed read-only
+/// turn exhausted `--max-turns` and the root budget is still healthy.
+pub(super) fn try_max_turns_wrap_up(
+    deps: &Deps,
+    root_id: &str,
+    attempt: u8,
+    outcome: &AgentOutcome,
+    role: &str,
+    base_prompt: &str,
+) -> PortResult<Option<String>> {
+    if attempt == 0
+        && is_max_turns_exhausted(outcome)
+        && worker::ensure_budget(deps, root_id)?.check() == BudgetCheck::Ok
+    {
+        return Ok(Some(max_turns_wrap_up_prompt(role, base_prompt)));
+    }
+    Ok(None)
+}
+
+/// Formats a concise one-line diagnostic for a failed non-zero/timed-out CLI run.
+pub(super) fn outcome_failure_text(outcome: &AgentOutcome, label: &str) -> String {
+    if outcome.timed_out {
+        return format!("{label} timed out");
+    }
+    let tail = unblock::one_line(&outcome.log_tail, 240);
+    match outcome.exit_code {
+        Some(code) if !tail.is_empty() => format!("exit code {code}: {tail}"),
+        Some(code) => format!("exit code {code}"),
+        None if !tail.is_empty() => tail,
+        None => format!("{label} failed without exit code"),
+    }
+}
+
 /// Returns a concise diagnostic reason when `diff` (after deterministic
 /// allowlisted lockfile summarization) cannot possibly be approved by an
 /// auditor (empty or exceeding `max_diff_bytes`), allowing callers to
@@ -124,7 +183,7 @@ pub(crate) fn run_auditor_turn_with_oracle_red(
         hook_required,
         accounts,
     )?;
-    const AUDIT_INITIAL_MAX_TURNS: u32 = 16;
+    const AUDIT_INITIAL_MAX_TURNS: u32 = 24;
     const AUDIT_REPAIR_MAX_TURNS: u32 = 8;
     const AUDIT_COMPACT_REPAIR_MAX_TURNS: u32 = 3;
     run.request.sandbox.read_only = true;
@@ -638,4 +697,44 @@ fn wait_for_commit(deps: &Deps, task_id: &str, why: &str) -> PortResult<Next> {
     let note = format!("{marker}: {}", unblock::one_line(why, 300));
     deps.move_to(task_id, TaskState::Ready, None, &note)?;
     Ok(Next::Wait { until: Some(until) })
+}
+
+#[cfg(test)]
+mod max_turns_tests {
+    use super::*;
+
+    fn outcome(exit_code: Option<i32>, timed_out: bool, log_tail: &str) -> AgentOutcome {
+        AgentOutcome {
+            exit_code,
+            timed_out,
+            final_text: String::new(),
+            tokens_in: 0,
+            tokens_out: 0,
+            limit_hit: None,
+            infra: None,
+            log_tail: log_tail.to_string(),
+        }
+    }
+
+    #[test]
+    fn is_max_turns_exhausted_detects_grok_cli_abort_and_ignores_timeouts() {
+        assert!(is_max_turns_exhausted(&outcome(
+            Some(1),
+            false,
+            "Error: max turns reached"
+        )));
+        assert!(!is_max_turns_exhausted(&outcome(
+            Some(1),
+            true,
+            "Error: max turns reached"
+        )));
+        assert!(!is_max_turns_exhausted(&outcome(
+            Some(1),
+            false,
+            "network connection reset"
+        )));
+        let wrapped = max_turns_wrap_up_prompt("DUAL-REVIEW", "BASE PROMPT");
+        assert!(wrapped.contains("0 Read/Grep/Glob/Bash calls"));
+        assert!(wrapped.contains("BASE PROMPT"));
+    }
 }

@@ -12,7 +12,7 @@ use aaf_domain::task::{Task, TaskState};
 use serde_json::json;
 
 use super::audit_backend::{self, handle_audit_limit};
-use super::audit_turn::infra_next_with;
+use super::audit_turn::{infra_next_with, outcome_failure_text, try_max_turns_wrap_up};
 use super::ports::{Grant, IntegrationGuard};
 use super::prompt::{PLAN_EXECUTOR, PromptContext, STEER_PREFIX};
 use super::stage_router::{StageTarget, hook_host_executors, is_tier_s_skip_debate};
@@ -37,8 +37,8 @@ use crate::plan_debate::{MAX_CONSECUTIVE_TURN_FAILS, PLAN_DEBATE_STALLED_PREFIX}
 pub const PLAN_APPROVAL_PREFIX: &str = "plan approval required:";
 const PLAN_AUTHOR_R1_MAX_TURNS: u32 = 22;
 const PLAN_AUTHOR_DELTA_MAX_TURNS: u32 = 12;
-const PLAN_CHALLENGER_R1_MAX_TURNS: u32 = 16;
-const PLAN_CHALLENGER_DELTA_MAX_TURNS: u32 = 10;
+const PLAN_CHALLENGER_R1_MAX_TURNS: u32 = 24;
+const PLAN_CHALLENGER_DELTA_MAX_TURNS: u32 = 14;
 const PLAN_REPAIR_WITH_PRIOR_MAX_TURNS: u32 = 2;
 const DEBATE_KINDS: &[EventKind] = &[
     EventKind::PlanDebateTurn,
@@ -294,7 +294,19 @@ fn run_and_parse<T>(
             return Ok(Parsed::Exit(next));
         }
         if !outcome.succeeded() {
-            let err = outcome_failure_text(&outcome);
+            if let Some(wrap) = try_max_turns_wrap_up(
+                ctx.deps,
+                &ctx.task.root_id,
+                attempt,
+                &outcome,
+                ctx.role,
+                base_prompt,
+            )? {
+                (prompt, active_schema, max_turns) =
+                    (wrap, schema, PLAN_REPAIR_WITH_PRIOR_MAX_TURNS);
+                continue;
+            }
+            let err = outcome_failure_text(&outcome, "plan debate turn");
             return Ok(Parsed::Exit(record_failure(ctx, Some(&run_id), &err)?));
         }
         match parse(&outcome.final_text) {
@@ -499,10 +511,22 @@ pub(crate) fn run_parallel_challenger_turn(
             return infra_next_with(deps, task_id, grant, &*target.accounts, infra);
         }
         if !outcome.succeeded() {
+            if let Some(wrap) = try_max_turns_wrap_up(
+                deps,
+                &task.root_id,
+                attempt,
+                &outcome,
+                "CHALLENGER",
+                &base_prompt,
+            )? {
+                (prompt, active_schema, max_turns) =
+                    (wrap, schema, PLAN_REPAIR_WITH_PRIOR_MAX_TURNS);
+                continue;
+            }
             return Ok(partial_turn_failed(
                 challenger_id,
                 Some(run_id),
-                outcome_failure_text(&outcome),
+                outcome_failure_text(&outcome, "plan debate turn"),
             ));
         }
         match validate_plan_critique(&outcome.final_text) {
@@ -771,17 +795,4 @@ fn record_failure(ctx: &TurnCtx<'_>, run_id: Option<&str>, error: &str) -> PortR
     ctx.deps
         .move_to(&ctx.task.id, TaskState::Ready, None, &why)?;
     Ok(Next::Ready)
-}
-
-fn outcome_failure_text(outcome: &AgentOutcome) -> String {
-    if outcome.timed_out {
-        return "plan debate turn timed out".to_string();
-    }
-    let tail = unblock::one_line(&outcome.log_tail, 240);
-    match outcome.exit_code {
-        Some(code) if !tail.is_empty() => format!("exit code {code}: {tail}"),
-        Some(code) => format!("exit code {code}"),
-        None if !tail.is_empty() => tail,
-        None => "plan debate turn failed without exit code".to_string(),
-    }
 }
