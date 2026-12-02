@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use aaf_domain::gate::Receipt;
 use aaf_domain::ports::{PortError, PortResult};
 
+use super::adapters::GateProgress;
 use super::commit_lock::{self, CommitLock};
 use super::git_real_base::{
     NO_HOOKS, abort_rebase, git_no_hooks, merge_pr_real, refuse_nested_repositories,
@@ -21,6 +22,7 @@ use crate::git::worktree::{self, BRANCH_PREFIX};
 use crate::git::{GitError, MergeOutcome, MergeRequest, PrOutcome, PrRequest, TaskWorktree};
 use crate::pr_ops::PrMergeOutcome;
 use crate::process::SystemRunner;
+use crate::throttle::Progress;
 
 mod cleanup;
 mod guards;
@@ -71,6 +73,9 @@ pub struct RealGit {
     commit_timeout: Duration,
     merge_lock_timeout: Duration,
     last_squash_poll: Mutex<Option<Instant>>,
+    /// Told what the merge of an opened PR waits for (CI, the merge lock, a
+    /// slot, a Layer-1 lock); `None` drops it.
+    merge_progress: Option<GateProgress>,
 }
 
 impl RealGit {
@@ -93,6 +98,21 @@ impl RealGit {
             commit_timeout: COMMIT_TIMEOUT,
             merge_lock_timeout: MERGE_LOCK_TIMEOUT,
             last_squash_poll: Mutex::new(None),
+            merge_progress: None,
+        }
+    }
+
+    /// Where `--land pr-merge` reports its waits. Live on GeelyEx2 a run
+    /// that dropped them sat silent for ~40 min holding the merge lock.
+    pub fn with_merge_progress(mut self, progress: GateProgress) -> RealGit {
+        self.merge_progress = Some(progress);
+        self
+    }
+
+    /// Hands one throttle report of the pr-merge path to the sink, if any.
+    pub fn report_merge_progress(&self, tree: &Path, event: &Progress<'_>) {
+        if let Some(sink) = &self.merge_progress {
+            sink(tree, event);
         }
     }
 
@@ -572,6 +592,7 @@ impl GitOps for RealGit {
             worktree,
             pr_url,
             head_sha,
+            &|event| self.report_merge_progress(&worktree.path, event),
         )
     }
 
