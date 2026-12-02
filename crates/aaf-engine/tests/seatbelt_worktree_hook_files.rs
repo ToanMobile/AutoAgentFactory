@@ -43,3 +43,61 @@ fn the_worktree_hook_files_are_read_only_after_every_allow() {
         }
     }
 }
+
+/// R21 (claude): a deny below a writable directory holds only while no
+/// directory on the way can be renamed aside, edited and renamed back. The
+/// parent entries of the read-only hook files are closed themselves.
+#[test]
+fn the_parents_of_the_worktree_hook_files_cannot_be_renamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let wt = dir.path().canonicalize().unwrap().join("wt");
+    std::fs::create_dir_all(wt.join(".claude")).unwrap();
+    let wt_s = wt.to_string_lossy().into_owned();
+    let extra = SandboxPaths {
+        writable: vec![wt_s.clone()],
+        worktree: Some(wt_s),
+        ..SandboxPaths::default()
+    };
+    let profile = seatbelt_profile(&SandboxPolicy::default(), &extra).unwrap();
+
+    // Present (`.claude`) and absent (`.agents`, `.grok`) parents alike.
+    for parent in [".claude", ".agents", ".grok", ".cursor", ".autofactory"] {
+        let rule = format!(
+            "(deny file-write* (literal \"{}\"))",
+            wt.join(parent).display()
+        );
+        assert!(profile.contains(&rule), "no {rule} in:\n{profile}");
+    }
+}
+
+/// R21 (agy): Seatbelt matches the resolved path, so a committed `.claude`
+/// that is a symlink must have its target's settings closed, and the link
+/// entry itself pinned.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_hook_parent_is_closed_where_it_leads() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let wt = root.join("wt");
+    let shared = wt.join("shared-claude");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::os::unix::fs::symlink(&shared, wt.join(".claude")).unwrap();
+    let wt_s = wt.to_string_lossy().into_owned();
+    let extra = SandboxPaths {
+        writable: vec![wt_s.clone()],
+        worktree: Some(wt_s),
+        ..SandboxPaths::default()
+    };
+    let profile = seatbelt_profile(&SandboxPolicy::default(), &extra).unwrap();
+
+    let target = format!(
+        "(deny file-write* (subpath \"{}\"))",
+        shared.join("settings.json").display()
+    );
+    assert!(profile.contains(&target), "no {target} in:\n{profile}");
+    let link = format!(
+        "(deny file-write* (literal \"{}\"))",
+        wt.join(".claude").display()
+    );
+    assert!(profile.contains(&link), "no {link} in:\n{profile}");
+}

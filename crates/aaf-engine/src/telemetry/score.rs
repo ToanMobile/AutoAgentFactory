@@ -217,16 +217,18 @@ fn detect_bottlenecks(report: &FactoryReport) -> Vec<BottleneckHint> {
     let mut hints = Vec::new();
     let a = &report.autonomy;
     if a.gate_tasks_evaluated > 0 {
-        if a.gate_infra_blocked > 0 {
-            let ratio = (a.gate_infra_blocked as f64 * 100.0) / a.gate_tasks_evaluated as f64;
-            let sev = if a.gate_infra_blocked >= 3 || ratio >= 25.0 {
+        let slot_starved = a.gate_slot_starved.min(a.gate_infra_blocked);
+        let device_offline = a.gate_infra_blocked - slot_starved;
+        if device_offline > 0 {
+            let ratio = (device_offline as f64 * 100.0) / a.gate_tasks_evaluated as f64;
+            let sev = if device_offline >= 3 || ratio >= 25.0 {
                 "high"
             } else {
                 "medium"
             };
             let d = format!(
                 "{}/{} first-pass gate(s) blocked by offline proof device/emulator",
-                a.gate_infra_blocked, a.gate_tasks_evaluated
+                device_offline, a.gate_tasks_evaluated
             );
             push_hint(
                 &mut hints,
@@ -236,6 +238,27 @@ fn detect_bottlenecks(report: &FactoryReport) -> Vec<BottleneckHint> {
                 "Offline proof device/emulator blocked gates".into(),
                 d,
                 "Bring the host emulator/device online before running mobile proof tasks.",
+            );
+        }
+        if slot_starved > 0 {
+            let ratio = (slot_starved as f64 * 100.0) / a.gate_tasks_evaluated as f64;
+            let sev = if slot_starved >= 3 || ratio >= 25.0 {
+                "high"
+            } else {
+                "medium"
+            };
+            let d = format!(
+                "{}/{} first-pass gate(s) timed out waiting for a heavy build slot",
+                slot_starved, a.gate_tasks_evaluated
+            );
+            push_hint(
+                &mut hints,
+                sev,
+                ratio,
+                "heavy_slot_starved",
+                "Gates starved of a heavy build slot".into(),
+                d,
+                "Raise max_gradle_parallel / the heavy-slot pool, or stop other builds hogging the machine.",
             );
         }
         let all_infra_blocked = a.gate_infra_blocked > 0 && a.gate_code_tasks_evaluated == 0;

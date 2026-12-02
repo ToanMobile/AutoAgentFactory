@@ -204,21 +204,26 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, extra: &SandboxPaths) -> PortRes
         // hooks the agent wrote.
         let dot_git = sbpl_string(&worktree.join(".git"))?;
         profile.push_str(&format!("(deny file-write* (literal {dot_git}))\n"));
-        // R20: what AAF certifies before the next start (and what other
-        // hosts load) is read-only here as it is under bwrap; `subpath`
-        // covers a file and anything created below a directory entry.
-        for rel in WORKTREE_READ_ONLY {
-            let guarded = sbpl_string(&worktree.join(rel))?;
-            profile.push_str(&format!("(deny file-write* (subpath {guarded}))\n"));
-        }
     }
+    // R20: what AAF certifies before the next start (and what other hosts
+    // load) is read-only here as it is under bwrap. R21: closed like any
+    // write-denied path, so a symlinked parent or file is resolved, its
+    // links are pinned and the entries on the way cannot be renamed.
+    let worktree_read_only: Vec<String> = worktree
+        .iter()
+        .flat_map(|wt| {
+            WORKTREE_READ_ONLY
+                .iter()
+                .map(move |rel| wt.join(rel).to_string_lossy().into_owned())
+        })
+        .collect();
     let mut symlink_targets = BTreeSet::new();
     // Every link met on the way to a closed path, including links between
     // links: replacing one would point the closed path somewhere else.
     let mut chain_links = BTreeSet::new();
     let mut write_denied_canon = BTreeSet::new();
     let mut write_denied_prefixes_canon: Vec<PathBuf> = Vec::new();
-    for raw in &extra.write_denied {
+    for raw in extra.write_denied.iter().chain(&worktree_read_only) {
         let entry = canonical_entry(raw)?;
         let resolved = canonical(raw)?;
         let path = sbpl_string(&entry)?;
@@ -289,6 +294,10 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, extra: &SandboxPaths) -> PortRes
     }
     closed.extend(deny_keychain.clone());
     closed.extend(worktree.iter().map(|worktree| worktree.join(".git")));
+    // R21: renaming `.claude` (or another parent) aside would carry the
+    // read-only host files out of their rules (`.claude/**` is head-locked,
+    // so a missing parent never needs creating either).
+    closed.extend(worktree_read_only.iter().map(PathBuf::from));
     let listed = extra.write_denied.iter().chain(&extra.write_denied_prefix);
     closed.extend(listed.map(PathBuf::from));
     closed.extend(symlink_targets.iter().cloned());

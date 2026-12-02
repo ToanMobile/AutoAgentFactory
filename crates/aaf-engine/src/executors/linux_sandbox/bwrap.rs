@@ -160,7 +160,7 @@ pub fn build_bwrap_args(
             ro.bind_with_target(&dot_git)?;
         }
         for rel in crate::executors::sandbox::WORKTREE_READ_ONLY {
-            ro.protect_existing(&wt.join(rel))?;
+            ro.protect_worktree_entry(wt, rel)?;
         }
     }
     for denied in &paths.write_denied {

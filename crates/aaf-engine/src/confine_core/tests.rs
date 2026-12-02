@@ -389,3 +389,24 @@ fn seatbelt_reopen_warm_slot_allows_canonicalize_and_keeps_data_dir_denied() {
         );
     }
 }
+
+/// R21 (all three judges): the gate keeps a 4 KB tail, and the `aaf slot`
+/// admission line comes before the build output, so a late-admitted command
+/// that printed more lost the line its starvation is read from.
+#[test]
+fn a_capped_capture_keeps_the_slot_lines_that_scrolled_out() {
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args([
+        "-c",
+        "echo 'aaf slot: test_scoped: waiting for a heavy slot, 600s'; \
+         echo 'aaf slot: test_scoped: admitted to heavy slot 1 after 900s'; \
+         i=0; while [ $i -lt 400 ]; do echo 'Task :compile building module output line'; i=$((i+1)); done; \
+         echo last",
+    ]);
+    let got =
+        super::proc::capture(cmd, std::time::Duration::from_secs(30), Some(4096), true).unwrap();
+    let text = String::from_utf8_lossy(&got.output);
+    assert_eq!(aaf_domain::slot_log::slot_wait_secs(&text), 900, "{text}");
+    assert!(text.trim_end().ends_with("last"), "{text}");
+    assert!(got.output.len() < 4096 + 1024, "{}", got.output.len());
+}

@@ -304,6 +304,9 @@ fn cleanup_merged_pr_local_into(
                 task_id,
                 pr.number,
                 &req.expect_head,
+                // Unattended merges (factory, adopt lane) require checks;
+                // `aaf merge` typed by a person does not.
+                req.require_checks,
                 clock.now(),
             ) {
                 Ok(DbDecision::Proceed {

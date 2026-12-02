@@ -90,66 +90,81 @@ pub fn merge_antigravity_hooks_json(
 /// `aaf-hook --host antigravity`.
 pub fn covering_antigravity_hooks_json(text: &str) -> Result<Registered, String> {
     let root = parse_root(text)?;
-    let entries = root
+    let set = root
         .get(ANTIGRAVITY_HOOK_SET)
-        .and_then(|set| set.get(EVENT))
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("no \"{ANTIGRAVITY_HOOK_SET}\" hook set"))?;
+    // R21: the set is AAF's alone and holds exactly what AAF writes; a
+    // command beside the aaf-hook (another hook, entry or event) runs on
+    // every tool call without being AAF's guard.
+    if let Some(other) = set.keys().find(|k| k.as_str() != EVENT) {
+        return Err(format!(
+            "the \"{ANTIGRAVITY_HOOK_SET}\" set has an unexpected {other:?} event"
+        ));
+    }
+    let entries = set
+        .get(EVENT)
         .and_then(Value::as_array)
         .ok_or_else(|| format!("no \"{ANTIGRAVITY_HOOK_SET}\".{EVENT} entry"))?;
-    let mut problem = None;
-    for entry in entries {
-        // R20: a matcher that is not a string is not "every tool".
-        let matcher = match entry.get("matcher") {
-            None => "",
-            Some(Value::String(m)) => m.as_str(),
-            Some(other) => {
-                problem = Some(format!("matcher {other} is not a string"));
-                continue;
-            }
-        };
-        if !matches!(matcher, "" | "*" | ".*") {
-            problem = Some(format!("matcher {matcher:?} does not cover every tool"));
-            continue;
-        }
-        for hook in entry
-            .get("hooks")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let command = hook.get("command").and_then(Value::as_str).unwrap_or("");
-            // Only what AAF writes: any other key (`timeout`, `async`,
-            // `enabled`, …) may change whether or how the hook blocks.
-            if let Some(extra) = hook
-                .as_object()
-                .and_then(|o| o.keys().find(|k| !matches!(k.as_str(), "type" | "command")))
-            {
-                problem = Some(format!(
-                    "the aaf-hook entry has an unexpected key {extra:?}"
-                ));
-                continue;
-            }
-            if hook.get("type").and_then(Value::as_str) != Some("command") {
-                problem = Some("the aaf-hook entry is missing \"type\": \"command\"".into());
-                continue;
-            }
-            match parse_host_command(command, HOST_FLAG) {
-                Ok(program) if !Path::new(&program).is_absolute() => {
-                    problem = Some(format!(
-                        "the aaf-hook path {program:?} is not absolute; Antigravity blocks every \
-                         call when its hook cannot start"
-                    ));
-                }
-                Ok(_) => {
-                    return Ok(Registered {
-                        matcher: matcher.to_string(),
-                        command: command.to_string(),
-                    });
-                }
-                Err(why) => problem = Some(why),
-            }
-        }
+    let [entry] = entries.as_slice() else {
+        return Err(format!(
+            "the \"{ANTIGRAVITY_HOOK_SET}\".{EVENT} list must hold one entry, not {}",
+            entries.len()
+        ));
+    };
+    if let Some(extra) = entry.as_object().and_then(|o| {
+        o.keys()
+            .find(|k| !matches!(k.as_str(), "matcher" | "hooks"))
+    }) {
+        return Err(format!(
+            "the aaf-hook entry has an unexpected key {extra:?}"
+        ));
     }
-    Err(problem.unwrap_or_else(|| format!("no {EVENT} entry runs aaf-hook")))
+    // R20: a matcher that is not a string is not "every tool".
+    let matcher = match entry.get("matcher") {
+        None => "",
+        Some(Value::String(m)) => m.as_str(),
+        Some(other) => return Err(format!("matcher {other} is not a string")),
+    };
+    if !matches!(matcher, "" | "*" | ".*") {
+        return Err(format!("matcher {matcher:?} does not cover every tool"));
+    }
+    let hooks = entry
+        .get("hooks")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let [hook] = hooks else {
+        return Err(format!(
+            "the aaf-hook entry must hold one hook, not {}",
+            hooks.len()
+        ));
+    };
+    // Only what AAF writes: any other key (`timeout`, `async`, `enabled`, …)
+    // may change whether or how the hook blocks.
+    if let Some(extra) = hook
+        .as_object()
+        .and_then(|o| o.keys().find(|k| !matches!(k.as_str(), "type" | "command")))
+    {
+        return Err(format!(
+            "the aaf-hook entry has an unexpected key {extra:?}"
+        ));
+    }
+    if hook.get("type").and_then(Value::as_str) != Some("command") {
+        return Err("the aaf-hook entry is missing \"type\": \"command\"".into());
+    }
+    let command = hook.get("command").and_then(Value::as_str).unwrap_or("");
+    let program = parse_host_command(command, HOST_FLAG)?;
+    if !Path::new(&program).is_absolute() {
+        return Err(format!(
+            "the aaf-hook path {program:?} is not absolute; Antigravity blocks every \
+             call when its hook cannot start"
+        ));
+    }
+    Ok(Registered {
+        matcher: matcher.to_string(),
+        command: command.to_string(),
+    })
 }
 
 /// Refuses when `.agents` or `.agents/hooks.json` is a symlink: a write

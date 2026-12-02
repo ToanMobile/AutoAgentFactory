@@ -40,6 +40,7 @@ pub(super) fn transition_review_task_done(
     task_id: &str,
     pr_number: u64,
     expect_head: &str,
+    unattended: bool,
     now: i64,
 ) -> Result<DbDecision, String> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -100,6 +101,7 @@ pub(super) fn transition_review_task_done(
                 "to": TaskState::Done.as_str(),
                 "why": format!("merged PR #{pr_number}"),
                 "by": "aaf_merge",
+                "unattended": unattended,
                 "pr_number": pr_number,
                 "head_sha": expect_head,
             });
@@ -107,6 +109,7 @@ pub(super) fn transition_review_task_done(
                 "merged": true,
                 "kind": "pr_merge",
                 "by": "aaf_merge",
+                "unattended": unattended,
                 "pr_number": pr_number,
                 "head_sha": expect_head,
             });

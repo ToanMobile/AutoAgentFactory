@@ -215,3 +215,62 @@ fn a_factory_commit_claiming_another_task_is_blocked() {
         .unwrap_or_default();
     assert!(why.contains("AAF-Task") && why.contains("t-b"), "{why}");
 }
+
+/// R21 (claude): the sweep now runs every five minutes inside `--auto`; a
+/// store error closing one task must not end the whole loop.
+#[test]
+fn a_store_error_closing_one_task_does_not_stop_the_run() {
+    let world = World::new();
+    world.add("t-broken");
+    world.add("t-fine");
+    land(
+        &world,
+        vec![
+            claim("t-broken", Some(7), LandedSource::Branch),
+            claim("t-fine", Some(8), LandedSource::Branch),
+        ],
+    );
+    let db_path = world.tmp.path().join("aaf.db");
+    world.git.0.lock().unwrap().on_landed = Some(Box::new(move || {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM tasks WHERE id = 't-broken';")
+            .unwrap();
+    }));
+
+    let summary = world.once();
+
+    assert_eq!(world.state("t-fine"), TaskState::Done);
+    assert!(
+        summary.errors.iter().any(|e| e.contains("t-broken")),
+        "{:?}",
+        summary.errors
+    );
+}
+
+/// R21 (agy): a merged `aaf/<id>` PR whose commits also carry the trailer
+/// closes from the PR (its number and head), not from the trailer claim
+/// that happens to be listed first.
+#[test]
+fn the_branch_claim_wins_over_a_trailer_for_the_same_task() {
+    let world = World::new();
+    world.add("t-both");
+    land(
+        &world,
+        vec![
+            claim("t-both", None, LandedSource::Trailer),
+            claim("t-both", Some(42), LandedSource::Branch),
+        ],
+    );
+
+    world.once();
+
+    assert_eq!(world.state("t-both"), TaskState::Done);
+    let events = world
+        .db
+        .events_for_task_by_kinds("t-both", &[EventKind::TaskStateChanged], 10)
+        .unwrap();
+    let payload: serde_json::Value =
+        serde_json::from_str(&events.last().unwrap().payload_json).unwrap();
+    assert_eq!(payload["pr_number"], 42, "{payload}");
+    assert_eq!(payload["commit_sha"], HEAD, "{payload}");
+}
