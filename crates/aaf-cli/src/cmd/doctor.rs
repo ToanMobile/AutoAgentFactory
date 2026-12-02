@@ -543,14 +543,15 @@ pub fn run(args: &DoctorArgs, ctx: &Ctx) -> CmdResult {
             |r| advisory("mcp_hygiene", hosts::mcp_hygiene(r)),
         ),
     ];
-    checks.extend(hosts::repo_hook_checks(ctx, root_opt, &effective.repo));
-    checks.extend(stale_defaults::checks(args.fix, ctx, &repo_state));
+    // `--install-guards` first, so the hook checks below see what it wrote.
     checks.extend(guards::checks(
         args.install_guards,
         ctx,
         &repo_state,
         crate::ctx::current_exe().as_deref(),
     ));
+    checks.extend(hosts::repo_hook_checks(ctx, root_opt, &effective.repo));
+    checks.extend(stale_defaults::checks(args.fix, ctx, &repo_state));
     checks.extend(seed::worktree_checks(
         ctx,
         root_opt,

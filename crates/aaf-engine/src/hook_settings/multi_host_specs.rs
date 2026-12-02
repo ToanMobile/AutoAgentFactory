@@ -85,7 +85,9 @@ impl HookHostTarget {
         match self {
             HookHostTarget::Claude => SETTINGS_REL,
             HookHostTarget::Codex => CODEX_HOOKS_REL,
-            HookHostTarget::Gemini | HookHostTarget::Antigravity => GEMINI_SETTINGS_REL,
+            HookHostTarget::Gemini => GEMINI_SETTINGS_REL,
+            // What Antigravity loads; it never reads `.gemini/settings.json`.
+            HookHostTarget::Antigravity => super::antigravity_json::ANTIGRAVITY_HOOKS_JSON_REL,
             HookHostTarget::Opencode => OPENCODE_HOOKS_REL,
         }
     }

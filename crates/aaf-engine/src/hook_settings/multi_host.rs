@@ -369,7 +369,9 @@ pub fn merge_gemini_hook(
     merge_host_hook(existing, command_path, GEMINI_SPEC)
 }
 
-/// Pure merge for `.gemini/settings.json` (`--host antigravity`).
+/// Pure merge for the legacy `.gemini/settings.json` `--host antigravity`
+/// entry (read by Gemini CLI, never by Antigravity; see
+/// [`super::antigravity_json`]).
 pub fn merge_antigravity_hook(
     existing: Option<&str>,
     command_path: &str,
@@ -395,7 +397,7 @@ pub fn covering_gemini_hook(text: &str) -> Result<Registered, String> {
     covering_host_hook(text, GEMINI_SPEC)
 }
 
-/// Validates the Antigravity hook registration text in `.gemini/settings.json`.
+/// Validates the legacy `--host antigravity` entry text of `.gemini/settings.json`.
 pub fn covering_antigravity_hook(text: &str) -> Result<Registered, String> {
     covering_host_hook(text, ANTIGRAVITY_SPEC)
 }
@@ -415,7 +417,8 @@ pub fn register_gemini(repo_root: &Path, command_path: &str) -> Result<HookChang
     register_host(repo_root, command_path, GEMINI_SPEC)
 }
 
-/// Registers (or updates) `aaf-hook --host antigravity` in `<repo_root>/.gemini/settings.json`.
+/// Registers (or updates) the legacy `aaf-hook --host antigravity` entry in
+/// `<repo_root>/.gemini/settings.json`.
 pub fn register_antigravity(repo_root: &Path, command_path: &str) -> Result<HookChange, String> {
     register_host(repo_root, command_path, ANTIGRAVITY_SPEC)
 }
@@ -435,8 +438,21 @@ pub fn check_gemini(repo_root: &Path) -> Result<Registered, String> {
     check_host(repo_root, GEMINI_SPEC)
 }
 
-/// Verifies `<repo_root>/.gemini/settings.json` has an untampered `aaf-hook --host antigravity` entry.
+/// Verifies `<repo_root>/.agents/hooks.json`, the file Antigravity (IDE,
+/// 2.0 and `agy`) loads, has a covering `aaf-hook --host antigravity` set.
 pub fn check_antigravity(repo_root: &Path) -> Result<Registered, String> {
+    super::antigravity_json::check_antigravity_hooks_json(repo_root)?.ok_or_else(|| {
+        format!(
+            "{} does not exist",
+            super::antigravity_json::ANTIGRAVITY_HOOKS_JSON_REL
+        )
+    })
+}
+
+/// Verifies the legacy `aaf-hook --host antigravity` entry of
+/// `<repo_root>/.gemini/settings.json`. Gemini CLI reads it; Antigravity
+/// does not, so it only ever stands in for a `gemini` registration.
+pub fn check_gemini_antigravity_entry(repo_root: &Path) -> Result<Registered, String> {
     check_host(repo_root, ANTIGRAVITY_SPEC)
 }
 
@@ -464,7 +480,9 @@ pub fn check_host_if_present(repo_root: &Path, host: HookHostTarget) -> HostHook
         HookHostTarget::Claude => covering_hook(&text),
         HookHostTarget::Codex => covering_codex_hook(&text),
         HookHostTarget::Gemini => covering_gemini_hook(&text),
-        HookHostTarget::Antigravity => covering_antigravity_hook(&text),
+        HookHostTarget::Antigravity => {
+            super::antigravity_json::covering_antigravity_hooks_json(&text)
+        }
         HookHostTarget::Opencode => covering_opencode_hook(&text),
     };
     match result {

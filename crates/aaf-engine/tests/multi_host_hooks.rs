@@ -4,9 +4,10 @@ use std::fs;
 
 use aaf_engine::hook_settings::multi_host::{
     CODEX_HOOKS_REL, GEMINI_SETTINGS_REL, HookHostTarget, HostHookStatus, OPENCODE_HOOKS_REL,
-    check_antigravity, check_codex, check_gemini, check_host_if_present, check_opencode,
-    codex_matcher, covering_codex_hook, covering_gemini_hook, gemini_matcher, parse_host_arg,
-    register_antigravity, register_codex, register_gemini, register_opencode,
+    check_antigravity, check_codex, check_gemini, check_gemini_antigravity_entry,
+    check_host_if_present, check_opencode, codex_matcher, covering_codex_hook,
+    covering_gemini_hook, gemini_matcher, parse_host_arg, register_antigravity, register_codex,
+    register_gemini, register_opencode,
 };
 use aaf_engine::hook_settings::{HookChange, SETTINGS_REL, merge_hook, validate_for_executor};
 use serde_json::{Value, json};
@@ -70,9 +71,10 @@ fn parse_host_arg_valid_and_invalid() {
     assert_eq!(HookHostTarget::Claude.settings_rel(), SETTINGS_REL);
     assert_eq!(HookHostTarget::Codex.settings_rel(), CODEX_HOOKS_REL);
     assert_eq!(HookHostTarget::Gemini.settings_rel(), GEMINI_SETTINGS_REL);
+    // b161: Antigravity loads `.agents/hooks.json`, never `.gemini/settings.json`.
     assert_eq!(
         HookHostTarget::Antigravity.settings_rel(),
-        GEMINI_SETTINGS_REL
+        ".agents/hooks.json"
     );
     assert_eq!(HookHostTarget::Opencode.settings_rel(), OPENCODE_HOOKS_REL);
 
@@ -445,8 +447,10 @@ fn antigravity_opencode_and_validate_for_executor() {
         register_antigravity(root, "aaf-hook").unwrap(),
         HookChange::Added
     );
-    assert!(check_antigravity(root).is_ok());
-    assert!(validate_for_executor(root, "antigravity").is_ok());
+    // The legacy `.gemini/settings.json` entry guards Gemini CLI only (b161).
+    assert!(check_gemini_antigravity_entry(root).is_ok());
+    assert!(check_antigravity(root).is_err());
+    assert!(validate_for_executor(root, "antigravity").is_err());
     assert!(validate_for_executor(root, "gemini").is_ok());
 
     assert_eq!(

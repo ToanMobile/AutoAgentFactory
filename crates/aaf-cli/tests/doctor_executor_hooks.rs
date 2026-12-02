@@ -98,7 +98,7 @@ fn hook_host_all_reports_gemini_entry_and_opencode() {
 }
 
 #[test]
-fn hook_host_antigravity_is_not_reported_invalid_for_gemini() {
+fn hook_host_antigravity_registers_the_file_antigravity_loads() {
     let sb = Sandbox::new();
     assert_eq!(sb.json(&["init", "--hook-host", "antigravity"]).0, 0);
 
@@ -108,8 +108,9 @@ fn hook_host_antigravity_is_not_reported_invalid_for_gemini() {
     assert_eq!(c["ok"], json!(true), "{c}");
     assert_eq!(c["required"], json!(false), "{c}");
     let detail = c["detail"].as_str().unwrap();
-    assert!(detail.contains("antigravity"), "{detail}");
-    assert!(detail.contains("covers gemini tools"), "{detail}");
+    assert!(detail.contains("antigravity="), "{detail}");
+    assert!(detail.contains(".agents/hooks.json"), "{detail}");
+    assert!(!detail.contains(".gemini/settings.json"), "{detail}");
 }
 
 #[test]
@@ -212,4 +213,45 @@ fn executors_list_shows_new_hook_labels() {
     };
     assert_eq!(hook_of("antigravity"), json!("AntigravityBeforeTool"));
     assert_eq!(hook_of("opencode"), json!("OpencodePreToolUse"));
+}
+
+/// b161: an `antigravity` writer is certified by a committed
+/// `.agents/hooks.json` (the file Antigravity loads), never by
+/// `.gemini/settings.json`.
+#[test]
+fn antigravity_writer_needs_the_committed_workspace_hooks_json() {
+    let sb = Sandbox::new();
+    assert_eq!(sb.json(&["init", "--hook-host", "gemini"]).0, 0);
+    write(
+        &sb.repo.join(".autofactory/config.toml"),
+        "[run]\nexecutor = \"antigravity\"\n",
+    );
+    sb.commit_all("antigravity writer with a gemini entry only");
+    let (code, out) = sb.json(&["doctor"]);
+    assert_eq!(code, 2, "{out}");
+    let c = check(&out, "executor_hooks");
+    assert_eq!(c["ok"], json!(false), "{c}");
+    assert!(
+        c["detail"].as_str().unwrap().contains(".agents/hooks.json"),
+        "{c}"
+    );
+
+    assert_eq!(sb.json(&["init", "--hook-host", "antigravity"]).0, 0);
+    sb.commit_all("commit the antigravity workspace hook");
+    let (code, out) = sb.json(&["doctor"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(check(&out, "executor_hooks")["ok"], json!(true), "{out}");
+}
+
+/// R19 class: `aaf init` must not write through a symlinked `.agents`.
+#[test]
+fn init_refuses_a_symlinked_agents_directory() {
+    let sb = Sandbox::new();
+    let elsewhere = sb.repo.parent().unwrap().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, sb.repo.join(".agents")).unwrap();
+    let (code, out) = sb.json(&["init", "--hook-host", "antigravity"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.to_string().contains("symlink"), "{out}");
+    assert!(!elsewhere.join("hooks.json").exists());
 }

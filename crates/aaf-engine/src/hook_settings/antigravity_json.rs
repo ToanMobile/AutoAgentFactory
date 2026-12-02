@@ -133,6 +133,25 @@ pub fn covering_antigravity_hooks_json(text: &str) -> Result<Registered, String>
     Err(problem.unwrap_or_else(|| format!("no {EVENT} entry runs aaf-hook")))
 }
 
+/// Refuses when `.agents` or `.agents/hooks.json` is a symlink: a write
+/// through it would land outside the checkout. Every writer of the file
+/// (`aaf run`, `aaf doctor --install-guards`, `aaf init`) calls this first.
+pub fn refuse_symlinked_hooks_json(repo_root: &Path) -> Result<(), String> {
+    let path = repo_root.join(ANTIGRAVITY_HOOKS_JSON_REL);
+    for candidate in path.parent().into_iter().chain([path.as_path()]) {
+        if fs::symlink_metadata(candidate).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(format!(
+                "{} is a symlink",
+                candidate
+                    .strip_prefix(repo_root)
+                    .unwrap_or(candidate)
+                    .display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Installs (or refreshes) AAF's hook set in `<repo_root>/.agents/hooks.json`.
 ///
 /// Refuses, and writes nothing, when the file is tracked by git (changing it
@@ -143,21 +162,9 @@ pub fn ensure_antigravity_hooks_json(
     hook_path: &str,
     tracked: bool,
 ) -> Result<HookChange, String> {
+    refuse_symlinked_hooks_json(repo_root)?;
     let path = repo_root.join(ANTIGRAVITY_HOOKS_JSON_REL);
-    // The directory too: `.agents -> elsewhere` would carry the write out of
-    // the checkout.
-    if let Some(dir) = path.parent()
-        && fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_symlink())
-    {
-        return Err(format!(
-            "{} is a symlink",
-            dir.strip_prefix(repo_root).unwrap_or(dir).display()
-        ));
-    }
     let existing = match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(format!("{ANTIGRAVITY_HOOKS_JSON_REL} is a symlink"));
-        }
         Ok(_) => Some(
             fs::read_to_string(&path)
                 .map_err(|err| format!("cannot read {}: {err}", path.display()))?,

@@ -166,6 +166,7 @@ pub fn build_bwrap_args(
             ".claude/settings.local.json",
             ".gemini/settings.json",
             ".gemini/trusted_hooks.json",
+            ".agents/hooks.json",
             ".grok/config.toml",
             ".grok/hooks",
             ".grok/hooks-paths",

@@ -15,7 +15,7 @@ use aaf_engine::hook_settings::antigravity_json::{
 use crate::cmd::init::resolve_hook;
 
 /// Antigravity keeps its state under `~/.gemini/antigravity*`.
-fn antigravity_installed(home: &Path) -> bool {
+pub(crate) fn antigravity_installed(home: &Path) -> bool {
     ["antigravity", "antigravity-ide", "antigravity-cli"]
         .iter()
         .any(|dir| home.join(".gemini").join(dir).is_dir())

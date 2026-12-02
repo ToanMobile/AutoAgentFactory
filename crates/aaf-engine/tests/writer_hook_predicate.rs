@@ -194,15 +194,18 @@ fn check_base_for_executor_gemini_antigravity_fallback_and_claude_delegation() {
     let (_tmp, repo, hook_bin) = init_temp_repo();
     let ok_path = format!("{}:/usr/bin:/bin", hook_bin.display());
 
-    // Commit antigravity registration in .gemini/settings.json -> both
-    // `antigravity` and `gemini` pass via mutual fallback.
+    // Commit the legacy antigravity entry in .gemini/settings.json -> it
+    // stands in for `gemini`, but never certifies `antigravity`, which loads
+    // `.agents/hooks.json` only (b161).
     multi_host::register_antigravity(&repo, "aaf-hook").unwrap();
     git(&repo, &["add", ".gemini/settings.json"]);
     git(&repo, &["commit", "--quiet", "-m", "add antigravity hook"]);
     let base = git(&repo, &["rev-parse", "HEAD"]);
 
-    hook_settings::check_base_for_executor(&repo, &base, OsStr::new(&ok_path), "antigravity")
-        .unwrap();
+    let err =
+        hook_settings::check_base_for_executor(&repo, &base, OsStr::new(&ok_path), "antigravity")
+            .unwrap_err();
+    assert!(err.contains(".agents/hooks.json"), "{err}");
     hook_settings::check_base_for_executor(&repo, &base, OsStr::new(&ok_path), "gemini").unwrap();
 
     // Claude delegation: missing .claude/settings.json fails for both "claude" and "".

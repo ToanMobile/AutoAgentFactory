@@ -38,17 +38,14 @@ pub struct SetupArgs {
 }
 
 /// Agent hosts whose CLI is on `path_var`; `claude` when none is.
-/// The Antigravity entry replaces the Gemini one in `.gemini/settings.json`
-/// and covers Gemini tools too, so `gemini` is dropped when both are found.
+/// Antigravity and Gemini CLI read different files (`.agents/hooks.json`,
+/// `.gemini/settings.json`), so each found one is registered.
 pub(crate) fn detect_hosts(path_var: &std::ffi::OsStr) -> Vec<&'static str> {
-    let mut found: Vec<&'static str> = AGENT_HOSTS
+    let found: Vec<&'static str> = AGENT_HOSTS
         .iter()
         .filter(|(_, bins)| bins.iter().any(|b| find_on_path(path_var, b).is_some()))
         .map(|(host, _)| *host)
         .collect();
-    if found.contains(&"antigravity") {
-        found.retain(|host| *host != "gemini");
-    }
     if found.is_empty() {
         vec!["claude"]
     } else {
@@ -176,8 +173,9 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let hosts = detect_hosts(dir.path().as_os_str());
-        // gemini is covered by the antigravity entry.
-        assert_eq!(hosts, vec!["claude", "antigravity", "opencode"]);
+        // b161: Antigravity no longer writes `.gemini/settings.json`, so
+        // Gemini CLI keeps its own registration.
+        assert_eq!(hosts, vec!["claude", "gemini", "antigravity", "opencode"]);
     }
 
     #[test]
