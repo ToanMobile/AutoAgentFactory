@@ -261,3 +261,169 @@ fn only_api_billed_runs_are_priced() {
     assert_eq!(by_name("claude"), Some(4.5));
     assert_eq!(by_name("codex"), None);
 }
+
+fn ev(task_id: &str, kind: EventKind, payload: serde_json::Value, at: i64) -> FactoryEvent {
+    FactoryEvent::new(kind, payload.to_string(), at).for_task(task_id)
+}
+
+fn since(since: i64, now: i64) -> ReportWindow {
+    ReportWindow {
+        since: Some(since),
+        now,
+    }
+}
+
+#[test]
+fn a_windowed_report_counts_only_the_audits_and_escalations_inside_the_window() {
+    // Touched in the window, but its failed audits and escalation are older.
+    let t = task("t1", TaskState::Review, 100, 5000);
+    let events = vec![
+        ev(
+            "t1",
+            EventKind::CrossAudit,
+            json!({"verdict": "fail: [P1] old"}),
+            200,
+        ),
+        ev(
+            "t1",
+            EventKind::CrossAudit,
+            json!({"verdict": "fail: [P1] old"}),
+            300,
+        ),
+        ev("t1", EventKind::CrossAudit, json!({"verdict": "pass"}), 400),
+        ev("t1", EventKind::ImplementerEscalated, json!({}), 450),
+        ev(
+            "t1",
+            EventKind::GateResult,
+            json!({"status": "clear", "duration_ms": 9000}),
+            460,
+        ),
+        ev(
+            "t1",
+            EventKind::CrossAudit,
+            json!({"verdict": "pass"}),
+            4500,
+        ),
+        ev(
+            "t1",
+            EventKind::CrossAudit,
+            json!({"verdict": "fail: [P1] new"}),
+            4600,
+        ),
+        ev(
+            "t1",
+            EventKind::CrossAudit,
+            json!({"verdict": "inconclusive: x"}),
+            4700,
+        ),
+        ev(
+            "t1",
+            EventKind::GateResult,
+            json!({"status": "clear", "duration_ms": 1000}),
+            4800,
+        ),
+    ];
+    let report = compute_report(
+        &[t],
+        &[],
+        &events,
+        since(4000, 6000),
+        &CostPolicy::default(),
+    );
+    let a = &report.autonomy;
+    assert_eq!(a.cross_audit_total, 2);
+    assert_eq!(a.cross_audit_failed, 1);
+    assert_eq!(a.cross_audit_inconclusive, 1);
+    assert_eq!(a.implementer_escalations, 0);
+    assert_eq!(a.gate_avg_duration_ms, Some(1000));
+}
+
+#[test]
+fn a_task_whose_first_gate_failed_before_the_window_is_still_a_first_pass_red() {
+    let t = task("t1", TaskState::Review, 100, 5000);
+    let events = vec![
+        ev("t1", EventKind::GateResult, json!({"status": "red"}), 200),
+        ev(
+            "t1",
+            EventKind::GateResult,
+            json!({"status": "clear"}),
+            4500,
+        ),
+    ];
+    let report = compute_report(
+        &[t],
+        &[],
+        &events,
+        since(4000, 6000),
+        &CostPolicy::default(),
+    );
+    assert_eq!(report.autonomy.gate_tasks_evaluated, 1);
+    assert_eq!(report.autonomy.gate_first_pass_clear, 0);
+    assert_eq!(report.autonomy.gate_code_first_pass_clear, 0);
+}
+
+#[test]
+fn a_human_step_before_the_window_still_marks_the_task_as_not_autonomous() {
+    let t = task("t1", TaskState::Done, 100, 5000);
+    let events = vec![
+        ev(
+            "t1",
+            EventKind::ReworkRequested,
+            json!({"why": "owner asked"}),
+            200,
+        ),
+        moved("t1", "done", 5000),
+    ];
+    let report = compute_report(
+        &[t],
+        &[],
+        &events,
+        since(4000, 6000),
+        &CostPolicy::default(),
+    );
+    assert_eq!(report.autonomy.done_tasks, 1);
+    assert_eq!(report.autonomy.done_without_human, 0);
+}
+
+#[test]
+fn handover_metrics_for_tasks_count_only_audits_since_the_cutoff() {
+    use aaf_domain::ports::EventSink;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("aaf.db")).unwrap();
+    let mut t = task("t1", TaskState::Review, 100, 5000);
+    t.repo_root = "/repo".into();
+    db.insert_task(&t).unwrap();
+    db.emit(&ev(
+        "t1",
+        EventKind::CrossAudit,
+        json!({"verdict": "fail: old"}),
+        200,
+    ))
+    .unwrap();
+    db.emit(&ev(
+        "t1",
+        EventKind::CrossAudit,
+        json!({"verdict": "pass"}),
+        4500,
+    ))
+    .unwrap();
+    let scope = vec![("t1".to_string(), TaskState::Review)];
+    let windowed = crate::telemetry::collect_autonomy_metrics_for_tasks(
+        &db,
+        Some("/repo"),
+        &scope,
+        Some(4000),
+    )
+    .unwrap();
+    assert_eq!(
+        (windowed.cross_audit_total, windowed.cross_audit_failed),
+        (1, 0)
+    );
+    let all_time =
+        crate::telemetry::collect_autonomy_metrics_for_tasks(&db, Some("/repo"), &scope, None)
+            .unwrap();
+    assert_eq!(
+        (all_time.cross_audit_total, all_time.cross_audit_failed),
+        (2, 1)
+    );
+}

@@ -25,7 +25,7 @@ pub mod score;
 mod trace;
 pub use autonomy::{
     AutonomyMetrics, collect_autonomy_metrics, collect_autonomy_metrics_for_tasks,
-    compute_autonomy_metrics,
+    compute_autonomy_metrics, compute_autonomy_metrics_since,
 };
 pub use cost::{CostBasis, CostPolicy, CostRates, cost_policy_for};
 pub use lessons::{LessonSuggestion, MIN_LESSON_OCCURRENCES, collect_lessons, compute_lessons};
