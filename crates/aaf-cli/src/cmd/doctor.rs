@@ -9,6 +9,7 @@
 
 mod accounts;
 mod dual;
+mod guards;
 mod head_lock;
 mod heavy;
 mod hosts;
@@ -39,6 +40,10 @@ pub struct DoctorArgs {
     /// Drop old-init `auto_merge = false` / `max_parallel = 1` (outside a repo: every known repo).
     #[arg(long)]
     pub fix: bool,
+    /// Install the Antigravity main guard (`.agents/hooks.json`) here, or
+    /// outside a repo in every known repo; `/aaf-update` runs it.
+    #[arg(long)]
+    pub install_guards: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -540,6 +545,12 @@ pub fn run(args: &DoctorArgs, ctx: &Ctx) -> CmdResult {
     ];
     checks.extend(hosts::repo_hook_checks(ctx, root_opt, &effective.repo));
     checks.extend(stale_defaults::checks(args.fix, ctx, &repo_state));
+    checks.extend(guards::checks(
+        args.install_guards,
+        ctx,
+        &repo_state,
+        crate::ctx::current_exe().as_deref(),
+    ));
     checks.extend(seed::worktree_checks(
         ctx,
         root_opt,

@@ -519,6 +519,12 @@ if [[ "$wd_existed" -eq 1 && "$(uname -s)" == "Darwin" && -z "${AAF_RUN_ID:-}" &
   fi
 fi
 
+# Every reinstall guards every known repository against an Antigravity
+# session editing main (install-only; a repo it cannot install in is a warning).
+echo "==> Installing the Antigravity main guard in known repos (aaf doctor --install-guards)..."
+guard_out="$(cd / && AAF_DOCTOR_FIX_SKIP="$BLACKLIST_REPO" "$AAF_BIN" doctor --install-guards 2>&1)" || true
+printf '%s\n' "$guard_out" | grep 'antigravity_guard' || echo "    [WARN] no antigravity_guard result"
+
 if [[ "$MIGRATE_DEFAULTS" -eq 1 ]]; then
   echo "==> Migrating old init defaults in known repos (--migrate-defaults: aaf doctor --fix)..."
   doc_out="$(cd / && AAF_DOCTOR_FIX_SKIP="$BLACKLIST_REPO" "$AAF_BIN" doctor --fix)"
