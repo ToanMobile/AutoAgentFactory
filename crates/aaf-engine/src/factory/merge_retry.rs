@@ -276,6 +276,10 @@ impl Scheduler<'_> {
         }
         let repo = Some(self.deps.settings.repo_root.as_str());
         let review = self.deps.store.list_tasks(repo, Some(TaskState::Review))?;
+        if self.state.defer_merge_retry {
+            self.state.pending_merge_retry = review;
+            return Ok(());
+        }
         for task in review {
             match retry_task(self.deps, &task) {
                 Ok(true) => {

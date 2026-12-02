@@ -158,8 +158,10 @@ pub(super) struct LoopState {
     pub(super) adopt_active: bool,
     /// Merge retries are running on their own thread (`aux_active` too).
     pub(super) merge_retry_active: bool,
-    pub(super) last_merge_retry: Option<Instant>,
-    pub(super) last_merge_retry_now: Option<i64>,
+    /// Set while the busy loop sweeps: due retries are collected into
+    /// `pending_merge_retry` instead of run on the scheduler thread.
+    pub(super) defer_merge_retry: bool,
+    pub(super) pending_merge_retry: Vec<aaf_domain::task::Task>,
     pub(super) in_flight_tasks: HashMap<String, usize>,
     in_gate: usize,
     pub(super) started: HashSet<String>,
@@ -292,7 +294,7 @@ impl<'a> Scheduler<'a> {
                 self.maybe_sweep_landed()?;
                 // Plan v2 item 7: due merge retries run while other tasks
                 // work too, on their own thread (b168).
-                self.start_merge_retry_job(scope);
+                self.busy_sweep_review(scope)?;
                 self.start_jobs(scope)?;
                 self.start_adopt_job(scope, hooks.reap)?;
             }

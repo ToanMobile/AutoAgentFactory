@@ -3,50 +3,36 @@
 //! in a scratch worktree; on the scheduler thread that held back every
 //! finished result, new job and stop request for as long.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::thread::Scope;
-use std::time::{Duration, Instant};
-
-use aaf_domain::task::TaskState;
-
 use super::{Msg, Scheduler};
 use crate::factory::Mode;
 use crate::factory::merge_retry::retry_task;
-
-/// How often the busy loop looks for due merge retries.
-const EVERY: Duration = Duration::from_secs(30);
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::thread::Scope;
 
 /// One task's retry: merged (`Ok(true)`), still waiting, or an error.
 pub(super) type MergeRetryDone = Vec<(String, Result<bool, String>)>;
 
 impl<'a> Scheduler<'a> {
-    pub(super) fn start_merge_retry_job<'scope>(&mut self, scope: &'scope Scope<'scope, '_>)
+    /// The review sweep of the busy loop: merged PRs and the rest as
+    /// before, while due merge retries are only collected and then run on
+    /// their own thread.
+    pub(super) fn busy_sweep_review<'scope>(
+        &mut self,
+        scope: &'scope Scope<'scope, '_>,
+    ) -> aaf_domain::ports::PortResult<()>
     where
         'a: 'scope,
     {
-        if self.mode != Mode::Auto || self.state.merge_retry_active {
-            return;
+        if self.mode != Mode::Auto {
+            return Ok(());
         }
-        let now = self.deps.now();
-        let wall_due = self
-            .state
-            .last_merge_retry
-            .is_none_or(|t| t.elapsed() >= EVERY);
-        let clock_due = self
-            .state
-            .last_merge_retry_now
-            .is_none_or(|t| now.saturating_sub(t) >= EVERY.as_secs() as i64);
-        if !(wall_due || clock_due) {
-            return;
-        }
-        self.state.last_merge_retry = Some(Instant::now());
-        self.state.last_merge_retry_now = Some(now);
-        let repo = Some(self.deps.settings.repo_root.as_str());
-        let Ok(review) = self.deps.store.list_tasks(repo, Some(TaskState::Review)) else {
-            return;
-        };
-        if review.is_empty() {
-            return;
+        self.state.defer_merge_retry = true;
+        let swept = self.maybe_sweep_review(&mut false);
+        self.state.defer_merge_retry = false;
+        swept?;
+        let review = std::mem::take(&mut self.state.pending_merge_retry);
+        if review.is_empty() || self.state.merge_retry_active {
+            return Ok(());
         }
         self.state.merge_retry_active = true;
         self.state.aux_active += 1;
@@ -66,6 +52,7 @@ impl<'a> Scheduler<'a> {
                 .collect();
             let _ = tx.send(Msg::MergeRetry(done));
         });
+        Ok(())
     }
 
     pub(super) fn finish_merge_retry_job(&mut self, done: MergeRetryDone) {
