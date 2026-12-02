@@ -96,7 +96,10 @@ pub(crate) fn progress_line(event: &Progress<'_>) -> String {
             label,
             lock,
             waited_secs,
-        } => format!("{label}: waiting for the {lock} lock another build holds, {waited_secs}s"),
+        } => format!(
+            "{label}: waiting for the {lock}{}{waited_secs}s",
+            aaf_engine::throttle::CORRECTNESS_LOCK_WAIT_MARKER
+        ),
         Progress::WaitingForMemory {
             label,
             pressure,

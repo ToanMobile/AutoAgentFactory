@@ -458,6 +458,36 @@ fn settle_retries_transient_slot_starvation_without_rework_or_strike() {
     );
     assert_eq!(db.get_meta(META_CONSECUTIVE_ROOT_FAILS).unwrap(), None);
 
+    // 1b. Timed out while queued behind a Layer-1 correctness lock (Gradle
+    // pool held by another build) -> the same typed slot-starvation retry.
+    // Live on GeelyEx2 (b151): the wait was reported but read as a real
+    // failure, so `gate_failed` sent good code back to a T3 agent run.
+    mk_task("t-layer1-wait");
+    let mut rec_l1 = slot_wait_receipt();
+    rec_l1.commands[0].log_tail =
+        "aaf slot: ./gradlew: waiting for the Gradle pool lock another build holds, 1781s\n\
+         aaf slot: ./gradlew: waiting for the Gradle pool lock another build holds, 1797s\n"
+            .into();
+    let res_l1 = settle(
+        &deps,
+        &mk_job("t-layer1-wait"),
+        Judged {
+            task_id: "t-layer1-wait".into(),
+            verdict: Verdict::Red(rec_l1),
+            batch_group: None,
+        },
+        None,
+        &mut round,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            res_l1,
+            Resolution::Retry(super::GateRetryKind::SlotStarvation { .. })
+        ),
+        "a Layer-1 lock wait that timed out is slot starvation, not a code failure"
+    );
+
     // 2. Explicit EX_TEMPFAIL (75) from `aaf slot --timeout` -> Retry (using real runner reason format!).
     mk_task("t-slot-75");
     let mut rec75 = receipt_with_durations(&[300_000]);
