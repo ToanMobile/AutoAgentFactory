@@ -587,6 +587,7 @@ fn b2b_rerun_failed_test_early_breaks_after_first_pass() {
         timed_out: false,
         duration_ms: 50,
         log_tail: "FAILED".into(),
+        slot_wait_ms: 0,
     };
     let receipt = mk_receipt(
         &wt_dir,

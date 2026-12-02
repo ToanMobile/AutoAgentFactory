@@ -56,6 +56,7 @@ fn clear_receipt(repo: &str, tree_fp: &str) -> Receipt {
             timed_out: false,
             duration_ms: 420,
             log_tail: "ok".to_string(),
+            slot_wait_ms: 0,
         }],
         static_findings: vec![],
         suppressions: 0,

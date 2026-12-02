@@ -347,6 +347,7 @@ pub fn receipt(status: GateStatus, reasons: &[&str], test_log: &str) -> Receipt 
             timed_out: false,
             duration_ms: 10,
             log_tail: test_log.to_string(),
+            slot_wait_ms: 0,
         }],
         static_findings: Vec::new(),
         suppressions: 0,

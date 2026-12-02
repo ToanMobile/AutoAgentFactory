@@ -294,16 +294,19 @@ pub(crate) fn run_command_confined(
     }
     // Light commands run outside the heavy queue and its watchdog; the relay
     // still ends their process group when `aaf` is signalled alone.
-    let mut relay = crate::throttle::RelaySupervisor::default();
+    // Plan v2 item 1: the clock (and the silence timer) stop while an
+    // `aaf slot` below the command still waits for a heavy slot, at most
+    // once more the command's own budget.
+    let mut supervisor = crate::throttle::slot_wait::SlotWaitSupervisor::new(timeouts.wall);
     let done = crate::confine_core::proc::capture_supervised_with_idle(
         cmd,
         timeouts.wall,
         timeouts.idle,
         Some(LOG_TAIL_BYTES),
         true,
-        &mut relay,
+        &mut supervisor,
     );
-    relay.finish();
+    let slot_wait = supervisor.finish();
     let done = done?;
     Ok((
         CommandResult {
@@ -313,6 +316,7 @@ pub(crate) fn run_command_confined(
             timed_out: done.timed_out,
             duration_ms: u64::try_from(done.duration.as_millis()).unwrap_or(u64::MAX),
             log_tail: String::from_utf8_lossy(&done.output).into_owned(),
+            slot_wait_ms: u64::try_from(slot_wait.as_millis()).unwrap_or(u64::MAX),
         },
         mode,
     ))
@@ -480,6 +484,7 @@ pub(crate) fn run_heavy(
             timed_out: run.timed_out,
             duration_ms: u64::try_from(run.duration.as_millis()).unwrap_or(u64::MAX),
             log_tail: String::from_utf8_lossy(&run.output).into_owned(),
+            slot_wait_ms: 0,
         },
         mode,
     ))

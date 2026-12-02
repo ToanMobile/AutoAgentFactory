@@ -50,6 +50,7 @@ fn base_test_receipt() -> Receipt {
             timed_out: false,
             duration_ms: 100,
             log_tail: "test a ... FAILED".to_string(),
+            slot_wait_ms: 0,
         }],
         static_findings: Vec::new(),
         suppressions: 0,

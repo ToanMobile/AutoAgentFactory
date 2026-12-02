@@ -21,6 +21,7 @@ mod real_slots;
 mod relay;
 mod reservations;
 mod slot_run;
+mod slot_wait;
 mod slots;
 mod stats;
 pub(crate) mod support;

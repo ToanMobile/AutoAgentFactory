@@ -130,6 +130,7 @@ fn extract_gate_diagnostics_includes_store_findings_static_fix_and_reasons() {
         timed_out: false,
         duration_ms: 10,
         log_tail: "test result: FAILED. 0 passed; 2 failed;".into(),
+        slot_wait_ms: 0,
     }];
     receipt.static_findings = vec![StaticFinding {
         rule: "SEC-001".into(),
@@ -191,6 +192,7 @@ fn ladder_allows_second_t3_attempt_only_when_error_count_shrinks() {
             timed_out: false,
             duration_ms: 10,
             log_tail: format!("test result: FAILED. 1 passed; {failed_n} failed;"),
+            slot_wait_ms: 0,
         }];
         let mut s = FailureSignal::empty();
         s.gate = Some(r);

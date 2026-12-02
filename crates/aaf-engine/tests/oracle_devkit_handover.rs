@@ -163,6 +163,7 @@ fn devkit_html_and_markdown_render_b10_root_cause_qa_suite_golden_csp_xss_and_pr
                 timed_out: false,
                 duration_ms: 350,
                 log_tail: "ok".to_string(),
+                slot_wait_ms: 0,
             },
             CommandResult {
                 name: "lint_check".to_string(),
@@ -171,6 +172,7 @@ fn devkit_html_and_markdown_render_b10_root_cause_qa_suite_golden_csp_xss_and_pr
                 timed_out: false,
                 duration_ms: 120,
                 log_tail: "clean".to_string(),
+                slot_wait_ms: 0,
             },
         ],
         static_findings: vec![],
