@@ -133,6 +133,9 @@ fn is_anchored_device_unavailable_line(line: &str) -> bool {
         || lower.starts_with("proof: avd mismatch on ")
         || lower.starts_with("proof: emulator binary not found")
         || lower.starts_with("proof: timed out waiting for ")
+        || (lower.starts_with("proof: visual ui check failed:")
+            && (lower.contains("invalid model selection")
+                || lower.contains("is not recognized as a known model")))
     {
         return true;
     }
@@ -231,5 +234,25 @@ pub fn proof_only_block_message(reasons: &[String], has_host_automation: bool) -
              `[proof].capture_cmd` / `[[proof.flows]]`): {joined}"
         )),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod proof_env_tests {
+    use super::*;
+
+    #[test]
+    fn classify_proof_env_block_flags_anchored_visual_model_rejection_without_spoofing() {
+        let retired = vec![
+            "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(1)): proof: visual UI check failed: [agy/gemini-3.8-flash-medium] invalid model selection".to_string(),
+        ];
+        assert_eq!(
+            classify_proof_env_block(&retired),
+            Some(ProofBlockKind::DeviceUnavailable)
+        );
+        let ui_bug = vec![
+            "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(1)): proof: visual UI check failed: blank white screen on MainActivity".to_string(),
+        ];
+        assert_eq!(classify_proof_env_block(&ui_bug), None);
     }
 }

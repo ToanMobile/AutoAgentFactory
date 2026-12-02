@@ -23,10 +23,11 @@ use crate::executors::env::validate_machine_env_pass;
 use crate::executors::stream_log::scrub_secrets;
 
 const FLOW_LOG_TAIL_BYTES: usize = 16 * 1024;
+const FLOW_ERROR_DETAIL_BYTES: usize = 1200;
 const MAX_ASSERTIONS_BYTES: u64 = 256 * 1024;
 const MAX_ASSERTION_FIELD_CHARS: usize = 200;
 const TEMP_DIR_MAX_ATTEMPTS: usize = 32;
-const BASE_FLOW_ENV: [&str; 12] = [
+const BASE_FLOW_ENV: [&str; 13] = [
     "PATH",
     "HOME",
     "LANG",
@@ -39,7 +40,30 @@ const BASE_FLOW_ENV: [&str; 12] = [
     "ANDROID_SDK_ROOT",
     "ANDROID_USER_HOME",
     "GRADLE_USER_HOME",
+    "AAF_VISUAL_MODEL",
 ];
+
+/// Keeps the tail of proof-flow stderr/stdout within `max_bytes` on a UTF-8
+/// boundary so the actual failure line (`proof: ...`, `FAILURE: ...`) is never
+/// buried behind kilobytes of leading Gradle `UP-TO-DATE` progress lines.
+fn format_flow_failure_tail(scrubbed: &str, max_bytes: usize) -> String {
+    let trimmed = scrubbed.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_string();
+    }
+    let mut start = trimmed.len().saturating_sub(max_bytes);
+    while start < trimmed.len() && !trimmed.is_char_boundary(start) {
+        start += 1;
+    }
+    let slice = &trimmed[start..];
+    if let Some(nl) = slice.find('\n') {
+        let after = slice[nl + 1..].trim();
+        if !after.is_empty() {
+            return after.to_string();
+        }
+    }
+    slice.trim().to_string()
+}
 
 /// Validated PNG bytes together with its `(width, height)` dimensions.
 pub type CapturedImage = (Vec<u8>, u32, u32);
@@ -414,7 +438,10 @@ pub fn run_single_flow_with_timeout(
     let duration_ms = u64::try_from(done.duration.as_millis()).unwrap_or(u64::MAX);
     if done.timed_out {
         let raw_tail = String::from_utf8_lossy(&done.output);
-        let scrubbed = scrub_secrets(raw_tail.trim(), &secret_values);
+        let scrubbed = format_flow_failure_tail(
+            &scrub_secrets(raw_tail.trim(), &secret_values),
+            FLOW_ERROR_DETAIL_BYTES,
+        );
         let detail = if scrubbed.is_empty() {
             String::new()
         } else {
@@ -428,7 +455,10 @@ pub fn run_single_flow_with_timeout(
     }
     if done.exit_code != Some(0) {
         let raw_tail = String::from_utf8_lossy(&done.output);
-        let scrubbed = scrub_secrets(raw_tail.trim(), &secret_values);
+        let scrubbed = format_flow_failure_tail(
+            &scrub_secrets(raw_tail.trim(), &secret_values),
+            FLOW_ERROR_DETAIL_BYTES,
+        );
         let detail = if scrubbed.is_empty() {
             String::new()
         } else {
@@ -564,4 +594,25 @@ pub fn run_flows_and_record_proof_with_env(
             flows: results.clone(),
         },
     )
+}
+
+#[cfg(test)]
+mod flow_tail_tests {
+    use super::*;
+
+    #[test]
+    fn format_flow_failure_tail_preserves_trailing_proof_error_over_gradle_head() {
+        let mut log = String::new();
+        for i in 0..80 {
+            log.push_str(&format!("> Task :app:task{i} UP-TO-DATE\n"));
+        }
+        log.push_str(
+            "proof: visual UI check failed: [agy/gemini-3.8-flash-medium] invalid model selection\n",
+        );
+        let tail = format_flow_failure_tail(&log, 400);
+        assert!(tail.len() <= 400, "tail len={}", tail.len());
+        assert!(tail.contains("invalid model selection"), "{tail}");
+        assert!(!tail.contains(":app:task0"), "{tail}");
+        assert!(BASE_FLOW_ENV.contains(&"AAF_VISUAL_MODEL"));
+    }
 }
