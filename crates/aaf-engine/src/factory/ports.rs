@@ -228,6 +228,15 @@ pub trait GitOps: Send + Sync {
     fn fetch_base(&self) -> PortResult<()>;
     /// True when the task's branch is contained in the base.
     fn is_merged(&self, task_id: &str) -> PortResult<bool>;
+    /// Tasks whose work is on the base by evidence fixed at merge time
+    /// (see [`super::landed`]). Read after [`Self::fetch_base`].
+    /// Only tasks in `open` are looked for.
+    fn landed_claims(
+        &self,
+        _open: &std::collections::HashSet<String>,
+    ) -> super::landed::LandedClaims {
+        super::landed::LandedClaims::default()
+    }
     /// Removes the worktree and branch of a task that is done. Never
     /// discards work: a dirty worktree or an unmerged branch is an error.
     fn cleanup(&self, task_id: &str) -> PortResult<()>;

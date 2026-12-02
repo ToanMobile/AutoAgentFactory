@@ -26,6 +26,7 @@ use crate::throttle::Progress;
 
 mod cleanup;
 mod guards;
+mod landed;
 mod pr_note;
 /// Starts the message of a commit failure that a later try may get past
 /// without any change to the tree.
@@ -707,5 +708,12 @@ impl GitOps for RealGit {
         pr: &PrRef,
     ) -> Result<Option<crate::git::pr_merged_gh::VerifiedPrMerge>, GitError> {
         self.verified_merged_pr_impl(pr)
+    }
+
+    fn landed_claims(
+        &self,
+        open: &std::collections::HashSet<String>,
+    ) -> crate::factory::landed::LandedClaims {
+        self.landed_claims_impl(open)
     }
 }

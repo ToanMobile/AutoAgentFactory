@@ -260,7 +260,9 @@ fn opt12_5_single_snapshot_per_tick_and_idle_slot_wakeup() {
         reap: &|_| Ok(()),
     };
     assert_eq!(run(&deps, Mode::Once, &hooks).unwrap().review.len(), 4);
-    assert_eq!(snap.load(Ordering::SeqCst), 2);
+    // One snapshot per tick, plus the landed sweep's single read when the
+    // run starts (b162), not per tick.
+    assert_eq!(snap.load(Ordering::SeqCst), 3);
 
     // Mode::Auto idle-slot wakeup while sibling worker holds a latch.
     let mut w2 = World::with_accounts(&[]);

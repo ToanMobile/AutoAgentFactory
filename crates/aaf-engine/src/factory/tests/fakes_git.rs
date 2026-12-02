@@ -70,6 +70,10 @@ pub struct GitState {
     pub merge_pr_calls: Vec<(String, String)>,
     /// Optional verified merged PR outcomes returned by `verified_merged_pr` (keyed by PR number).
     pub verified_merged_pr: HashMap<u64, Result<Option<VerifiedPrMerge>, String>>,
+    /// Evidence `landed_claims` reports, filtered by the open set it is given.
+    pub landed: crate::factory::landed::LandedClaims,
+    /// The open task ids of every `landed_claims` call.
+    pub landed_calls: Vec<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -272,6 +276,25 @@ impl GitOps for FakeGit {
             Some(Ok(snap)) => Ok(snap.clone()),
             Some(Err(err)) => Err(PortError::Io(err.to_string())),
             None => Ok(None),
+        }
+    }
+    fn landed_claims(
+        &self,
+        open: &std::collections::HashSet<String>,
+    ) -> crate::factory::landed::LandedClaims {
+        let mut state = self.0.lock().unwrap();
+        let mut seen: Vec<String> = open.iter().cloned().collect();
+        seen.sort();
+        state.landed_calls.push(seen);
+        crate::factory::landed::LandedClaims {
+            claims: state
+                .landed
+                .claims
+                .iter()
+                .filter(|c| open.contains(&c.task_id))
+                .cloned()
+                .collect(),
+            warnings: state.landed.warnings.clone(),
         }
     }
     fn verified_merged_pr(&self, pr: &PrRef) -> Result<Option<VerifiedPrMerge>, GitError> {
