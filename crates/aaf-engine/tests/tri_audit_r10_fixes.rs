@@ -256,3 +256,36 @@ fn grok_preflight_preserves_network_vs_auth_kind_across_backoff_and_hardens_seat
     assert!(profile.contains("marketplace-cache"));
     assert!(profile.contains("/hooks\")"));
 }
+
+/// Live on GeelyEx2 (b153): the refresh ping exited 0 but left auth.json
+/// expired, which means the refresh token itself no longer works. That was
+/// reported as a network failure ("fix the network, proxy or DNS"); it is a
+/// login failure, so the account can be switched or `grok login` asked for.
+#[cfg(target_os = "macos")]
+#[test]
+fn grok_refresh_ping_that_leaves_the_token_expired_is_an_auth_failure() {
+    use aaf_engine::executors::macos_oauth_refresh::preflight_grok_with_runner;
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data_dir = tmp.path().join("data");
+    let grok_dir = home.join(".grok");
+    fs::create_dir_all(&grok_dir).unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(
+        grok_dir.join("auth.json"),
+        r#"{"https://auth.x.ai::s1":{"auth_mode":"Oidc","refresh_token":"rt",
+            "create_time":"2026-11-30T18:00:00Z","expires_at":"2026-12-01T00:00:00Z"}}"#,
+    )
+    .unwrap();
+    let env = ExecEnv {
+        home: Some(home.to_string_lossy().into_owned()),
+        data_dir: Some(data_dir.to_string_lossy().into_owned()),
+        ..ExecEnv::default()
+    };
+    let now = 1_796_085_000i64; // 30 minutes after expiry
+    let err = preflight_grok_with_runner(&grok_dir, &env, &|| now, || Ok(()))
+        .expect_err("an expired token after a clean ping cannot run");
+    assert_eq!(err.kind, InfraKind::Auth, "{}", err.raw);
+    assert!(err.raw.contains("grok login"), "{}", err.raw);
+}

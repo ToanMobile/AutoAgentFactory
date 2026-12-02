@@ -207,8 +207,11 @@ where
         lock.write_stamp(Stamp::Noop(after_now));
         return Ok(tokens);
     }
+    // A ping that exited cleanly yet left the token expired means the
+    // refresh token itself no longer works: a login failure, not the network.
     let fail_kind = match res {
         Err(InfraKind::Auth) => InfraKind::Auth,
+        Ok(()) if expired_after => InfraKind::Auth,
         _ => InfraKind::Network,
     };
     lock.write_stamp(match fail_kind {
@@ -218,7 +221,8 @@ where
     if expired_after {
         let msg = match (&res, fail_kind) {
             (Ok(()), _) => {
-                "grok OIDC token expired and host refresh ping succeeded without refreshing auth.json"
+                "grok OIDC token expired and host refresh ping succeeded without refreshing auth.json; \
+                 the refresh token no longer works, run `grok login`"
             }
             (_, InfraKind::Auth) => {
                 "grok OIDC token expired and pre-flight refresh returned auth failure; run `grok login`"
