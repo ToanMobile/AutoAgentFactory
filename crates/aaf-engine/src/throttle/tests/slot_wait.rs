@@ -178,3 +178,17 @@ fn a_wrapped_command_that_uses_a_probe_tool_is_real_work() {
         );
     }
 }
+
+/// Blind review (b171): the admission loop of a waiting `aaf slot` reads the
+/// held slots' groups with `ps`; that exact bounded `ps` keeps it a waiter.
+#[test]
+fn a_waiter_reading_held_slot_groups_with_ps_is_still_waiting() {
+    let cmd = format!("/bin/ps -A -o {}", crate::throttle::probe::PS_GROUP_COLUMNS);
+    let listing = format!("{LISTING}  103   102   100 S    {cmd}\n");
+    assert_eq!(
+        waiting_slot_pids(&listing, 100, &|_| true, &|pid| pid == 103),
+        vec![102]
+    );
+    let other = format!("{LISTING}  103   102   100 S    /bin/ps -A -ww -o pid=,command=\n");
+    assert!(waiting_slot_pids(&other, 100, &|_| true, &|_| true).is_empty());
+}

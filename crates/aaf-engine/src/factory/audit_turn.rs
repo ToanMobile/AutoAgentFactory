@@ -521,7 +521,7 @@ pub(super) fn infra_next_with(
 }
 
 /// How long a task waits for a reviewer whose provider cannot log in.
-const REVIEWER_AUTH_WAIT_SECS: i64 = 600;
+pub(crate) const REVIEWER_AUTH_WAIT_SECS: i64 = 600;
 
 /// Plan v2 item 2 (live GeelyEx2 run11: one revoked grok token halted the
 /// whole factory mid dual review). A reviewer or plan challenger that cannot

@@ -80,8 +80,12 @@ pub(super) fn judge_round(
             Ok(lock) if lock.status == LockStatus::Clear => {
                 // Proof artifacts and post-gate audit verdicts are bound to
                 // each task worktree's own tree_fp; never share a batch receipt.
+                // A task back from a conflicting merge retry rebases first,
+                // which only the solo path does (`pre_gate_rebase`).
                 let needs_solo = always_solo
-                    || (large_scope && post_audit::is_large_worktree_diff(deps, &job.worktree));
+                    || (large_scope && post_audit::is_large_worktree_diff(deps, &job.worktree))
+                    || super::merge_retry::retry_conflict_pending(deps, &job.task_id)
+                        .unwrap_or(false);
                 if needs_solo {
                     alone.push(job);
                 } else {
@@ -224,8 +228,10 @@ fn pre_gate_rebase(deps: &Deps, job: &GateJob) -> PreRebase {
             Ok(false) => return PreRebase::Ready(None),
             Err(err) => return PreRebase::Done(Err(err.to_string())),
         }
+        // As the ladder does: a failed fetch is not the task's fault; rebase
+        // onto the local base ref instead of blocking the task.
         if let Err(err) = deps.git.fetch_base() {
-            return PreRebase::Done(Err(err.to_string()));
+            eprintln!("aaf: fetch before rebasing {}: {err}", job.task_id);
         }
         return match deps.git.rebase(&job.worktree) {
             Ok(files) if files.is_empty() => PreRebase::Ready(None),

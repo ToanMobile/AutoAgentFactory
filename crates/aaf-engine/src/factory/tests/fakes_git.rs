@@ -28,6 +28,8 @@ pub struct GitState {
     pub no_changes: HashSet<String>,
     pub fail_integrate: bool,
     pub rebase_conflicts: HashMap<String, Vec<String>>,
+    /// `fetch_base` fails (a network blip).
+    pub fail_fetch: bool,
     /// Scripted merge outcomes per task; without one the merge follows the
     /// regate callback.
     pub merge_script: HashMap<String, VecDeque<MergeOutcome>>,
@@ -250,6 +252,9 @@ impl GitOps for FakeGit {
         let mut state = self.0.lock().unwrap();
         state.fetches += 1;
         state.ops.push("fetch");
+        if state.fail_fetch {
+            return Err(PortError::Io("fetch: network unreachable".into()));
+        }
         Ok(())
     }
     fn is_merged(&self, task_id: &str) -> PortResult<bool> {

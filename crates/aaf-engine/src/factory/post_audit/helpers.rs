@@ -436,18 +436,20 @@ pub(crate) fn count_auth_waits(deps: &Deps, task_id: &str) -> PortResult<usize> 
 
 /// Maps an auditor infrastructure failure to [`Next::RetryAfter`] for transient
 /// network faults, bounds secondary audit provider auth waits to
-/// [`MAX_AUTH_WAITS`] before calling [`unblock::block_untried`], and returns
-/// [`Next::Halt`] for primary/required authentication failures.
+/// [`MAX_AUTH_WAITS`] before calling [`unblock::block_untried`] (also when that
+/// provider is required), and returns [`Next::Halt`] when the auditor shares
+/// the implementer's provider.
 pub(crate) fn audit_infra_next(
     deps: &Deps,
     task_id: &str,
     grant: &Grant,
     infra: &InfraFailure,
 ) -> PortResult<Next> {
-    if infra.kind == InfraKind::Auth
-        && !deps.settings.repo.cross_audit.require_different_provider
-        && secondary_provider_configured(deps)
-    {
+    // R22 (agy P2, plan v2 item 2): an auditor of another provider than the
+    // implementer parks only its own task, whether or not that provider is
+    // required; one that shares the implementer's provider still halts.
+    if infra.kind == InfraKind::Auth && secondary_provider_configured(deps) {
+        let required = deps.settings.repo.cross_audit.require_different_provider;
         let provider = audit_backend::configured_audit_provider(
             &deps.settings.repo.run.executor,
             &deps.settings.repo.cross_audit,
@@ -470,8 +472,14 @@ pub(crate) fn audit_infra_next(
             unblock::block_untried(deps, task_id, &why)?;
             return Ok(Next::Blocked);
         }
+        // A required auditor has no fallback: wait as a reviewer does.
+        let wait = if required {
+            audit_turn::REVIEWER_AUTH_WAIT_SECS
+        } else {
+            15
+        };
         return Ok(Next::Wait {
-            until: Some(deps.now() + 15),
+            until: Some(deps.now() + wait),
         });
     }
     Ok(audit_turn::non_auth_infra_next(deps, task_id, grant, infra))
