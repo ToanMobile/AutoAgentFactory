@@ -312,3 +312,64 @@ fn a_required_other_provider_auditor_that_cannot_log_in_parks_its_task() {
     }
     assert_eq!(world.state("t1"), TaskState::Blocked, "{last:?}");
 }
+
+/// R23 (agy P2): with `require_different_provider = false`, an other-provider
+/// auditor that cannot log in falls back to the primary provider; when that
+/// fallback is refused (hard head-lock and the fallback shares the
+/// implementer's account), the auditor's own auth failure halted the whole
+/// factory instead of parking the task as `audit_infra_next` does.
+#[test]
+fn a_refused_fallback_after_an_auditor_auth_failure_parks_the_task_not_the_factory() {
+    struct AlwaysAuthFailAuditor;
+    impl AgentRunner for AlwaysAuthFailAuditor {
+        fn run(&self, req: &AgentRequest) -> PortResult<AgentOutcome> {
+            if req.prompt.contains(SPEC_BEGIN) {
+                Ok(auth_fail("codex: not logged in"))
+            } else {
+                Ok(ok_outcome())
+            }
+        }
+    }
+
+    let mut world = World::new();
+    world.repo.run.executor = "claude".to_string();
+    world.repo.cross_audit.executor = "codex".to_string();
+    world.repo.cross_audit.require_different_provider = false;
+    world.repo.cross_audit.audit_scope = aaf_domain::config::AuditScope::Always;
+    world.add("t1");
+    world
+        .gate
+        .state
+        .lock()
+        .unwrap()
+        .hard_locked
+        .insert("t1".to_string());
+    let audit_pool = Arc::new(FakePool {
+        accounts: vec![AccountProfile {
+            id: "codex-1".to_string(),
+            provider: ProviderKind::Codex,
+            config_dir: "/fake/home/.codex-1".to_string(),
+            name: "codex-1".to_string(),
+        }],
+        clock: Arc::clone(&world.clock),
+        state: Arc::new(Mutex::default()),
+    });
+    let audit = AuditBackend {
+        provider: "codex".to_string(),
+        runner: Arc::new(AlwaysAuthFailAuditor),
+        accounts: audit_pool,
+        hook_required: false,
+    };
+    let hooks = Hooks {
+        idle: &|| false,
+        reap: &|_| Ok(()),
+    };
+    let mut last = None;
+    for _ in 0..crate::factory::post_audit::MAX_AUTH_WAITS {
+        let s = run_with_audit(&world.deps(), Some(&audit), Mode::Once, &hooks).unwrap();
+        assert_eq!(s.halted, None, "{s:?}");
+        last = Some(s);
+        world.clock.0.fetch_add(700, Ordering::SeqCst);
+    }
+    assert_eq!(world.state("t1"), TaskState::Blocked, "{last:?}");
+}

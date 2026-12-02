@@ -76,16 +76,19 @@ pub(super) fn judge_round(
             cached_ready.push((job, *receipt));
             continue;
         }
+        // A task back from a conflicting merge retry rebases first, which
+        // only the solo path does (`pre_gate_rebase`); its head lock is
+        // judged there, on the rebased tree (R23).
+        if super::merge_retry::retry_conflict_pending(deps, &job.task_id).unwrap_or(false) {
+            alone.push(job);
+            continue;
+        }
         match deps.gate.head_lock(&job.worktree.path) {
             Ok(lock) if lock.status == LockStatus::Clear => {
                 // Proof artifacts and post-gate audit verdicts are bound to
                 // each task worktree's own tree_fp; never share a batch receipt.
-                // A task back from a conflicting merge retry rebases first,
-                // which only the solo path does (`pre_gate_rebase`).
                 let needs_solo = always_solo
-                    || (large_scope && post_audit::is_large_worktree_diff(deps, &job.worktree))
-                    || super::merge_retry::retry_conflict_pending(deps, &job.task_id)
-                        .unwrap_or(false);
+                    || (large_scope && post_audit::is_large_worktree_diff(deps, &job.worktree));
                 if needs_solo {
                     alone.push(job);
                 } else {
@@ -259,10 +262,23 @@ fn run_solo_job(deps: &Deps, job: &GateJob, stats: &GateStats) -> Result<Resolut
         &deps.settings.repo_root,
         &job.task_id,
     );
+    let retried_conflict = !job.audited
+        && super::merge_retry::retry_conflict_pending(deps, &job.task_id).unwrap_or(false);
     let covered = match pre_gate_rebase(deps, job) {
         PreRebase::Ready(covered) => covered,
         PreRebase::Done(res) => return res,
     };
+    // `judge_round` left this task's head lock to be judged after the
+    // rebase: an unaudited lock goes to its audit now, on the rebased tree.
+    if retried_conflict
+        && let Ok(lock) = deps.gate.head_lock(&job.worktree.path)
+        && lock.status == LockStatus::Blocked
+        && !lock.lock_fp.is_empty()
+    {
+        return Ok(Resolution::NeedsAudit {
+            lock_fp: lock.lock_fp,
+        });
+    }
     stats.runs.fetch_add(1, Ordering::Relaxed);
     let judged = Judged {
         task_id: job.task_id.clone(),

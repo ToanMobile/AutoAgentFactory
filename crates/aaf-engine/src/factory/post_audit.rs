@@ -254,7 +254,6 @@ fn execute_post_gate_audit(
             let mut active_accounts: &dyn AccountPool =
                 audit_backend::audit_accounts(deps, audit_backend);
             let mut fallback_grant_slot: Option<Grant> = None;
-            let mut tier1_blocked_fallback = false;
             let (report, infra, limit_hit) = audit_turn::with_clean_tree(deps, |clean_tree| {
                 let (mut report, mut infra, mut limit_hit) =
                     audit_backend::run_auditor_turn_with_oracle_red(
@@ -275,9 +274,10 @@ fn execute_post_gate_audit(
                     let fb_ctx =
                         audit_backend::resolve_task_audit_context(deps, None, &task.id, &fb_grant)?;
                     if let Ok((fb_provider, fb_reviewer, fb_same)) = fb_ctx {
-                        if receipt.head_lock.has_hard_lock() && fb_same {
-                            tier1_blocked_fallback = true;
-                        } else {
+                        // A hard head-lock needs an independent auditor: the
+                        // fallback is refused when it shares the implementer's
+                        // account, and the auditor's own failure stands.
+                        if !(receipt.head_lock.has_hard_lock() && fb_same) {
                             let prev_provider = audit_provider.clone();
                             (audit_provider, reviewer, same_account) =
                                 (fb_provider, fb_reviewer, fb_same);
@@ -322,8 +322,11 @@ fn execute_post_gate_audit(
                     || Job::fresh_post_audit(job, receipt),
                 );
             }
+            // R23 (agy P2): a refused fallback leaves the other-provider
+            // auditor's own failure, which parks the task; only a failure of
+            // the fallback run itself is the primary provider's.
             if let Some(infra) = infra {
-                return if fallback_grant_slot.is_some() || tier1_blocked_fallback {
+                return if fallback_grant_slot.is_some() {
                     Ok(audit_turn::non_auth_infra_next(
                         deps,
                         &task.id,

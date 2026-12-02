@@ -450,11 +450,8 @@ pub fn run_single_flow_with_timeout(
     let done = done?;
     let duration_ms = u64::try_from(done.duration.as_millis()).unwrap_or(u64::MAX);
     // b168 (blind review P2-3): only the host says the build never got its
-    // slot: still awaited at the kill, or a slot exit after a wait it saw.
-    let gave_up = matches!(
-        done.exit_code,
-        Some(aaf_domain::proof::PROOF_SLOT_BUSY_EXIT_CODE | SLOT_GAVE_UP_EXIT)
-    ) && slot.waited >= std::time::Duration::from_secs(1);
+    // slot: still awaited at the kill, or a slot exit while it still saw it.
+    let gave_up = slot_gave_up(done.exit_code, &slot);
     let never_granted = if (done.timed_out && slot.waiting_at_kill) || gave_up {
         format!("{}: ", aaf_domain::proof::PROOF_SLOT_NEVER_GRANTED)
     } else {
@@ -513,8 +510,20 @@ pub fn run_single_flow_with_timeout(
     Ok((result, image))
 }
 
-/// `aaf slot` gave up waiting for a heavy slot.
+/// `aaf slot` gave up waiting for a heavy slot (the same code as a flow's
+/// own `PROOF_ENV_EXIT_CODE`, so the code alone never says which).
 const SLOT_GAVE_UP_EXIT: i32 = 75;
+
+/// A flow that exited with a slot code after a real wait the host's last
+/// look still saw: its build never got a slot. Admitted after a wait, the
+/// same code is the flow's own report (an offline device).
+fn slot_gave_up(exit_code: Option<i32>, slot: &crate::throttle::slot_wait::SlotWaitReport) -> bool {
+    matches!(
+        exit_code,
+        Some(aaf_domain::proof::PROOF_SLOT_BUSY_EXIT_CODE | SLOT_GAVE_UP_EXIT)
+    ) && slot.waiting_at_end
+        && slot.waited >= std::time::Duration::from_secs(1)
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_flows_and_record_proof(
@@ -647,5 +656,42 @@ mod flow_tail_tests {
         assert!(tail.contains("invalid model selection"), "{tail}");
         assert!(!tail.contains(":app:task0"), "{tail}");
         assert!(BASE_FLOW_ENV.contains(&"AAF_VISUAL_MODEL"));
+    }
+
+    /// R23 (agy P2): exit 75 is also a flow's own "device offline"
+    /// (`PROOF_ENV_EXIT_CODE`); a build admitted after a slot wait whose flow
+    /// then reports an offline device is not slot starvation. Only the
+    /// host's last look still seeing the slot awaited makes it one, as for
+    /// gate commands (`gate/runner.rs`, `finish/transient.rs`).
+    #[test]
+    fn a_slot_exit_counts_as_starvation_only_while_the_host_still_saw_the_wait() {
+        use crate::throttle::slot_wait::SlotWaitReport;
+        use std::time::Duration;
+        let admitted = SlotWaitReport {
+            waited: Duration::from_secs(3),
+            waiting_at_kill: false,
+            waiting_at_end: false,
+        };
+        let still_waiting = SlotWaitReport {
+            waiting_at_end: true,
+            ..admitted
+        };
+        let device_offline = aaf_domain::proof::PROOF_ENV_EXIT_CODE;
+        assert!(!slot_gave_up(Some(device_offline), &admitted));
+        assert!(slot_gave_up(Some(device_offline), &still_waiting));
+        assert!(!slot_gave_up(
+            Some(aaf_domain::proof::PROOF_SLOT_BUSY_EXIT_CODE),
+            &admitted
+        ));
+        assert!(slot_gave_up(
+            Some(aaf_domain::proof::PROOF_SLOT_BUSY_EXIT_CODE),
+            &still_waiting
+        ));
+        let brief = SlotWaitReport {
+            waited: Duration::from_millis(200),
+            ..still_waiting
+        };
+        assert!(!slot_gave_up(Some(device_offline), &brief), "no real wait");
+        assert!(!slot_gave_up(Some(1), &still_waiting));
     }
 }

@@ -183,7 +183,8 @@ fn budgeted_prompt(request: &AgentRequest) -> String {
     match tool_cap(request) {
         Some(n) => format!(
             "Tool budget: at most {n} tool calls in this run. Read only what the task needs; \
-             when the budget is spent, stop exploring and give your final answer from what you have.\n\n{}",
+             when the budget is spent, stop exploring and give your final answer from what you have. \
+             Do not launch subagents: their results never reach this run.\n\n{}",
             request.prompt
         ),
         None => request.prompt.clone(),
@@ -581,11 +582,20 @@ impl AgyRunner {
         let resume = self.resume_command(request, &conversation, cap)?;
         let (wrap, wrap_seen) =
             self.run_streamed(resume, &wrap_request, account, budget::WRAP_UP_DENIED_TOOLS)?;
+        let wrap_has_result = wrap_seen.result.is_some();
         let mut outcome = streamed_outcome(wrap, &wrap_seen, expect_structured);
-        // The resumed result's usage covers the whole conversation (verified
-        // live); never report less than the stopped run's finished steps.
-        outcome.tokens_in = outcome.tokens_in.max(seen.tokens_in);
-        outcome.tokens_out = outcome.tokens_out.max(seen.tokens_out);
+        if wrap_has_result {
+            // The resumed result's usage covers the whole conversation
+            // (verified live); never report less than the stopped run's
+            // finished steps.
+            outcome.tokens_in = outcome.tokens_in.max(seen.tokens_in);
+            outcome.tokens_out = outcome.tokens_out.max(seen.tokens_out);
+        } else {
+            // R23 (agy P2): a resumed turn does not replay earlier steps, so
+            // its finished steps without a result are new usage.
+            outcome.tokens_in = outcome.tokens_in.saturating_add(seen.tokens_in);
+            outcome.tokens_out = outcome.tokens_out.saturating_add(seen.tokens_out);
+        }
         Ok(outcome)
     }
 

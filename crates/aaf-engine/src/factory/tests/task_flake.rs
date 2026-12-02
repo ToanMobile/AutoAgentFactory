@@ -85,3 +85,24 @@ fn a_production_file_named_in_the_output_still_files_the_flake() {
             .is_some()
     );
 }
+
+/// R23 (grok P2): a test file whose stem is a test runner's own word
+/// (`tests.rs`, `src/test/tests.kt`) matched the word "tests" in any test
+/// output, so every flake looked like the task's own test and none was filed.
+#[test]
+fn a_test_file_named_like_a_runner_word_does_not_claim_every_flake() {
+    let world = World::new();
+    world.add("t1");
+    let deps = world.deps();
+    let diff = "diff --git a/core/src/tests.rs b/core/src/tests.rs\n\
+                diff --git a/app/src/test/kotlin/Tests.kt b/app/src/test/kotlin/Tests.kt\n";
+    let mut receipt = flaky_receipt();
+    receipt.commands[0].log_tail =
+        "running 12 tests\nEnergyStripTest > rounds_kwh FAILED\ntest result: FAILED. 11 passed; 1 failed\n"
+            .into();
+    assert!(
+        note_task_flake(&deps, "t1", &receipt, diff)
+            .unwrap()
+            .is_some()
+    );
+}

@@ -55,6 +55,11 @@ pub struct GateState {
     pub unverified: bool,
     /// Task id -> lock fingerprint of its locked changes.
     pub locked: HashMap<String, String>,
+    /// Task ids whose receipts list a hard-tier locked change (no gate
+    /// block: only what the receipt reports).
+    pub hard_locked: HashSet<String>,
+    /// The git ops done so far at each head-lock check, in order.
+    pub head_lock_seen_ops: Vec<Vec<&'static str>>,
     /// Task ids in the tree of each gate run, in order.
     pub runs: Vec<Vec<String>>,
     pub latch: Option<Latch>,
@@ -189,12 +194,24 @@ impl GateRunner for FakeGate {
         } else {
             GateStatus::Blocked
         };
-        Ok(receipt(tree, status, reasons))
+        let mut out = receipt(tree, status, reasons);
+        if ids.iter().any(|id| state.hard_locked.contains(id)) {
+            out.head_lock
+                .locked_changes
+                .push(aaf_domain::gate::LockedChange {
+                    path: ".github/workflows/ci.yml".to_string(),
+                    change: aaf_domain::gate::ChangeKind::Modified,
+                    tier: aaf_domain::gate::LockTier::Hard,
+                });
+        }
+        Ok(out)
     }
 
     fn head_lock(&self, tree: &Path) -> PortResult<HeadLockReport> {
         let ids = self.git.ids(tree);
-        let state = self.state.lock().unwrap();
+        let ops = self.git.0.lock().unwrap().ops.clone();
+        let mut state = self.state.lock().unwrap();
+        state.head_lock_seen_ops.push(ops);
         let fp = ids.iter().find_map(|id| state.locked.get(id));
         let (status, lock_fp) = match fp {
             None => (LockStatus::Clear, String::new()),
