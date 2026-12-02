@@ -254,3 +254,61 @@ fn secondary_auditor_auth_waits_twice_then_blocks_untried_without_affecting_audi
         "auth_wait events must not consume inconclusive audit retry"
     );
 }
+
+/// R22 (agy P2, plan v2 item 2): a required different-provider auditor that
+/// cannot log in parks its own task (it waits, then blocks after the cap);
+/// it never halts the factory, since other tasks need nothing from it.
+#[test]
+fn a_required_other_provider_auditor_that_cannot_log_in_parks_its_task() {
+    struct AlwaysAuthFailAuditor;
+    impl AgentRunner for AlwaysAuthFailAuditor {
+        fn run(&self, req: &AgentRequest) -> PortResult<AgentOutcome> {
+            if req.prompt.contains(SPEC_BEGIN) {
+                Ok(auth_fail("codex: not logged in"))
+            } else {
+                Ok(ok_outcome())
+            }
+        }
+    }
+
+    let mut world = World::new();
+    world.repo.run.executor = "claude".to_string();
+    world.repo.cross_audit.executor = "codex".to_string();
+    world.repo.cross_audit.require_different_provider = true;
+    world.add("t1");
+    world
+        .gate
+        .state
+        .lock()
+        .unwrap()
+        .locked
+        .insert("t1".to_string(), "lockfp1".to_string());
+    let audit_pool = Arc::new(FakePool {
+        accounts: vec![AccountProfile {
+            id: "codex-1".to_string(),
+            provider: ProviderKind::Codex,
+            config_dir: "/fake/home/.codex-1".to_string(),
+            name: "codex-1".to_string(),
+        }],
+        clock: Arc::clone(&world.clock),
+        state: Arc::new(Mutex::default()),
+    });
+    let audit = AuditBackend {
+        provider: "codex".to_string(),
+        runner: Arc::new(AlwaysAuthFailAuditor),
+        accounts: audit_pool,
+        hook_required: false,
+    };
+    let hooks = Hooks {
+        idle: &|| false,
+        reap: &|_| Ok(()),
+    };
+    let mut last = None;
+    for _ in 0..crate::factory::post_audit::MAX_AUTH_WAITS {
+        let s = run_with_audit(&world.deps(), Some(&audit), Mode::Once, &hooks).unwrap();
+        assert_eq!(s.halted, None, "{s:?}");
+        last = Some(s);
+        world.clock.0.fetch_add(700, Ordering::SeqCst);
+    }
+    assert_eq!(world.state("t1"), TaskState::Blocked, "{last:?}");
+}
