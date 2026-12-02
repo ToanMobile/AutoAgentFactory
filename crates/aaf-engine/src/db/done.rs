@@ -24,6 +24,9 @@ pub struct DoneOptions<'a> {
     pub by: &'a str,
     /// What closed it (`aaf_board_done`, `landed_on_base`).
     pub source: &'a str,
+    /// The base commit that carries the work, for a close from the base:
+    /// recorded as `landed_commit`, never as the task branch's `head_sha`.
+    pub landed_commit: Option<&'a str>,
 }
 
 /// Successful result of [`Db::complete_task_manual_atomic`].
@@ -137,6 +140,7 @@ impl Db {
         let force = opts.force;
         let by = opts.by.to_string();
         let source = opts.source.to_string();
+        let landed_commit = opts.landed_commit.map(str::to_string);
 
         self.write(move |tx| {
             let row: Option<TaskDoneRow> = tx
@@ -241,6 +245,9 @@ impl Db {
                 if let Some(sha) = commit_sha.as_deref() {
                     obj.insert("commit_sha".to_string(), json!(sha));
                 }
+                if let Some(sha) = landed_commit.as_deref() {
+                    obj.insert("landed_commit".to_string(), json!(sha));
+                }
             }
             tx.prepare_cached(
                 "INSERT INTO events (task_id, run_id, kind, payload_json, created_at) \
@@ -268,6 +275,9 @@ impl Db {
                     }
                     if let Some(sha) = commit_sha.as_deref() {
                         obj.insert("head_sha".to_string(), json!(sha));
+                    }
+                    if let Some(sha) = landed_commit.as_deref() {
+                        obj.insert("landed_commit".to_string(), json!(sha));
                     }
                 }
                 tx.prepare_cached(
@@ -375,6 +385,7 @@ mod tests {
             force: false,
             by: "human",
             source: "aaf_board_done",
+            landed_commit: None,
         };
         let out = db
             .complete_task_manual_atomic("t-1", &opts, 200)
@@ -408,6 +419,7 @@ mod tests {
             force: false,
             by: "human",
             source: "aaf_board_done",
+            landed_commit: None,
         };
         assert_eq!(
             db.complete_task_manual_atomic("t-c", &no_force, 200)
@@ -449,6 +461,7 @@ mod tests {
             force: false,
             by: "human",
             source: "aaf_board_done",
+            landed_commit: None,
         };
         assert!(matches!(
             db.complete_task_manual_atomic("t-run", &opts, 200).unwrap(),

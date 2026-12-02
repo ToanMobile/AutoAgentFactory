@@ -121,3 +121,33 @@ fn a_relative_hook_command_does_not_count_as_registered() {
     let err = covering_antigravity_hooks_json(&text).unwrap_err();
     assert!(err.contains("absolute"), "{err}");
 }
+
+/// R20 (agy): only a string matcher covering every tool, and a hook entry
+/// with nothing but `type` and `command`, counts as registered.
+#[test]
+fn a_non_string_matcher_or_an_extra_hook_key_does_not_count() {
+    let cmd = format!("{HOOK} --host antigravity");
+    for entry in [
+        json!({"matcher": 123, "hooks": [{"type": "command", "command": cmd}]}),
+        json!({"matcher": false, "hooks": [{"type": "command", "command": cmd}]}),
+        json!({"matcher": "*", "hooks": [{"type": "command", "command": cmd, "enabled": false}]}),
+        json!({"matcher": "*", "hooks": [{"type": "command", "command": cmd, "timeout": 0}]}),
+        json!({"matcher": "*", "hooks": [{"type": "command", "command": cmd, "async": true}]}),
+    ] {
+        let text = json!({"aaf-hook": {"PreToolUse": [entry.clone()]}}).to_string();
+        assert!(covering_antigravity_hooks_json(&text).is_err(), "{entry}");
+    }
+}
+
+#[test]
+fn the_doctor_read_refuses_a_symlinked_hooks_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("elsewhere.json");
+    let (text, _) = merge_antigravity_hooks_json(None, HOOK).unwrap();
+    fs::write(&target, text.unwrap()).unwrap();
+    fs::create_dir_all(dir.path().join(".agents")).unwrap();
+    std::os::unix::fs::symlink(&target, dir.path().join(ANTIGRAVITY_HOOKS_JSON_REL)).unwrap();
+    let err = aaf_engine::hook_settings::antigravity_json::check_antigravity_hooks_json(dir.path())
+        .unwrap_err();
+    assert!(err.contains("symlink"), "{err}");
+}

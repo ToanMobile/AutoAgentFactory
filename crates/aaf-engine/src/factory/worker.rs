@@ -527,6 +527,9 @@ fn agent(
         if guards::block_if_cross_branch_contaminated(deps, &task, &worktree)? {
             return Ok(Next::Blocked);
         }
+        if guards::block_if_foreign_task_trailer(deps, &task, &worktree)? {
+            return Ok(Next::Blocked);
+        }
         let rework_unchanged = pre_clean_tree.as_deref().is_some_and(|pre| {
             deps.git
                 .worktree_tree_oid(&worktree)

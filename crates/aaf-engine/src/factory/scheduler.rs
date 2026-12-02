@@ -168,6 +168,8 @@ pub(super) struct LoopState {
     pub(super) task_wait_until: HashMap<String, i64>,
     pub(super) last_review_sweep: Option<Instant>,
     pub(super) last_review_sweep_now: Option<i64>,
+    /// Clock time of the last landed sweep (`sweep_landed`).
+    pub(super) last_landed_sweep_now: Option<i64>,
     pub(super) last_disk_sweep: Option<Instant>,
     pub(super) last_pr_feedback: HashMap<String, i64>,
     pre_audits: HashMap<String, Box<PreGateAudit>>,
@@ -278,6 +280,9 @@ impl<'a> Scheduler<'a> {
                 if matches!(self.mode, Mode::Auto | Mode::Drain) {
                     self.poll_gating()?;
                 }
+                // Before anything is started: work a chat session merged
+                // meanwhile must not be picked up again.
+                self.maybe_sweep_landed()?;
                 self.start_jobs(scope)?;
                 self.start_adopt_job(scope, hooks.reap)?;
             }

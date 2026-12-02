@@ -22,6 +22,7 @@ const TRAILER_COMMIT_LIMIT: &str = "200";
 struct MergedPr {
     number: u64,
     head_ref_name: String,
+    head_ref_oid: String,
     is_cross_repository: bool,
     merge_commit: Option<MergeCommit>,
 }
@@ -37,6 +38,35 @@ fn is_sha40(s: &str) -> bool {
 }
 
 impl RealGit {
+    /// Ids other than `own` named by `AAF-Task:` lines in `worktree`'s
+    /// commits since the base, sorted and deduplicated.
+    pub fn foreign_task_trailers_impl(
+        &self,
+        worktree: &crate::git::TaskWorktree,
+        own: &str,
+    ) -> Result<Vec<String>, crate::git::GitError> {
+        let range = format!("{}..HEAD", self.start());
+        let grep = format!("--grep=^{TASK_TRAILER}:");
+        let log = git(
+            &worktree.path,
+            &[
+                "log",
+                &range,
+                "--regexp-ignore-case",
+                &grep,
+                "--format=%H%x1f%B%x1e",
+            ],
+        )?;
+        let mut ids: Vec<String> = parse_trailer_log(&log)
+            .into_iter()
+            .map(|c| c.task_id)
+            .filter(|id| id != own)
+            .collect();
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
+
     pub(super) fn landed_claims_impl(&self, open: &HashSet<String>) -> LandedClaims {
         let runner = SystemRunner {
             timeout: GH_LIST_TIMEOUT,
@@ -79,8 +109,13 @@ impl RealGit {
                 .warnings
                 .push(format!("{TASK_TRAILER} trailers on {base} not read: {err}")),
         }
-        // A repository without a remote has no pull requests.
-        if self.base.remote.is_some() {
+        // Pull requests exist only behind a GitHub remote; any other remote
+        // (a bare repository, another host) is not a failure to report.
+        let on_github = self.base.remote.as_deref().is_some_and(|remote| {
+            git(&self.repo_root, &["remote", "get-url", remote])
+                .is_ok_and(|url| url.to_ascii_lowercase().contains("github"))
+        });
+        if on_github {
             self.merged_branch_claims(open, runner, &base, &mut out);
         }
         out
@@ -103,7 +138,7 @@ impl RealGit {
             "--limit",
             MERGED_PR_LIMIT,
             "--json",
-            "number,headRefName,isCrossRepository,mergeCommit",
+            "number,headRefName,headRefOid,isCrossRepository,mergeCommit",
         ];
         let listed = match runner.run("gh", &args, &self.repo_root) {
             Ok(o) if o.success() => o.stdout,
@@ -146,6 +181,7 @@ impl RealGit {
                 out.claims.push(LandedClaim {
                     task_id: task_id.to_string(),
                     commit,
+                    head_oid: is_sha40(&pr.head_ref_oid).then(|| pr.head_ref_oid.clone()),
                     pr_number: Some(pr.number),
                     source: LandedSource::Branch,
                 });

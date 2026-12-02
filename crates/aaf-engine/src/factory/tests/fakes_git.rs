@@ -74,6 +74,8 @@ pub struct GitState {
     pub landed: crate::factory::landed::LandedClaims,
     /// The open task ids of every `landed_claims` call.
     pub landed_calls: Vec<Vec<String>>,
+    /// `AAF-Task:` ids `foreign_task_trailers` finds in every task's commits.
+    pub trailer_ids: Vec<String>,
 }
 
 #[derive(Default)]
@@ -277,6 +279,19 @@ impl GitOps for FakeGit {
             Some(Err(err)) => Err(PortError::Io(err.to_string())),
             None => Ok(None),
         }
+    }
+    fn foreign_task_trailers(
+        &self,
+        _worktree: &TaskWorktree,
+        own: &str,
+    ) -> PortResult<Vec<String>> {
+        let state = self.0.lock().unwrap();
+        Ok(state
+            .trailer_ids
+            .iter()
+            .filter(|id| id.as_str() != own)
+            .cloned()
+            .collect())
     }
     fn landed_claims(
         &self,

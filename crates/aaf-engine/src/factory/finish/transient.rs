@@ -94,7 +94,11 @@ fn command_starved_for_slot(cmd: &CommandResult) -> bool {
         return false;
     };
     if cmd.timed_out {
-        return slot_log::is_slot_wait_line(last_line);
+        // R20 (live GeelyEx2 t-e609177c-s3): admitted late, the command ran
+        // out of time after printing build output; half its time or more
+        // spent waiting for a slot is starvation, not the change.
+        return slot_log::is_slot_wait_line(last_line)
+            || slot_log::slot_wait_secs(&cmd.log_tail).saturating_mul(2_000) >= cmd.duration_ms;
     }
     cmd.exit_code == Some(EXIT_NO_SLOT) && slot_log::is_slot_no_slot_line(last_line)
 }

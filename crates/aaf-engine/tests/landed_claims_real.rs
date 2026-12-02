@@ -57,10 +57,21 @@ impl CommandRunner for Gh {
 
 /// `repo` with `origin/main` fetched; returns (repo, sha on main, sha off main).
 fn setup(tmp: &Path) -> (PathBuf, String, String) {
-    let remote = tmp.join("remote.git");
+    // Named like a GitHub remote: merged PRs are only looked up there.
+    let remote = tmp.join("github.com-acme-app.git");
     let repo = tmp.join("repo");
     fs::create_dir_all(&repo).unwrap();
-    git(tmp, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+    git(
+        tmp,
+        &[
+            "init",
+            "-q",
+            "--bare",
+            "-b",
+            "main",
+            "github.com-acme-app.git",
+        ],
+    );
     git(&repo, &["init", "-q", "-b", "main"]);
     git(
         &repo,
@@ -166,4 +177,75 @@ fn nothing_open_costs_nothing() {
     );
     let found = real.landed_claims_with(&HashSet::new(), &NoGh);
     assert!(found.claims.is_empty() && found.warnings.is_empty());
+}
+
+#[test]
+fn a_task_branch_naming_another_task_is_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fs::canonicalize(tmp.path()).unwrap();
+    let (repo, _, _) = setup(&tmp);
+    git(&repo, &["checkout", "-q", "-b", "aaf/t-a", "origin/main"]);
+    fs::write(repo.join("d"), "d\n").unwrap();
+    git(&repo, &["add", "d"]);
+    git(
+        &repo,
+        &[
+            "commit",
+            "-qm",
+            "feat: a\n\nAAF-Task: t-a, t-b\naaf-task: t-c\n",
+        ],
+    );
+    let real = RealGit::new(
+        repo.clone(),
+        tmp.join("wt"),
+        tmp.join("locks"),
+        BaseRef {
+            remote: Some("origin".to_string()),
+            branch: "main".to_string(),
+        },
+    );
+    let wt = aaf_engine::git::TaskWorktree {
+        path: repo.clone(),
+        branch: "aaf/t-a".to_string(),
+    };
+    // Commits already on the base (the setup's AAF-Task lines) do not count.
+    assert_eq!(
+        real.foreign_task_trailers_impl(&wt, "t-a").unwrap(),
+        vec!["t-b".to_string(), "t-c".to_string()]
+    );
+}
+
+#[test]
+fn a_remote_that_is_not_github_is_not_asked_for_pull_requests() {
+    struct NoGh;
+    impl CommandRunner for NoGh {
+        fn run(&self, _: &str, _: &[&str], _: &Path) -> io::Result<CommandOutput> {
+            panic!("gh must not run for a non-GitHub remote");
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fs::canonicalize(tmp.path()).unwrap();
+    let (repo, _, _) = setup(&tmp);
+    git(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            tmp.join("plain.git").to_str().unwrap(),
+        ],
+    );
+    let real = RealGit::new(
+        repo.clone(),
+        tmp.join("wt"),
+        tmp.join("locks"),
+        BaseRef {
+            remote: Some("origin".to_string()),
+            branch: "main".to_string(),
+        },
+    );
+    let open: HashSet<String> = ["t-7956db8a-s2".to_string()].into_iter().collect();
+    let found = real.landed_claims_with(&open, &NoGh);
+    assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    assert_eq!(found.claims.len(), 1, "the trailer still counts");
 }

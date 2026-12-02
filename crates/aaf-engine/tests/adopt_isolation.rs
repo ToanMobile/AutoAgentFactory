@@ -113,6 +113,7 @@ fn board_done_refuses_adopting_even_with_force_and_changes_nothing() {
             force,
             by: "human",
             source: "aaf_board_done",
+            landed_commit: None,
         };
         let refusal = db.complete_task_manual_atomic("t-ad", &opts, 99).unwrap();
         assert_eq!(
@@ -148,6 +149,7 @@ fn board_done_refuses_a_parent_with_an_adopting_subtask_even_with_force() {
         force: true,
         by: "human",
         source: "aaf_board_done",
+        landed_commit: None,
     };
     let refusal = db.complete_task_manual_atomic("t-p", &opts, 99).unwrap();
     assert_eq!(

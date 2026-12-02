@@ -457,7 +457,15 @@ fn host_file_matches_base(worktree: &Path, normalized: &str, base: &str) -> Resu
              the base branch"
         )));
     }
-    let text = std::fs::read_to_string(worktree.join(rel))
+    // R20: a symlinked file or directory would compare what it points at,
+    // not what the host loads from the worktree.
+    let path = worktree.join(rel);
+    for candidate in path.parent().into_iter().chain([path.as_path()]) {
+        if std::fs::symlink_metadata(candidate).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(fail(format!("{} is a symlink", candidate.display())));
+        }
+    }
+    let text = std::fs::read_to_string(&path)
         .map_err(|err| fail(format!("the file cannot be read ({err})")))?;
     let git = |args: &[&str]| aaf_fp::git(worktree, args, &[], crate::gate::GIT_TIMEOUT);
     let compare_err = |err: aaf_fp::FpError| {

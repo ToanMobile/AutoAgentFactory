@@ -146,8 +146,9 @@ pub fn compute_autonomy_metrics(
                 if let Some(tid) = ev.task_id.as_deref() {
                     let key = (ev.id.is_none(), ev.id.unwrap_or(ev.created_at), idx);
                     let clear = is_gate_clear(&ev.payload_json);
-                    let infra_blocked =
-                        !clear && is_gate_proof_device_unavailable(&ev.payload_json);
+                    let infra_blocked = !clear
+                        && (is_gate_proof_device_unavailable(&ev.payload_json)
+                            || is_gate_slot_starved(&ev.payload_json));
                     first_gate
                         .entry(tid)
                         .and_modify(|best| {
@@ -258,6 +259,11 @@ fn is_human_state_change(payload_json: &str) -> bool {
     let from = p["from"].as_str();
     let to = p["to"].as_str();
     let why = p["why"].as_str().unwrap_or("");
+    // Closed because the work landed on the base outside the factory (b162):
+    // a person or a chat session did it, whoever recorded the close.
+    if p["source"].as_str() == Some("landed_on_base") {
+        return true;
+    }
     if p["by"].as_str().is_some_and(|b| {
         b.eq_ignore_ascii_case("factory")
             || b.eq_ignore_ascii_case("system")
@@ -313,6 +319,14 @@ fn gate_duration_ms(payload_json: &str) -> Option<u64> {
     serde_json::from_str::<Value>(payload_json)
         .ok()
         .and_then(|p| p["duration_ms"].as_u64())
+}
+
+/// R20: a gate the factory classified as slot starvation (and retried) is
+/// the machine's contention, not the change.
+fn is_gate_slot_starved(payload_json: &str) -> bool {
+    serde_json::from_str::<Value>(payload_json)
+        .ok()
+        .is_some_and(|p| p["transient"].as_str() == Some("slot_starvation"))
 }
 
 fn is_gate_proof_device_unavailable(payload_json: &str) -> bool {
@@ -430,6 +444,32 @@ mod tests {
         assert!(!is_human_intervention_event(
             EventKind::TaskStateChanged,
             &json!({"to": "ready", "why": "audit_rework"}).to_string()
+        ));
+    }
+
+    /// R20: work a chat session merged and the run then closed (b162) is
+    /// not the factory's own work.
+    #[test]
+    fn a_close_from_the_base_counts_as_human_work() {
+        assert!(is_human_intervention_event(
+            EventKind::TaskStateChanged,
+            &json!({"from": "ready", "to": "done", "by": "factory",
+                    "source": "landed_on_base", "why": "landed on the base in abc"})
+            .to_string()
+        ));
+        assert!(!is_human_intervention_event(
+            EventKind::TaskStateChanged,
+            &json!({"from": "gating", "to": "done", "by": "factory", "why": "merged"}).to_string()
+        ));
+    }
+
+    #[test]
+    fn a_slot_starved_gate_is_infrastructure() {
+        assert!(is_gate_slot_starved(
+            &json!({"status": "BLOCKED", "transient": "slot_starvation"}).to_string()
+        ));
+        assert!(!is_gate_slot_starved(
+            &json!({"status": "BLOCKED", "transient": null}).to_string()
         ));
     }
 

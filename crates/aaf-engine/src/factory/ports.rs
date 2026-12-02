@@ -185,6 +185,16 @@ pub trait GitOps: Send + Sync {
     fn foreign_aaf_branch_ancestors(&self, _worktree: &TaskWorktree) -> PortResult<Vec<String>> {
         Ok(Vec::new())
     }
+    /// Task ids other than `own` that an `AAF-Task:` line in the task's own
+    /// commits (base..HEAD) names: such a line would close that task once
+    /// this one merged (see [`super::landed`]).
+    fn foreign_task_trailers(
+        &self,
+        _worktree: &TaskWorktree,
+        _own: &str,
+    ) -> PortResult<Vec<String>> {
+        Ok(Vec::new())
+    }
     /// Lands the branch through the merge queue; `regate` judges the rebased
     /// tree.
     fn merge(

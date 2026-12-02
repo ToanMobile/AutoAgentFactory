@@ -159,24 +159,7 @@ pub fn build_bwrap_args(
         if dot_git.is_file() {
             ro.bind_with_target(&dot_git)?;
         }
-        for rel in [
-            ".autofactory/config.toml",
-            ".autofactory/memory.md",
-            ".claude/settings.json",
-            ".claude/settings.local.json",
-            ".gemini/settings.json",
-            ".gemini/trusted_hooks.json",
-            ".agents/hooks.json",
-            ".grok/config.toml",
-            ".grok/hooks",
-            ".grok/hooks-paths",
-            ".grok/rules",
-            ".grok/skills",
-            ".grok/agents",
-            ".grok/sandbox.toml",
-            ".cursor/hooks",
-            ".cursor/mcp.json",
-        ] {
+        for rel in crate::executors::sandbox::WORKTREE_READ_ONLY {
             ro.protect_existing(&wt.join(rel))?;
         }
     }

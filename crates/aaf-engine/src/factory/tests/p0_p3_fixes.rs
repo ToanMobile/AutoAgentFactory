@@ -423,3 +423,38 @@ fn p1_3_3_cross_audit_rework_prompt_includes_directive() {
     assert!(rework_prompt.contains("Cross-Audit Rework Required"));
     assert!(rework_prompt.contains("working tree is clean only because"));
 }
+
+/// R20 (live GeelyEx2 t-e609177c-s3): `test_scoped` waited for a heavy slot,
+/// was admitted late, printed build output and then hit its timeout. Most
+/// of its time went to waiting: starvation, retried, not the change.
+#[test]
+fn a_timeout_after_a_late_slot_admission_is_slot_starvation() {
+    use aaf_domain::gate::{CommandResult, GateStatus};
+
+    let tree = std::path::Path::new("/wt/t-late");
+    let mut late = super::fakes::receipt(
+        tree,
+        GateStatus::Blocked,
+        vec!["command test_scoped timed out".into()],
+    );
+    late.commands.push(CommandResult {
+        name: "test_scoped".into(),
+        command: "bash scripts/aaf_scoped_test.sh".into(),
+        exit_code: None,
+        timed_out: true,
+        duration_ms: 1_800_509,
+        log_tail:
+            "aaf slot: ./gradlew: waiting for the Gradle pool lock another build holds, 900s\n\
+                   aaf slot: ./gradlew: admitted to heavy slot 0 after 1400s\n\
+                   > Task :composeUi:testAndroidHostTest\n"
+                .into(),
+    });
+    assert!(is_transient_slot_starvation(&late));
+
+    // A command that ran almost its whole time is the change's own timeout.
+    let mut slow = late.clone();
+    slow.commands[0].log_tail = "aaf slot: ./gradlew: admitted to heavy slot 0 after 30s\n\
+                                 > Task :composeUi:testAndroidHostTest\n"
+        .into();
+    assert!(!is_transient_slot_starvation(&slow));
+}

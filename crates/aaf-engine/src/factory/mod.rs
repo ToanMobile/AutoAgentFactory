@@ -100,6 +100,7 @@ pub trait Store:
         _task_id: &str,
         _reason: &str,
         _commit: &str,
+        _head_oid: Option<&str>,
         _pr_number: Option<u64>,
         _now: i64,
     ) -> PortResult<Option<Result<crate::db::DoneOutcome, crate::db::DoneRefusal>>> {
@@ -309,16 +310,20 @@ impl Store for crate::db::Db {
         task_id: &str,
         reason: &str,
         commit: &str,
+        head_oid: Option<&str>,
         pr_number: Option<u64>,
         now: i64,
     ) -> PortResult<Option<Result<crate::db::DoneOutcome, crate::db::DoneRefusal>>> {
+        // `head_sha` (what the startup sweep removes the branch at) is the
+        // PR's head, never the base commit that carries the work.
         let opts = crate::db::DoneOptions {
             reason,
             pr_number,
-            commit_sha: Some(commit),
+            commit_sha: head_oid,
             force: false,
             by: "factory",
             source: "landed_on_base",
+            landed_commit: Some(commit),
         };
         self.complete_task_manual_atomic(task_id, &opts, now)
             .map(Some)

@@ -31,6 +31,41 @@ pub fn is_slot_no_slot_line(line: &str) -> bool {
         .is_some_and(|rest| rest.contains(": no heavy slot within "))
 }
 
+/// The seconds in `…, <N>s` or `… after <N>s` at the end of a slot line.
+fn trailing_secs(rest: &str) -> Option<u64> {
+    let head = rest
+        .split(" (runs anyway")
+        .next()
+        .unwrap_or(rest)
+        .trim_end();
+    let digits = head.strip_suffix('s')?;
+    let start = digits
+        .rfind(|c: char| !c.is_ascii_digit())
+        .map_or(0, |i| i + 1);
+    digits[start..].parse().ok()
+}
+
+/// Seconds a command spent waiting for `aaf slot` admission, from its log:
+/// every `admitted to heavy slot <n> after <N>s` line, plus the last wait
+/// line when the log ends still waiting. Only what is in `log` counts, so a
+/// truncated tail can under-count but never over-count.
+pub fn slot_wait_secs(log: &str) -> u64 {
+    let mut total = 0u64;
+    let mut trailing_wait = 0u64;
+    for line in log.lines() {
+        let Some(rest) = line.trim().strip_prefix(SLOT_LINE_PREFIX) else {
+            continue;
+        };
+        if rest.contains(": admitted to heavy slot ") {
+            total = total.saturating_add(trailing_secs(rest).unwrap_or(0));
+            trailing_wait = 0;
+        } else if is_slot_wait_line(line) {
+            trailing_wait = trailing_secs(rest).unwrap_or(trailing_wait);
+        }
+    }
+    total.saturating_add(trailing_wait)
+}
+
 /// The note the process-group killer appends when a group outlived SIGKILL.
 fn is_unkilled_group_note(line: &str) -> bool {
     line.trim()
@@ -50,6 +85,16 @@ pub fn last_command_line(log: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slot_waits_are_summed_from_admissions_and_a_trailing_wait() {
+        let log = "aaf slot: ./gradlew: waiting for the Gradle pool lock another build holds, 600s\n\
+                   aaf slot: ./gradlew: admitted to heavy slot 0 after 1100s\n\
+                   > Task :app:testDebugUnitTest\n\
+                   aaf slot: ./gradlew: waiting for CPU load 400% to drop to 300%, 50s (runs anyway after 120s)\n";
+        assert_eq!(slot_wait_secs(log), 1150);
+        assert_eq!(slot_wait_secs("> Task :app:compile\nBUILD FAILED\n"), 0);
+    }
 
     #[test]
     fn layer1_and_layer2_waits_are_wait_lines() {

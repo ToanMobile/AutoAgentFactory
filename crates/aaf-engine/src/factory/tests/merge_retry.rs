@@ -182,3 +182,17 @@ fn the_review_sweep_of_a_factory_run_performs_the_retry() {
     assert_eq!(world.state("t1"), TaskState::Done, "{summary:?}");
     assert_eq!(merge_calls(&world), 1);
 }
+
+/// R20 (live GeelyEx2 PR #510): other sessions pushed the base through every
+/// optimistic re-verification; once the base is quiet the PR merges.
+#[test]
+fn a_merge_refused_because_the_base_kept_moving_is_retried() {
+    let world = World::new();
+    review_task_blocked(&world, "t1", "base_moved", 1_000);
+    script(&world, vec![merged()]);
+    let deps = world.deps();
+
+    set_clock(&world, 1_061);
+    assert!(retry_task(&deps, &world.task("t1")).unwrap());
+    assert_eq!(world.state("t1"), TaskState::Done);
+}

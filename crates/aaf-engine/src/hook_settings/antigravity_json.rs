@@ -97,7 +97,15 @@ pub fn covering_antigravity_hooks_json(text: &str) -> Result<Registered, String>
         .ok_or_else(|| format!("no \"{ANTIGRAVITY_HOOK_SET}\".{EVENT} entry"))?;
     let mut problem = None;
     for entry in entries {
-        let matcher = entry.get("matcher").and_then(Value::as_str).unwrap_or("");
+        // R20: a matcher that is not a string is not "every tool".
+        let matcher = match entry.get("matcher") {
+            None => "",
+            Some(Value::String(m)) => m.as_str(),
+            Some(other) => {
+                problem = Some(format!("matcher {other} is not a string"));
+                continue;
+            }
+        };
         if !matches!(matcher, "" | "*" | ".*") {
             problem = Some(format!("matcher {matcher:?} does not cover every tool"));
             continue;
@@ -109,6 +117,17 @@ pub fn covering_antigravity_hooks_json(text: &str) -> Result<Registered, String>
             .flatten()
         {
             let command = hook.get("command").and_then(Value::as_str).unwrap_or("");
+            // Only what AAF writes: any other key (`timeout`, `async`,
+            // `enabled`, …) may change whether or how the hook blocks.
+            if let Some(extra) = hook
+                .as_object()
+                .and_then(|o| o.keys().find(|k| !matches!(k.as_str(), "type" | "command")))
+            {
+                problem = Some(format!(
+                    "the aaf-hook entry has an unexpected key {extra:?}"
+                ));
+                continue;
+            }
             if hook.get("type").and_then(Value::as_str) != Some("command") {
                 problem = Some("the aaf-hook entry is missing \"type\": \"command\"".into());
                 continue;
@@ -188,6 +207,7 @@ pub fn ensure_antigravity_hooks_json(
 
 /// Doctor view: `Ok(None)` when the file does not exist.
 pub fn check_antigravity_hooks_json(repo_root: &Path) -> Result<Option<Registered>, String> {
+    refuse_symlinked_hooks_json(repo_root)?;
     let path = repo_root.join(ANTIGRAVITY_HOOKS_JSON_REL);
     match fs::read_to_string(&path) {
         Ok(text) => covering_antigravity_hooks_json(&text).map(Some),

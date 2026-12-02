@@ -90,6 +90,31 @@ pub struct SandboxPaths {
 /// relative or cannot be written safely inside an SBPL string is rejected
 /// rather than dropped, because dropping a denied path would silently widen
 /// the sandbox.
+/// Files and directories of a task worktree that its agent never writes: the
+/// hook registrations AAF certifies before every start, the repository
+/// config and memory, and what other agent hosts load from the checkout.
+/// Read-only under Seatbelt (macOS) and bwrap (Linux) alike.
+pub const WORKTREE_READ_ONLY: &[&str] = &[
+    ".autofactory/config.toml",
+    ".autofactory/memory.md",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".gemini/settings.json",
+    ".gemini/trusted_hooks.json",
+    ".agents/hooks.json",
+    ".codex/hooks.json",
+    ".opencode/hooks.json",
+    ".grok/config.toml",
+    ".grok/hooks",
+    ".grok/hooks-paths",
+    ".grok/rules",
+    ".grok/skills",
+    ".grok/agents",
+    ".grok/sandbox.toml",
+    ".cursor/hooks",
+    ".cursor/mcp.json",
+];
+
 pub fn seatbelt_profile(policy: &SandboxPolicy, extra: &SandboxPaths) -> PortResult<String> {
     let policy_writable: &[String] = if policy.read_only {
         &[]
@@ -179,6 +204,13 @@ pub fn seatbelt_profile(policy: &SandboxPolicy, extra: &SandboxPaths) -> PortRes
         // hooks the agent wrote.
         let dot_git = sbpl_string(&worktree.join(".git"))?;
         profile.push_str(&format!("(deny file-write* (literal {dot_git}))\n"));
+        // R20: what AAF certifies before the next start (and what other
+        // hosts load) is read-only here as it is under bwrap; `subpath`
+        // covers a file and anything created below a directory entry.
+        for rel in WORKTREE_READ_ONLY {
+            let guarded = sbpl_string(&worktree.join(rel))?;
+            profile.push_str(&format!("(deny file-write* (subpath {guarded}))\n"));
+        }
     }
     let mut symlink_targets = BTreeSet::new();
     // Every link met on the way to a closed path, including links between
