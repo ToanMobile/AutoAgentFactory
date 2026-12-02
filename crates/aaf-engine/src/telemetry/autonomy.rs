@@ -82,11 +82,13 @@ pub(crate) fn collect_autonomy_metrics_with_done_hint(
     Ok(compute_autonomy_metrics(&done_ids, &events))
 }
 
-/// Collects autonomy and gate metrics scoped to an explicit task subset (e.g. `handover --since`).
+/// Collects autonomy and gate metrics scoped to an explicit task subset (e.g. `handover --since`);
+/// per-event counters count only events at or after `since` (see [`compute_autonomy_metrics_since`]).
 pub fn collect_autonomy_metrics_for_tasks(
     db: &Db,
     repo_root: Option<&str>,
     tasks: &[(String, TaskState)],
+    since: Option<i64>,
 ) -> PortResult<AutonomyMetrics> {
     if tasks.is_empty() {
         return Ok(AutonomyMetrics::default());
@@ -106,7 +108,7 @@ pub fn collect_autonomy_metrics_for_tasks(
                 .is_some_and(|tid| scope_ids.contains(tid))
         })
         .collect();
-    Ok(compute_autonomy_metrics(&done_ids, &events))
+    Ok(compute_autonomy_metrics_since(&done_ids, &events, since))
 }
 
 /// Pure aggregation over `done_task_ids` and `events`.
@@ -117,6 +119,21 @@ pub fn collect_autonomy_metrics_for_tasks(
 pub fn compute_autonomy_metrics(
     done_task_ids: &HashSet<String>,
     events: &[FactoryEvent],
+) -> AutonomyMetrics {
+    compute_autonomy_metrics_since(done_task_ids, events, None)
+}
+
+/// [`compute_autonomy_metrics`] for a report window starting at `since`.
+///
+/// Per-event counters (cross-audit verdicts, implementer escalations, gate
+/// durations) count only events at or after `since`. Per-task metrics (first
+/// gate, human intervention, observable done) still read the task's whole
+/// history, so a red first gate or a human step before the window is never
+/// dropped from the task's record.
+pub fn compute_autonomy_metrics_since(
+    done_task_ids: &HashSet<String>,
+    events: &[FactoryEvent],
+    since: Option<i64>,
 ) -> AutonomyMetrics {
     struct FirstGate {
         key: (bool, i64, usize),
@@ -142,9 +159,10 @@ pub fn compute_autonomy_metrics(
                 human_intervened.insert(tid);
             }
         }
+        let in_window = since.is_none_or(|since| ev.created_at >= since);
         match ev.kind {
             EventKind::GateResult => {
-                if let Some(ms) = gate_duration_ms(&ev.payload_json) {
+                if in_window && let Some(ms) = gate_duration_ms(&ev.payload_json) {
                     gate_dur_sum = gate_dur_sum.saturating_add(u128::from(ms));
                     gate_dur_count = gate_dur_count.saturating_add(1);
                 }
@@ -183,20 +201,22 @@ pub fn compute_autonomy_metrics(
                     }
                 }
             }
-            EventKind::CrossAudit => match classify_cross_audit_outcome(&ev.payload_json) {
-                AuditOutcome::Pass => {
-                    cross_audit_total = cross_audit_total.saturating_add(1);
+            EventKind::CrossAudit if in_window => {
+                match classify_cross_audit_outcome(&ev.payload_json) {
+                    AuditOutcome::Pass => {
+                        cross_audit_total = cross_audit_total.saturating_add(1);
+                    }
+                    AuditOutcome::Fail => {
+                        cross_audit_total = cross_audit_total.saturating_add(1);
+                        cross_audit_failed = cross_audit_failed.saturating_add(1);
+                    }
+                    AuditOutcome::Inconclusive => {
+                        cross_audit_inconclusive = cross_audit_inconclusive.saturating_add(1);
+                    }
+                    AuditOutcome::Skip => {}
                 }
-                AuditOutcome::Fail => {
-                    cross_audit_total = cross_audit_total.saturating_add(1);
-                    cross_audit_failed = cross_audit_failed.saturating_add(1);
-                }
-                AuditOutcome::Inconclusive => {
-                    cross_audit_inconclusive = cross_audit_inconclusive.saturating_add(1);
-                }
-                AuditOutcome::Skip => {}
-            },
-            EventKind::ImplementerEscalated => {
+            }
+            EventKind::ImplementerEscalated if in_window => {
                 implementer_escalations = implementer_escalations.saturating_add(1);
             }
             _ => {}

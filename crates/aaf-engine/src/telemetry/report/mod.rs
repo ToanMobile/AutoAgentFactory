@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    AutonomyMetrics, CostBasis, CostPolicy, TaskCounts, bump_task, compute_autonomy_metrics,
+    AutonomyMetrics, CostBasis, CostPolicy, TaskCounts, bump_task, compute_autonomy_metrics_since,
 };
 use crate::db::Db;
 
@@ -244,7 +244,7 @@ pub fn compute_report(
         estimated_cost_usd,
         cost_basis: CostBasis::from_estimate(estimated_cost_usd),
         top_blocked: top_blocked(blocked),
-        autonomy: compute_autonomy_metrics(&done_ids, &scoped_events),
+        autonomy: compute_autonomy_metrics_since(&done_ids, &scoped_events, window.since),
     }
 }
 

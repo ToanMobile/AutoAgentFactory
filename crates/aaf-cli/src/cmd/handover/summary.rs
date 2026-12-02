@@ -119,7 +119,7 @@ pub(super) fn run_digest(args: &HandoverArgs, ctx: &Ctx) -> CmdResult {
                     .push(json!({ "id": t.id, "title": t.title, "kind": kind, "reason": reason }));
             }
         }
-        autonomy = collect_autonomy_metrics_for_tasks(&db, repo.as_deref(), &window_tasks)
+        autonomy = collect_autonomy_metrics_for_tasks(&db, repo.as_deref(), &window_tasks, cutoff)
             .map_err(|e| err("autonomy", e))?;
     }
     let cost = cost_policy.estimate(
