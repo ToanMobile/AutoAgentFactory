@@ -43,16 +43,14 @@ pub(super) const MAX_AUDITOR_INCONCLUSIVE_RETRIES: usize = 2;
 /// True when a non-timed-out CLI run exited because it exhausted `--max-turns`
 /// before emitting its final JSON reply (e.g. `grok`: `Error: max turns reached`).
 pub(super) fn is_max_turns_exhausted(outcome: &AgentOutcome) -> bool {
-    if outcome.timed_out {
-        return false;
-    }
-    let matches = |s: &str| {
-        let low = s.to_ascii_lowercase();
-        low.contains("max turns reached")
-            || low.contains("maximum turns")
-            || low.contains("max_turns")
-    };
-    matches(&outcome.log_tail) || matches(&outcome.final_text)
+    !outcome.timed_out
+        && (says_max_turns_reached(&outcome.log_tail)
+            || says_max_turns_reached(&outcome.final_text))
+}
+
+fn says_max_turns_reached(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    low.contains("max turns reached") || low.contains("maximum turns") || low.contains("max_turns")
 }
 
 /// Builds a 0-tool wrap-up prompt after a read-only turn hit `--max-turns`
@@ -245,10 +243,16 @@ pub(crate) fn run_auditor_turn_with_oracle_red(
 
     let mut saw_named_blocker = false;
     let mut use_schema = true;
+    // A read-only auditor that ran out of `--max-turns` while exploring gets
+    // one 0-tool wrap-up turn (as the dual reviewer does), not a full re-audit.
+    let mut max_turns_wrap_up = !last_succeeded
+        && !any_timed_out
+        && failed_tail.as_deref().is_some_and(says_max_turns_reached);
     for _attempt in 0..MAX_AUDITOR_INCONCLUSIVE_RETRIES {
+        let wrap_up = std::mem::take(&mut max_turns_wrap_up);
         let reason = match &report.verdict {
             AuditVerdict::Inconclusive { reason }
-                if last_succeeded
+                if (last_succeeded || wrap_up)
                     && !report.diff_truncated
                     && infra.is_none()
                     && limit_hit.is_none() =>
@@ -265,7 +269,7 @@ pub(crate) fn run_auditor_turn_with_oracle_red(
         if projected.check() != BudgetCheck::Ok {
             break;
         }
-        let prior_empty = last_final_text.trim().is_empty();
+        let prior_empty = !wrap_up && last_final_text.trim().is_empty();
         if prior_empty {
             use_schema = false;
         }
@@ -273,7 +277,8 @@ pub(crate) fn run_auditor_turn_with_oracle_red(
             &last_final_text,
             cross_audit::prompt::MAX_REPAIR_PRIOR_CHARS,
         );
-        let is_pure_json_syntax_err = !prior_empty
+        let is_pure_json_syntax_err = !wrap_up
+            && !prior_empty
             && (reason.starts_with("auditor did not return a valid JSON verdict")
                 || reason.contains("multiple JSON objects")
                 || reason.contains("no JSON object"))
@@ -294,7 +299,18 @@ pub(crate) fn run_auditor_turn_with_oracle_red(
         } else {
             AUDIT_REPAIR_MAX_TURNS
         });
-        if !prior_empty {
+        if wrap_up {
+            repair_req.max_turns = Some(AUDIT_COMPACT_REPAIR_MAX_TURNS);
+            repair_req.prompt = max_turns_wrap_up_prompt(
+                "CROSS-AUDIT",
+                &cross_audit::prompt::build_scored_prompt_with_oracle_red(
+                    &prepared_input,
+                    require_scores,
+                    max_diff_bytes,
+                    behavioral_red_unproven,
+                ),
+            );
+        } else if !prior_empty {
             repair_req.prompt = if is_pure_json_syntax_err {
                 cross_audit::prompt::build_compact_single_format_repair_prompt(
                     &report.checklist,

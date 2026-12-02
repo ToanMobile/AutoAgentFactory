@@ -407,7 +407,18 @@ impl AgentRunner for AgyRunner {
         log.write_start("antigravity", self.model.as_deref());
 
         let started = std::time::Instant::now();
-        let mut outcome = self.run_once(request, &spec)?;
+        // Every exit closes the stream log with a `finish` line, an error
+        // before the CLI started included (as the Claude and generic runners do).
+        let run_once = |log: &mut super::stream_log::StreamLog| {
+            self.run_once(request, &spec).inspect_err(|err| {
+                log.write_event(
+                    "finish",
+                    Some("antigravity"),
+                    Some(&format!("error: {err}")),
+                );
+            })
+        };
+        let mut outcome = run_once(&mut log)?;
         let elapsed = started.elapsed();
         let non_json_tail = strip_ansi_and_json_object(&outcome.log_tail);
         let auth_or_none = outcome
@@ -435,7 +446,7 @@ impl AgentRunner for AgyRunner {
                     Some("antigravity"),
                     Some("oauth_refreshed_on_host"),
                 );
-                outcome = self.run_once(request, &spec)?;
+                outcome = run_once(&mut log)?;
             } else {
                 outcome.infra =
                     macos_oauth_refresh::reclassify_refreshed_keychain_failure(outcome.infra);

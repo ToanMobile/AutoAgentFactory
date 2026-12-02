@@ -488,6 +488,35 @@ fn settle_retries_transient_slot_starvation_without_rework_or_strike() {
         "a Layer-1 lock wait that timed out is slot starvation, not a code failure"
     );
 
+    // 1c. The same wait, with the process-group killer's note appended after
+    // it: the note is not what the command was doing, so it cannot hide the wait.
+    mk_task("t-layer1-note");
+    let mut rec_note = slot_wait_receipt();
+    rec_note.commands[0].log_tail =
+        "aaf slot: ./gradlew: waiting for the Gradle pool lock another build holds, 1797s\n\
+         \n[aaf] process group 4242 still had members after 5s of SIGKILL; \
+         they may still be running\n"
+            .into();
+    let res_note = settle(
+        &deps,
+        &mk_job("t-layer1-note"),
+        Judged {
+            task_id: "t-layer1-note".into(),
+            verdict: Verdict::Red(rec_note),
+            batch_group: None,
+        },
+        None,
+        &mut round,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            res_note,
+            Resolution::Retry(super::GateRetryKind::SlotStarvation { .. })
+        ),
+        "a trailing [aaf] kill note must not turn a slot wait into gate_failed"
+    );
+
     // 2. Explicit EX_TEMPFAIL (75) from `aaf slot --timeout` -> Retry (using real runner reason format!).
     mk_task("t-slot-75");
     let mut rec75 = receipt_with_durations(&[300_000]);

@@ -454,16 +454,38 @@ pub(crate) fn run_adjudicate_turn(
     );
     let schema = adjudicate_json_schema().to_string();
     let (run_id, adj) = match with_clean_tree(deps, |tree| {
-        match run_clean_turn(
+        let first = run_clean_turn(
             deps,
             target,
             &task,
             tree,
-            prompt,
+            prompt.clone(),
             schema.clone(),
             DUAL_ADJUDICATE_MAX_TURNS,
             grant,
-        )? {
+        )?;
+        // Out of `--max-turns` while exploring: one 0-tool wrap-up turn, as
+        // the reviewer turn gets, before every finding is upheld fail-closed.
+        let turn = match first {
+            Ok((_, out))
+                if !out.succeeded()
+                    && is_max_turns_exhausted(&out)
+                    && worker::ensure_budget(deps, &task.root_id)?.check() == BudgetCheck::Ok =>
+            {
+                run_clean_turn(
+                    deps,
+                    target,
+                    &task,
+                    tree,
+                    max_turns_wrap_up_prompt("ADJUDICATION", &prompt),
+                    schema.clone(),
+                    DUAL_COMPACT_REPAIR_MAX_TURNS,
+                    grant,
+                )?
+            }
+            other => other,
+        };
+        match turn {
             Ok((rid, out)) => {
                 let raw = if out.succeeded() { &out.final_text } else { "" };
                 let mut res = evaluate_adjudication(raw, findings, &diff, &job.worktree.path);

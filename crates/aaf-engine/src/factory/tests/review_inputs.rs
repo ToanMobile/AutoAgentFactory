@@ -14,7 +14,7 @@ use super::fakes_git::worktree;
 use super::world::World;
 use crate::factory::Grant;
 use crate::factory::dual_audit::{
-    PartialTurnResult, ReviewInputs, dual_mech_score_with, run_reviewer_turn,
+    PartialTurnResult, ReviewInputs, dual_mech_score_with, run_adjudicate_turn, run_reviewer_turn,
 };
 use crate::factory::stage_router::StageTarget;
 use crate::factory::worker::GateJob;
@@ -297,4 +297,42 @@ fn non_max_turns_reviewer_failure_reports_zero_effective_score_and_tail() {
         }
         _ => panic!("expected Completed(INCONCLUSIVE)"),
     }
+}
+
+/// R18: the Cross-Adjudication turn hit `--max-turns` while exploring and
+/// returned nothing, so every finding was upheld fail-closed. Like the
+/// reviewer turn, it now gets one 0-tool wrap-up turn to give its verdict.
+#[test]
+fn adjudication_max_turns_exhaustion_gets_one_zero_tool_wrap_up_turn() {
+    use aaf_domain::pipeline::{IssueSeverity, ReviewIssue};
+    let world = World::new();
+    world.add("t1");
+    world.runner.0.lock().unwrap().audit_outcome =
+        Some(super::fakes::failed_outcome("Error: max turns reached"));
+    let issue = ReviewIssue {
+        id: "ISSUE-1".to_string(),
+        severity: IssueSeverity::P1,
+        category: "correctness".to_string(),
+        location: "src/lib.rs:1".to_string(),
+        description: "off by one".to_string(),
+        proposed_fix: String::new(),
+    };
+    let deps = world.deps();
+    let grant = Grant::new(None, None);
+    // What it does with the verdict next (a task state move) is not this
+    // test's business; the turns it ran are.
+    let _ = run_adjudicate_turn(
+        &deps,
+        &target(&world),
+        &job(),
+        &clear_receipt(),
+        "",
+        &[issue],
+        &[],
+        &grant,
+    );
+    let reqs = world.runner.0.lock().unwrap().requests.clone();
+    assert!(reqs.len() >= 2, "one wrap-up turn after max turns");
+    assert!(reqs[1].prompt.contains("0 Read/Grep/Glob/Bash calls"));
+    assert_eq!(reqs[1].max_turns, Some(3));
 }

@@ -496,3 +496,33 @@ fn plan_job_execute_runner_drains_error_tokens_without_reclassifying() {
     let budget = world.db.get_budget(&task.root_id).unwrap();
     assert_eq!(budget.tokens_used, 40);
 }
+
+/// R18: the single cross-auditor hit `--max-turns` while exploring and
+/// returned no verdict. Like the dual reviewer, it gets one 0-tool wrap-up
+/// turn instead of leaving an INCONCLUSIVE audit behind.
+#[test]
+fn a_single_auditor_that_hits_max_turns_gets_one_zero_tool_wrap_up_turn() {
+    let world = World::new();
+    world.add("t1");
+    world
+        .gate
+        .state
+        .lock()
+        .unwrap()
+        .locked
+        .insert("t1".to_string(), "lockfp1".to_string());
+    world.runner.0.lock().unwrap().audit_outcome = Some(failed_outcome("Error: max turns reached"));
+
+    let summary = world.once();
+
+    let reqs = world.runner.0.lock().unwrap().requests.clone();
+    assert_eq!(world.runner.count(&RunKind::Audit), 2);
+    let wrap = reqs.last().unwrap();
+    assert!(
+        wrap.prompt.contains("0 Read/Grep/Glob/Bash calls"),
+        "{}",
+        wrap.prompt
+    );
+    assert_eq!(wrap.max_turns, Some(3));
+    assert_eq!(summary.review, vec!["t1"]);
+}

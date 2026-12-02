@@ -17,8 +17,9 @@ use aaf_engine::git::MergeStrategy;
 use aaf_engine::handover::build_handover_from_parts;
 use aaf_engine::pr_ops::{PrMergeOutcome, PrMergeRequest, merge_pr};
 use aaf_engine::proof::{
-    HOST_PROOF_FLOWS_DEVICE, HOST_PROOF_FLOWS_TOOL, ProofInput, load_base_flows, record_proof,
-    run_flows_and_record_proof_with_env, run_single_flow_with_timeout, show_proof, verify_proof,
+    HOST_PROOF_FLOWS_DEVICE, HOST_PROOF_FLOWS_TOOL, ProofInput, is_proof_slot_starvation_reason,
+    load_base_flows, record_proof, run_flows_and_record_proof_with_env,
+    run_single_flow_with_timeout, show_proof, verify_proof,
 };
 use proof_flows_helpers::{
     FakeGh, FixedClock, base_gate_cfg, calm_machine, git, init_base_repo, new_ws, pass_script,
@@ -578,4 +579,61 @@ fn timeout_preserves_scrubbed_output_tail_and_rejects_forged_slot() {
     assert!(err.contains("waiting for a heavy slot"), "{err}");
     assert!(err.contains("GRADLE_USER_HOME=/cache/gradle-home"), "{err}");
     assert!(err.contains("SLOT=unset"), "forged slot stripped: {err}");
+}
+
+/// Runs a one-flow proof whose script is `script` with a 1 s timeout and
+/// returns the receipt reason the gate would record for its failure.
+fn flow_failure_reason(script: &str) -> String {
+    let (_tmp, root) = new_ws();
+    let (repo, data) = (root.join("repo"), root.join("data"));
+    fs::create_dir_all(&data).unwrap();
+    let base_sha = init_base_repo(
+        &repo,
+        "[proof]\nrequired = true\n[[proof.flows]]\nname = \"queued\"\nscript = \"scripts/q.sh\"\n",
+        &[("scripts/q.sh", script)],
+    );
+    let flows = load_base_flows(&repo, &base_sha).unwrap();
+    let err = run_single_flow_with_timeout(
+        &repo,
+        &data,
+        &base_sha,
+        &ProofConfig::default(),
+        &flows[0],
+        &[],
+        Duration::from_secs(1),
+        &|k| std::env::var(k).ok(),
+    )
+    .unwrap_err();
+    format!("proof required: {err}")
+}
+
+/// A flow whose nested `aaf slot` spent its whole timeout behind a Layer-1
+/// correctness lock (b151 prints that wait every 10 s) is slot starvation,
+/// as it already was for a heavy-slot wait; a flow that only queued for a
+/// moment and then failed or hung on its own is not.
+#[test]
+fn a_flow_timed_out_behind_a_layer1_lock_is_slot_starvation() {
+    let wait = format!(
+        "aaf slot: ./gradlew: waiting for the Gradle pool{}3s",
+        aaf_engine::throttle::CORRECTNESS_LOCK_WAIT_MARKER
+    );
+    let starved = flow_failure_reason(&format!("echo \"{wait}\" >&2\nsleep 10\n"));
+    assert!(starved.contains("timed out after 1s:"), "{starved}");
+    assert!(is_proof_slot_starvation_reason(&starved), "{starved}");
+
+    let failed_after_wait = flow_failure_reason(&format!(
+        "echo \"{wait}\" >&2\necho 'BUILD FAILED' >&2\nexit 1\n"
+    ));
+    assert!(
+        !is_proof_slot_starvation_reason(&failed_after_wait),
+        "{failed_after_wait}"
+    );
+
+    let hung_after_wait = flow_failure_reason(&format!(
+        "echo \"{wait}\" >&2\necho 'app started' >&2\nsleep 10\n"
+    ));
+    assert!(
+        !is_proof_slot_starvation_reason(&hung_after_wait),
+        "{hung_after_wait}"
+    );
 }
