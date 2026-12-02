@@ -90,6 +90,8 @@ fn is_slot_wait_line(line: &str) -> bool {
         return false;
     };
     rest.contains(": waiting for a heavy slot (")
+        || (rest.contains(": waiting for the ")
+            && rest.contains(crate::throttle::CORRECTNESS_LOCK_WAIT_MARKER))
         || rest.contains(": waiting for memory pressure to ease (")
         || rest.contains(": waiting for CPU load ")
         || rest.contains(": waiting for CPU busy ")

@@ -85,6 +85,8 @@ pub enum Progress<'a> {
     },
     /// Waiting for a Layer-1 correctness lock (the Unity pool, the Gradle
     /// pool or the checkout's own build lock) that another build holds.
+    /// Rendered with [`CORRECTNESS_LOCK_WAIT_MARKER`], which the gate's
+    /// slot-starvation classifier matches.
     WaitingForCorrectnessLock {
         label: &'a str,
         lock: &'static str,
@@ -123,6 +125,12 @@ pub enum Progress<'a> {
         pgid: u32,
     },
 }
+
+/// The text a [`Progress::WaitingForCorrectnessLock`] line carries between
+/// the lock's name and the seconds waited (`"<label>: waiting for the <lock>
+/// lock another build holds, <secs>s"`). Shared by the renderer and the
+/// gate's slot-starvation classifier so the two cannot drift apart.
+pub const CORRECTNESS_LOCK_WAIT_MARKER: &str = " lock another build holds, ";
 
 /// One heavy command to run.
 #[derive(Debug, Clone)]
