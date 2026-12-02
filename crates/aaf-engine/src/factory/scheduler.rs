@@ -7,6 +7,7 @@ mod dispatch;
 pub(super) mod dual_coord;
 mod gate_retry;
 mod halt;
+mod merge_retry_job;
 mod outcome;
 pub(super) mod plan_coord;
 
@@ -57,6 +58,8 @@ enum Msg {
     Worker(WorkerLane, Outcome),
     /// A turn of the adopt lane: its own message, never an `Outcome`.
     Adopt(AdoptDone),
+    /// Due PR merge retries, run off the scheduler thread.
+    MergeRetry(merge_retry_job::MergeRetryDone),
     Gate(GateJob, Result<Resolution, String>),
 }
 
@@ -153,6 +156,10 @@ pub(super) struct LoopState {
     pub(super) aux_active: usize,
     /// A lane turn is running (`aux_active` counts it too).
     pub(super) adopt_active: bool,
+    /// Merge retries are running on their own thread (`aux_active` too).
+    pub(super) merge_retry_active: bool,
+    pub(super) last_merge_retry: Option<Instant>,
+    pub(super) last_merge_retry_now: Option<i64>,
     pub(super) in_flight_tasks: HashMap<String, usize>,
     in_gate: usize,
     pub(super) started: HashSet<String>,
@@ -283,12 +290,9 @@ impl<'a> Scheduler<'a> {
                 // Before anything is started: work a chat session merged
                 // meanwhile must not be picked up again.
                 self.maybe_sweep_landed()?;
-                // Plan v2 item 7: due merge retries and merged PRs are swept
-                // while other tasks work too, not only once the loop is idle
-                // (a due merge retry otherwise waited out every long job).
-                if self.mode == Mode::Auto {
-                    self.maybe_sweep_review(&mut false)?;
-                }
+                // Plan v2 item 7: due merge retries run while other tasks
+                // work too, on their own thread (b168).
+                self.start_merge_retry_job(scope);
                 self.start_jobs(scope)?;
                 self.start_adopt_job(scope, hooks.reap)?;
             }
@@ -336,6 +340,9 @@ impl<'a> Scheduler<'a> {
                     }
                     Some(Msg::Adopt(done)) => {
                         self.finish_adopt_job(done);
+                    }
+                    Some(Msg::MergeRetry(done)) => {
+                        self.finish_merge_retry_job(done);
                     }
                     Some(Msg::Gate(job, resolution)) => {
                         if matches!(resolution, Ok(Resolution::Settled(_))) {

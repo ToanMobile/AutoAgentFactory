@@ -270,6 +270,10 @@ pub(crate) fn retry_task(deps: &Deps, task: &Task) -> PortResult<bool> {
 impl Scheduler<'_> {
     /// Retries merges of Review tasks blocked only by time; see [`retry_task`].
     pub(super) fn sweep_merge_retry(&mut self) -> PortResult<()> {
+        // The busy loop's own retry thread is at it (b168): never twice.
+        if self.state.merge_retry_active {
+            return Ok(());
+        }
         let repo = Some(self.deps.settings.repo_root.as_str());
         let review = self.deps.store.list_tasks(repo, Some(TaskState::Review))?;
         for task in review {
