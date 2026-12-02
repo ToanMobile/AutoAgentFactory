@@ -446,9 +446,20 @@ pub fn run_single_flow_with_timeout(
         true,
         &mut supervisor,
     );
-    supervisor.finish();
+    let slot = supervisor.finish();
     let done = done?;
     let duration_ms = u64::try_from(done.duration.as_millis()).unwrap_or(u64::MAX);
+    // b168 (blind review P2-3): only the host says the build never got its
+    // slot: still awaited at the kill, or a slot exit after a wait it saw.
+    let gave_up = matches!(
+        done.exit_code,
+        Some(aaf_domain::proof::PROOF_SLOT_BUSY_EXIT_CODE | SLOT_GAVE_UP_EXIT)
+    ) && slot.waited >= std::time::Duration::from_secs(1);
+    let never_granted = if (done.timed_out && slot.waiting_at_kill) || gave_up {
+        format!("{}: ", aaf_domain::proof::PROOF_SLOT_NEVER_GRANTED)
+    } else {
+        String::new()
+    };
     if done.timed_out {
         let raw_tail = String::from_utf8_lossy(&done.output);
         let scrubbed = format_flow_failure_tail(
@@ -461,7 +472,7 @@ pub fn run_single_flow_with_timeout(
             format!(": {scrubbed}")
         };
         return Err(ProofError::Invalid(format!(
-            "proof flow {} failed: timed out after {}s{detail}",
+            "proof flow {} failed: {never_granted}timed out after {}s{detail}",
             flow.name,
             timeout.as_secs()
         )));
@@ -477,6 +488,12 @@ pub fn run_single_flow_with_timeout(
         } else {
             format!(": {scrubbed}")
         };
+        if !never_granted.is_empty() {
+            return Err(ProofError::Invalid(format!(
+                "proof flow {} failed: {never_granted}exit {:?}{detail}",
+                flow.name, done.exit_code
+            )));
+        }
         return Err(ProofError::Invalid(format!(
             "proof flow {} failed (exit {:?}){detail}",
             flow.name, done.exit_code
@@ -495,6 +512,9 @@ pub fn run_single_flow_with_timeout(
     };
     Ok((result, image))
 }
+
+/// `aaf slot` gave up waiting for a heavy slot.
+const SLOT_GAVE_UP_EXIT: i32 = 75;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_flows_and_record_proof(

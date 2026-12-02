@@ -231,11 +231,20 @@ fn p0_1_4_same_root_dedups_and_repo_freeze_is_isolated() {
 fn p0_1_5_proof_slot_starvation_retries_and_device_errors_classify_unavailable() {
     let mut slot_rec = sample_receipt("fp1", "cfg1");
     slot_rec.status = GateStatus::Blocked;
-    slot_rec.reasons = vec![
-        "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(76)): proof: aaf slot busy (no heavy slot within 240s)".into(),
-    ];
+    // b168 (blind review P2-3): the host's marker, written when it saw the
+    // flow's `aaf slot` give up after a measured wait.
+    slot_rec.reasons = vec![format!(
+        "proof required: proof verification failed: proof flow emulator-smoke failed: {}: exit Some(76): proof: aaf slot busy (no heavy slot within 240s)",
+        aaf_domain::proof::PROOF_SLOT_NEVER_GRANTED
+    )];
     assert!(is_transient_slot_starvation(&slot_rec));
     assert_eq!(classify_proof_env_block(&slot_rec.reasons), None);
+    // The same exit and line from the flow alone prove nothing.
+    let mut printed = slot_rec.clone();
+    printed.reasons = vec![
+        "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(76)): proof: aaf slot busy (no heavy slot within 240s)".into(),
+    ];
+    assert!(!is_transient_slot_starvation(&printed));
 
     let shared_uid = vec![
         "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(75)): proof: INSTALL_FAILED_SHARED_USER_INCOMPATIBLE on emulator-5554".into(),

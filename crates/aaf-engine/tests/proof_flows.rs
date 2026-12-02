@@ -607,19 +607,19 @@ fn flow_failure_reason(script: &str) -> String {
     format!("proof required: {err}")
 }
 
-/// A flow whose nested `aaf slot` spent its whole timeout behind a Layer-1
-/// correctness lock (b151 prints that wait every 10 s) is slot starvation,
-/// as it already was for a heavy-slot wait; a flow that only queued for a
-/// moment and then failed or hung on its own is not.
+/// b168 (blind review P2-3): slot lines a flow prints are the repository's
+/// output, not the host's observation, so a flow that prints a wait line and
+/// then times out, fails or hangs is never slot starvation (only the host's
+/// `PROOF_SLOT_NEVER_GRANTED` marker is).
 #[test]
-fn a_flow_timed_out_behind_a_layer1_lock_is_slot_starvation() {
+fn slot_lines_a_flow_prints_are_never_slot_starvation() {
     let wait = format!(
         "aaf slot: ./gradlew: waiting for the Gradle pool{}3s",
         aaf_engine::throttle::CORRECTNESS_LOCK_WAIT_MARKER
     );
-    let starved = flow_failure_reason(&format!("echo \"{wait}\" >&2\nsleep 10\n"));
-    assert!(starved.contains("timed out after 1s:"), "{starved}");
-    assert!(is_proof_slot_starvation_reason(&starved), "{starved}");
+    let printed = flow_failure_reason(&format!("echo \"{wait}\" >&2\nsleep 10\n"));
+    assert!(printed.contains("timed out after 1s:"), "{printed}");
+    assert!(!is_proof_slot_starvation_reason(&printed), "{printed}");
 
     let failed_after_wait = flow_failure_reason(&format!(
         "echo \"{wait}\" >&2\necho 'BUILD FAILED' >&2\nexit 1\n"
