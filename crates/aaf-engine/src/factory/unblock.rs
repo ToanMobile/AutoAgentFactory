@@ -447,13 +447,15 @@ fn extract_plan_paths(plan: &SubtaskPlan) -> Vec<String> {
     paths
 }
 
-fn plans_share_files(parent: &Task, per_plan_paths: &[Vec<String>]) -> bool {
+fn plans_share_files(per_plan_paths: &[Vec<String>]) -> bool {
     if per_plan_paths.len() < 2 {
         return false;
     }
-    // Only fall back to sequential chaining on a scoped parent if at least one
-    // subtask lacks distinct file paths; otherwise compare extracted paths.
-    if !parent.scope_paths.is_empty() && per_plan_paths.iter().any(Vec::is_empty) {
+    // Plan v2 item 4: a subtask that names no file of its own cannot be
+    // shown independent of its siblings (live GeelyEx2 t-505acc09-s2 named
+    // only a directory, under an unscoped parent, and ran before the
+    // subtask it builds on), so the split runs in order.
+    if per_plan_paths.iter().any(Vec::is_empty) {
         return true;
     }
     for i in 0..per_plan_paths.len() {
@@ -464,6 +466,33 @@ fn plans_share_files(parent: &Task, per_plan_paths: &[Vec<String>]) -> bool {
         }
     }
     false
+}
+
+/// File stems too common to say which file a plan means.
+const GENERIC_STEMS: [&str; 8] = [
+    "README", "config", "common", "helpers", "module", "models", "Readme", "readme",
+];
+
+/// Plan v2 item 4: `plan` names a file an earlier plan of the same split
+/// edits, by its stem as a whole word (`VoiceRoutingLogic.ngheBoMaSapMo`
+/// names `app/voice/VoiceRoutingLogic.kt`): it builds on that subtask.
+fn names_earlier_file(plan: &SubtaskPlan, earlier: &[Vec<String>]) -> bool {
+    let text = format!(
+        "{} {} {}",
+        plan.title,
+        plan.description,
+        plan.acceptance.join(" ")
+    );
+    let words: std::collections::HashSet<&str> = text
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    earlier
+        .iter()
+        .flatten()
+        .filter_map(|p| std::path::Path::new(p).file_stem()?.to_str())
+        .filter(|stem| stem.len() >= 6 && !GENERIC_STEMS.contains(stem))
+        .any(|stem| words.contains(stem))
 }
 
 fn can_narrow_subtask_scopes(
@@ -495,7 +524,7 @@ fn spawn_subtasks(
 ) -> PortResult<()> {
     let existing = deps.store.children_of(&parent.id)?.len();
     let per_plan_paths: Vec<Vec<String>> = plans.iter().map(extract_plan_paths).collect();
-    let chain_sequentially = plans_share_files(parent, &per_plan_paths);
+    let chain_sequentially = plans_share_files(&per_plan_paths);
     let can_narrow_scopes = can_narrow_subtask_scopes(parent, &per_plan_paths, chain_sequentially);
     let mut children = Vec::with_capacity(plans.len());
     let mut dep_edges = Vec::new();
@@ -508,7 +537,9 @@ fn spawn_subtasks(
             // The parent id left no room for a suffix.
             id = format!("s-{}", unique_id());
         }
-        let after_previous = chain_sequentially || plan.depends_on_previous;
+        let after_previous = chain_sequentially
+            || plan.depends_on_previous
+            || names_earlier_file(&plan, &per_plan_paths[..index]);
         let spec = ImmutableSpec {
             description: plan.description,
             acceptance: plan.acceptance,
@@ -696,14 +727,14 @@ mod tests {
             sub("Fix beta", "Update `src/beta.rs` tests"),
         ];
         let disjoint_paths: Vec<Vec<String>> = disjoint.iter().map(extract_plan_paths).collect();
-        assert!(!plans_share_files(&parent, &disjoint_paths));
+        assert!(!plans_share_files(&disjoint_paths));
 
         let overlapping = [
             sub("Fix alpha", "Edit `src/shared/a.rs` cleanly"),
             sub("Fix dir", "Update `src/shared/a.rs` tests"),
         ];
         let overlap_paths: Vec<Vec<String>> = overlapping.iter().map(extract_plan_paths).collect();
-        assert!(plans_share_files(&parent, &overlap_paths));
+        assert!(plans_share_files(&overlap_paths));
 
         let unscoped_child = [
             sub("Fix alpha", "Edit `src/alpha.rs` cleanly"),
@@ -711,7 +742,45 @@ mod tests {
         ];
         let unscoped_paths: Vec<Vec<String>> =
             unscoped_child.iter().map(extract_plan_paths).collect();
-        assert!(plans_share_files(&parent, &unscoped_paths));
+        assert!(plans_share_files(&unscoped_paths));
+    }
+
+    /// Plan v2 item 4 (live GeelyEx2 t-505acc09-s2): a subtask that names no
+    /// file of its own cannot be shown independent, scoped parent or not, so
+    /// it runs after the one before it.
+    #[test]
+    fn a_split_with_a_pathless_subtask_runs_in_order_under_an_unscoped_parent() {
+        let paths: Vec<Vec<String>> = [
+            sub("Fix alpha", "Edit `src/alpha.rs` cleanly"),
+            sub("Wire it", "Wire the rule into the session in src/voice/"),
+        ]
+        .iter()
+        .map(extract_plan_paths)
+        .collect();
+        assert!(plans_share_files(&paths));
+    }
+
+    /// A later subtask that names a file an earlier one edits (by its stem,
+    /// as `VoiceRoutingLogic.ngheBoMaSapMo` names `VoiceRoutingLogic.kt`)
+    /// builds on it, even with disjoint files.
+    #[test]
+    fn a_subtask_naming_an_earlier_subtasks_file_depends_on_it() {
+        let plans = [
+            sub(
+                "Rule",
+                "Add `ngheBoMaSapMo` to `app/voice/VoiceRoutingLogic.kt`",
+            ),
+            sub(
+                "Wire",
+                "Call `VoiceRoutingLogic.ngheBoMaSapMo` from `app/voice/VoiceSession.kt`",
+            ),
+            sub("Docs", "Write `docs/audits/477.md`"),
+        ];
+        let paths: Vec<Vec<String>> = plans.iter().map(extract_plan_paths).collect();
+        assert!(!plans_share_files(&paths));
+        assert!(!names_earlier_file(&plans[0], &paths[..0]));
+        assert!(names_earlier_file(&plans[1], &paths[..1]));
+        assert!(!names_earlier_file(&plans[2], &paths[..2]));
     }
 
     #[test]
@@ -744,7 +813,7 @@ mod tests {
         .iter()
         .map(extract_plan_paths)
         .collect();
-        assert!(!plans_share_files(&parent, &outside_paths));
+        assert!(!plans_share_files(&outside_paths));
         assert!(!can_narrow_subtask_scopes(&parent, &outside_paths, false));
 
         // Strictly inside `src`: narrowing is permitted.
@@ -755,7 +824,7 @@ mod tests {
         .iter()
         .map(extract_plan_paths)
         .collect();
-        assert!(!plans_share_files(&parent, &inside_paths));
+        assert!(!plans_share_files(&inside_paths));
         assert!(can_narrow_subtask_scopes(&parent, &inside_paths, false));
     }
 
