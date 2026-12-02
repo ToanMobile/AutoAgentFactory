@@ -557,3 +557,47 @@ fn a_gate_after_a_refused_conflicting_merge_rebases_even_without_the_move_event_
     );
     assert_eq!(world.state("t1"), TaskState::Done);
 }
+
+/// R23 (agy P2): a head-locked task sent back by a conflicting retry was
+/// checked for its head lock (and sent to a head-lock audit) on its stale
+/// tree before the rebase the retry asked for; the rebase comes first.
+#[test]
+fn a_head_locked_conflicting_retry_is_rebased_before_its_head_lock_is_judged() {
+    let mut world = World::new();
+    world.repo.run.land = LandMode::PrMerge;
+    world.add("t1");
+    {
+        let mut git = world.git.0.lock().unwrap();
+        git.pr = Some(PrOutcome::Opened { url: URL.into() });
+        git.merge_pr_script = vec![blocked("base_moved")].into();
+    }
+    world.once();
+    assert_eq!(world.state("t1"), TaskState::Review);
+    let now = world.clock.0.load(Ordering::SeqCst);
+    let refused = aaf_domain::event::FactoryEvent::new(
+        EventKind::MergeResult,
+        json!({"merged": false, "kind": "pr_merge", "code": "merge_conflict", "url": URL, "head_sha": "abc123"})
+            .to_string(),
+        now,
+    )
+    .for_task("t1");
+    world.db.emit(&refused).unwrap();
+    world
+        .db
+        .set_state("t1", TaskState::Gating, None, now)
+        .unwrap();
+    {
+        let mut gate = world.gate.state.lock().unwrap();
+        gate.locked.insert("t1".to_string(), "lockfp1".to_string());
+        gate.head_lock_seen_ops.clear();
+    }
+    script(&world, vec![merged()]);
+    let before = world.git.0.lock().unwrap().ops.len();
+    world.once();
+    let seen = world.gate.state.lock().unwrap().head_lock_seen_ops.clone();
+    let first = seen.first().expect("the head lock was judged");
+    assert!(
+        first[before..].contains(&"rebase"),
+        "head lock judged before the rebase: {seen:?}"
+    );
+}

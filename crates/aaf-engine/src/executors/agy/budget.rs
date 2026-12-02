@@ -16,9 +16,10 @@ pub(crate) const AGY_NO_TOOLS_SETTINGS: &str = r#"{"permissions":{"deny":["read_
 /// The wrap-up turn's prompt; the output format is the original request's.
 pub(crate) fn wrap_up_prompt(cap: u32) -> String {
     format!(
-        "Your tool budget ({cap} tool calls) is spent and every tool is now denied. Do not call \
-         any tool. Give your final answer now from what you have already read, in exactly the \
-         output format the task asked for."
+        "Your tool budget ({cap} tool calls) is spent and every tool is now denied; subagents \
+         cannot report back in this run. Do not call any tool or subagent. Give your final \
+         answer now from what you have already read, in exactly the output format the task \
+         asked for."
     )
 }
 
@@ -98,7 +99,17 @@ impl StreamWatch {
             self.tokens_in = self.tokens_in.saturating_add(n("input_tokens"));
             self.tokens_out = self.tokens_out.saturating_add(n("output_tokens"));
         }
-        if step["step_type"].as_str() != Some("tool") || self.over_budget {
+        if self.over_budget {
+            return false;
+        }
+        // A subagent's own steps never reach this stream, and in print mode
+        // the run returns right after launching it with a "waiting for the
+        // subagent" non-answer (verified live): stop at the launch.
+        if step["step_type"].as_str() == Some("subagent") {
+            self.over_budget = true;
+            return true;
+        }
+        if step["step_type"].as_str() != Some("tool") {
             return false;
         }
         let Some(index) = step["step_index"].as_u64() else {
@@ -184,6 +195,15 @@ mod tests {
         assert!(!w.feed(&tool(3, "ACTIVE")), "1 and 2 still running");
         assert!(!w.feed(&tool(1, "DONE")));
         assert!(w.feed(&tool(2, "DONE")), "budget spent and read");
+        assert!(w.over_budget);
+    }
+
+    #[test]
+    fn a_subagent_launch_stops_the_run_at_once() {
+        let mut w = StreamWatch::new(10);
+        assert!(w.feed(
+            r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"subagent","tool_name":"invoke_subagent"}}"#
+        ));
         assert!(w.over_budget);
     }
 

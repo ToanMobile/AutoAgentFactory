@@ -251,3 +251,70 @@ fn a_wrap_up_that_tries_a_denied_tool_once_still_answers() {
     assert_eq!(out.final_text, "from what I read");
     assert_eq!(out.tokens_in, 900);
 }
+
+/// R23 (agy P2): a resumed turn does not replay earlier steps, so when the
+/// wrap-up ends without a `result` its finished steps are new usage on top
+/// of the stopped run's, not an alternative to it.
+#[cfg(unix)]
+#[test]
+fn a_wrap_up_without_a_result_adds_its_usage_to_the_stopped_run() {
+    use aaf_domain::ports::AgentRunner;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut body = String::from("case \"$*\" in *--conversation*)\n");
+    body.push_str(r#"  printf '%s\n' '{"event":"step_update","step_update":{"step_index":7,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":300,"output_tokens":4}}}'
+"#);
+    body.push_str("  exit 1;;\nesac\n");
+    body.push_str(INIT);
+    body.push_str(r#"printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":100,"output_tokens":5}}}'
+"#);
+    for i in 2..5 {
+        body.push_str(&tool_line(i, "ACTIVE"));
+        body.push_str(&tool_line(i, "DONE"));
+    }
+    body.push_str("sleep 30\n");
+    let script = script_in(tmp.path(), &body);
+    let mut req = request(Some(1), true);
+    req.cwd = tmp.path().to_string_lossy().into_owned();
+    req.sandbox.enabled = false;
+    let out = AgyRunner::new(script.to_string_lossy(), ExecEnv::default())
+        .run(&req)
+        .unwrap();
+    assert!(!out.succeeded(), "{out:?}");
+    assert_eq!((out.tokens_in, out.tokens_out), (400, 9), "{out:?}");
+}
+
+/// Live probe (b175 follow-up): `invoke_subagent` streams as a `subagent`
+/// step, not a `tool` step, and in print mode the run returns right after
+/// launching it with a "waiting for the subagent" non-answer. A read-only
+/// capped run is stopped at the launch and wrapped up instead.
+#[cfg(unix)]
+#[test]
+fn a_read_only_run_that_launches_a_subagent_is_stopped_and_wrapped_up() {
+    use aaf_domain::ports::AgentRunner;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut body = String::from("case \"$*\" in *--conversation*)\n");
+    body.push_str(r#"  printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"answered myself","usage":{"input_tokens":50,"output_tokens":2}}}'
+"#);
+    body.push_str("  exit 0;;\nesac\n");
+    body.push_str(INIT);
+    body.push_str(r#"printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"subagent","tool_name":"invoke_subagent"}}'
+"#);
+    body.push_str("sleep 1\n");
+    body.push_str(r#"printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Launched a subagent. Waiting for it.","usage":{"input_tokens":40,"output_tokens":1}}}'
+"#);
+    let script = script_in(tmp.path(), &body);
+    let mut req = request(Some(10), true);
+    req.cwd = tmp.path().to_string_lossy().into_owned();
+    req.sandbox.enabled = false;
+    let out = AgyRunner::new(script.to_string_lossy(), ExecEnv::default())
+        .run(&req)
+        .unwrap();
+    assert!(out.succeeded(), "{out:?}");
+    assert_eq!(out.final_text, "answered myself", "{out:?}");
+}
+
+#[test]
+fn the_read_only_prompt_says_subagents_never_report_back() {
+    let prompt = prompt_arg(Some(14));
+    assert!(prompt.contains("subagent"), "{prompt}");
+}
