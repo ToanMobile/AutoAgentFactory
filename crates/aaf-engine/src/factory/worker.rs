@@ -396,7 +396,7 @@ fn agent(
             PLAN_EXECUTOR | AUDIT_EXECUTOR | PROPOSER_EXECUTOR
         )
     });
-    let mut skip_rebase = false;
+    let mut skip_rebase = guards::has_pending_merge_conflict_retry(&task);
     if has_impl_runs || deps.git.is_dirty(&worktree)? {
         match commit_earlier_attempt(deps, &task, &worktree)? {
             super::audit_turn::EarlierAttempt::Proceed => {}

@@ -370,7 +370,7 @@ fn plan_debate_scheduler_enforces_stage_max_turns_and_repair_prior() {
     let chal_reqs = chal.reqs();
     assert_eq!(
         chal_reqs.iter().map(|r| r.max_turns).collect::<Vec<_>>(),
-        vec![Some(16), Some(10)]
+        vec![Some(24), Some(14)]
     );
     assert!(chal_reqs[0].prompt.contains(plan_critique_json_schema()));
     assert!(chal_reqs[1].prompt.contains("DELTA RE-VERIFICATION"));
@@ -516,14 +516,14 @@ fn dual_review_scheduler_enforces_max_turns_and_preserves_tail_scores_on_repair(
     let a_reqs = rev_a.reqs();
     assert_eq!(
         a_reqs.iter().map(|r| r.max_turns).collect::<Vec<_>>(),
-        vec![Some(16), Some(8)]
+        vec![Some(24), Some(8)]
     );
     assert!(a_reqs[1].prompt.contains("...[middle omitted]..."));
     assert!(a_reqs[1].prompt.contains("G7_TAIL_PRESERVED"));
     let b_reqs = rev_b.reqs();
     assert_eq!(
         b_reqs.iter().map(|r| r.max_turns).collect::<Vec<_>>(),
-        vec![Some(16)]
+        vec![Some(24)]
     );
 }
 

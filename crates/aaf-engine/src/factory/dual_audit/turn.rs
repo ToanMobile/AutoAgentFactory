@@ -29,7 +29,8 @@ use crate::cross_audit::prompt::{
 };
 use crate::factory::audit_backend::handle_audit_limit;
 use crate::factory::audit_turn::{
-    infra_next_with, short_circuit_audit_reason_with_limit, with_clean_tree,
+    infra_next_with, is_max_turns_exhausted, max_turns_wrap_up_prompt,
+    short_circuit_audit_reason_with_limit, with_clean_tree,
 };
 use crate::factory::plan_job;
 use crate::factory::ports::Grant;
@@ -39,8 +40,8 @@ use crate::factory::worker::{self, GateJob, Next};
 use crate::factory::{Deps, unblock};
 use crate::git::TaskWorktree;
 
-const DUAL_REVIEW_MAX_TURNS: u32 = 16;
-const DUAL_REVIEW_TIER_S_MAX_TURNS: u32 = 8;
+const DUAL_REVIEW_MAX_TURNS: u32 = 24;
+const DUAL_REVIEW_TIER_S_MAX_TURNS: u32 = 12;
 const DUAL_REPAIR_MAX_TURNS: u32 = 8;
 const DUAL_COMPACT_REPAIR_MAX_TURNS: u32 = 3;
 const DUAL_ADJUDICATE_MAX_TURNS: u32 = 12;
@@ -191,7 +192,11 @@ fn make_partial_record(
         p2: cnt(IssueSeverity::P2),
         mechanical_score: mech,
         llm_average,
-        effective_score: llm_average.map_or(mech, |a| mech.min(a)),
+        effective_score: if persist {
+            llm_average.map_or(mech, |a| mech.min(a))
+        } else {
+            0
+        },
         scores,
         issues,
         created_at: now,
@@ -295,12 +300,28 @@ pub(crate) fn run_reviewer_turn(
             };
             run_id = rid;
             if !out.succeeded() {
-                res = DualReviewerOutcome::Inconclusive {
-                    reason: format!(
+                if attempt == 0
+                    && is_max_turns_exhausted(&out)
+                    && worker::ensure_budget(deps, &task.root_id)?.check() == BudgetCheck::Ok
+                {
+                    prompt = max_turns_wrap_up_prompt("DUAL-REVIEW", &base_prompt);
+                    active_schema = schema.clone();
+                    max_turns = DUAL_COMPACT_REPAIR_MAX_TURNS;
+                    continue;
+                }
+                let detail = unblock::one_line(&out.log_tail, 120);
+                let reason = if detail.is_empty() {
+                    format!(
                         "reviewer failed (code {:?}, timed_out={})",
                         out.exit_code, out.timed_out
-                    ),
+                    )
+                } else {
+                    format!(
+                        "reviewer failed (code {:?}, timed_out={}): {detail}",
+                        out.exit_code, out.timed_out
+                    )
                 };
+                res = DualReviewerOutcome::Inconclusive { reason };
                 break;
             }
             res = parse_and_validate_dual_review_with_spec(
