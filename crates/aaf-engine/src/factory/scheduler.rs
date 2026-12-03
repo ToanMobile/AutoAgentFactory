@@ -115,6 +115,10 @@ pub fn run_with_router_and_stop(
         return Ok(summary);
     }
     let resumed = recover(deps, hooks.reap)?;
+    // b178 G5: sibling subtasks split before the chaining rules get their edges.
+    summary
+        .errors
+        .extend(super::unblock::backfill_split_edges(deps));
     summary.errors.extend(sweep::startup_sweep(deps));
     let (msg_tx, msg_rx) = mpsc::channel::<Msg>();
     let (gate_tx, gate_rx) = mpsc::channel::<Vec<GateJob>>();
