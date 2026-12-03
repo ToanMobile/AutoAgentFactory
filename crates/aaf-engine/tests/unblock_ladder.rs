@@ -5,9 +5,9 @@ mod support;
 
 use aaf_domain::blocked::{BlockedReason, UnblockAction, UnblockTier};
 use aaf_domain::config::UnblockerConfig;
-use aaf_domain::event::EventKind;
+use aaf_domain::event::{EventKind, FactoryEvent};
 use aaf_domain::gate::GateStatus;
-use aaf_domain::ports::{BudgetStore, PortError};
+use aaf_domain::ports::{BudgetStore, EventSink, PortError};
 use aaf_engine::unblocker::{FailureSignal, QuotaRoute, RerunResult, failure_digest};
 use support::{CHILD, FakeProposer, ROOT, World, limit_outcome, plan, receipt, spec, stuck_signal};
 
@@ -503,4 +503,41 @@ fn a_free_flaky_repeat_does_not_freeze_a_root_at_its_limit() {
     let again = ladder.next_action(ROOT, &flaky_gate(), None).unwrap();
     assert_eq!(again.tier, UnblockTier::T3FreshContext, "{again:?}");
     assert!(!world.budgets.get_budget(ROOT).unwrap().frozen);
+}
+
+fn clear_gate(world: &World, id: &str, tree_fp: &str) {
+    let payload = serde_json::json!({ "status": GateStatus::Clear, "tree_fp": tree_fp });
+    world
+        .events
+        .emit(&FactoryEvent::new(EventKind::GateResult, payload.to_string(), 1_000).for_task(id))
+        .unwrap();
+}
+
+/// b178: a CLEAR gate ends the episode a marker was made for. The same
+/// failure later is a new one and starts at T3 again (GeelyEx2
+/// t-0ef5b03b-s1 reused a two-day-old T3 marker and went straight to T5).
+#[test]
+fn a_clear_gate_resets_the_ladder_for_a_later_failure() {
+    let world = World::new(roomy());
+    let proposer = two_plans();
+    let ladder = world.ladder();
+    let red = red_gate(None);
+    let step = |id| ladder.next_action(id, &red, Some(&proposer)).unwrap().tier;
+    assert_eq!(step(ROOT), UnblockTier::T3FreshContext);
+    assert_eq!(step(ROOT), UnblockTier::T4Decompose);
+    clear_gate(&world, ROOT, "fp-green");
+    assert_eq!(step(ROOT), UnblockTier::T3FreshContext, "new episode");
+    assert_eq!(
+        step(ROOT),
+        UnblockTier::T4Decompose,
+        "old T4 marker is stale"
+    );
+    assert_eq!(step(ROOT), UnblockTier::T5Escalate, "no clear gate: climbs");
+    assert_eq!(proposer.calls(), 2);
+
+    // A depth-1 subtask: the stale T3 marker no longer sends it to T5.
+    assert_eq!(step(CHILD), UnblockTier::T3FreshContext);
+    clear_gate(&world, CHILD, "fp-green");
+    assert_eq!(step(CHILD), UnblockTier::T3FreshContext);
+    assert_eq!(step(CHILD), UnblockTier::T5Escalate);
 }

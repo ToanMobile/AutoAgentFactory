@@ -89,16 +89,24 @@ fn marker(tier: UnblockTier, digest: &str) -> String {
     format!("unblock[{}] digest={digest}", tier.as_str())
 }
 
+/// Noted when a CLEAR gate came after the task's last unblock step: the
+/// failures its markers were made for are fixed, so the ladder starts over.
+const LADDER_RESET_NOTE: &str = "ladder reset: a gate cleared after the last unblock step";
+
+/// Where the current ladder episode starts in `context_notes`: after the
+/// most recent human `rework:` / `unblocked:` note or CLEAR-gate reset.
+fn episode_start(task: &Task) -> usize {
+    task.context_notes
+        .iter()
+        .rposition(|n| {
+            n.starts_with("rework:") || n.starts_with("unblocked:") || n == LADDER_RESET_NOTE
+        })
+        .map_or(0, |idx| idx + 1)
+}
+
 pub(crate) fn tried(task: &Task, tier: UnblockTier, digest: &str) -> bool {
     let marker = marker(tier, digest);
-    // Human rework or unblock resets the unblock tier ladder: scan only notes
-    // appended after the most recent `rework:` or `unblocked:` note.
-    let start = task
-        .context_notes
-        .iter()
-        .rposition(|n| n.starts_with("rework:") || n.starts_with("unblocked:"))
-        .map_or(0, |idx| idx + 1);
-    task.context_notes[start..]
+    task.context_notes[episode_start(task)..]
         .iter()
         .any(|n| n.starts_with(&marker))
 }
@@ -114,13 +122,8 @@ fn parse_note_errors(note: &str) -> Option<u32> {
 
 fn t3_progress_state(task: &Task, digest: &str) -> (usize, Option<u32>) {
     let prefix = marker(UnblockTier::T3FreshContext, digest);
-    let start = task
-        .context_notes
-        .iter()
-        .rposition(|n| n.starts_with("rework:") || n.starts_with("unblocked:"))
-        .map_or(0, |idx| idx + 1);
     let (mut attempts, mut last_errors) = (0usize, None);
-    for note in &task.context_notes[start..] {
+    for note in &task.context_notes[episode_start(task)..] {
         if note.starts_with(&prefix) {
             attempts += 1;
             last_errors = parse_note_errors(note);
@@ -188,7 +191,7 @@ impl<'a> Ladder<'a> {
             QuotaRoute::Wait
         });
         let now = self.clock.now();
-        let task = self.tasks.get_task(task_id)?;
+        let task = self.reset_after_clear_gate(self.tasks.get_task(task_id)?, now)?;
         let digest = failure_digest(signal);
         let classified = classify(signal);
         let gate_diag = extract_gate_diagnostics(signal);
@@ -300,6 +303,41 @@ impl<'a> Ladder<'a> {
     fn ensure_budget(&self, root_id: &str) -> PortResult<RootBudget> {
         self.budgets
             .ensure_budget_if_missing(&self.scaled_budget(root_id))
+    }
+
+    /// b178: starts a new ladder episode when a CLEAR gate is newer than the
+    /// task's last unblock step. Each later step is charged as usual, so the
+    /// reset buys a fresh climb, not a free one.
+    fn reset_after_clear_gate(&self, task: Task, now: i64) -> PortResult<Task> {
+        if !task.context_notes[episode_start(&task)..]
+            .iter()
+            .any(|n| n.starts_with("unblock["))
+        {
+            return Ok(task);
+        }
+        let kinds = [EventKind::UnblockStep, EventKind::GateResult];
+        let mut cleared = false;
+        for event in self
+            .events
+            .events_for_task_by_kinds(&task.id, &kinds, u32::MAX)?
+        {
+            if event.kind == EventKind::UnblockStep {
+                break;
+            }
+            let status = serde_json::from_str::<serde_json::Value>(&event.payload_json)
+                .ok()
+                .and_then(|p| p["status"].as_str().map(str::to_owned));
+            if status.is_some_and(|s| s.eq_ignore_ascii_case("clear")) {
+                cleared = true;
+                break;
+            }
+        }
+        if !cleared {
+            return Ok(task);
+        }
+        self.tasks
+            .append_context_note(&task.id, LADDER_RESET_NOTE, now)?;
+        self.tasks.get_task(&task.id)
     }
 
     /// Whether `root_id` was already charged a cycle for flaky `digest`.
