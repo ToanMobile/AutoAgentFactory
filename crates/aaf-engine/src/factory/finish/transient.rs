@@ -90,7 +90,7 @@ pub(super) fn is_transient_oracle(receipt: &Receipt) -> bool {
     })
 }
 
-fn command_starved_for_slot(cmd: &CommandResult) -> bool {
+pub(super) fn command_starved_for_slot(cmd: &CommandResult) -> bool {
     if cmd.passed() {
         return false;
     }
@@ -132,7 +132,7 @@ fn command_ran_out_of_disk(cmd: &CommandResult) -> bool {
 
 /// True when a `BLOCKED` receipt failed only on its commands, with nothing
 /// else (head lock, store compliance, a critical finding) blocking it.
-fn blocked_by_commands_alone(receipt: &Receipt) -> bool {
+pub(super) fn blocked_by_commands_alone(receipt: &Receipt) -> bool {
     receipt.status == GateStatus::Blocked
         && !receipt.reasons.is_empty()
         && matches!(
@@ -148,7 +148,7 @@ fn blocked_by_commands_alone(receipt: &Receipt) -> bool {
 
 /// True when every reason is the gate's own wording for one of `failed`,
 /// or a note that never blocks.
-fn only_failed_command_reasons(receipt: &Receipt, failed: &[&CommandResult]) -> bool {
+pub(super) fn only_failed_command_reasons(receipt: &Receipt, failed: &[&CommandResult]) -> bool {
     receipt.reasons.iter().all(|r| {
         failed.iter().any(|c| {
             r == &command_timed_out_reason(&c.name)

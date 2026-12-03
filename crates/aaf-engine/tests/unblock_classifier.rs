@@ -39,6 +39,7 @@ fn everything_below_budget() -> FailureSignal {
         same_failure_count: 5,
         budget: BudgetCheck::Ok,
         audit_rejected: None,
+        timed_out_after_passes: None,
     }
 }
 

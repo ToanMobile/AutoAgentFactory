@@ -25,6 +25,7 @@ use crate::unblocker::ladder;
 use crate::unblocker::{FailureSignal, failure_digest, is_pure_test_failure};
 
 mod helpers;
+mod test_timeout;
 mod transient;
 #[cfg(test)]
 pub(super) use helpers::receipt_duration_ms;
@@ -356,6 +357,11 @@ pub(crate) fn settle(
             gate_payload(deps, &job.worktree.path, receipt, judged.batch_group),
         )
     };
+    if let Verdict::Clear(receipt) | Verdict::Red(receipt) | Verdict::Unverified(receipt) =
+        &judged.verdict
+    {
+        test_timeout::record_passes(&*deps.store, &task.id, receipt)?;
+    }
     match judged.verdict {
         Verdict::Clear(receipt) => {
             if deps.settings.repo.proof.required {
@@ -430,6 +436,29 @@ pub(crate) fn settle(
                 super::infra_retry::block_machine_failure(deps, &task.id, &why)?;
                 return Ok(Resolution::Settled(TaskState::Blocked));
             }
+            // b178: a test that idled out on a tree that already passed it
+            // gets one more gate run before the ladder sees it (solo only:
+            // a batch's tree is not the task's).
+            let mut flaky_timeout = None;
+            if judged.batch_group.is_none() {
+                match test_timeout::judge(&*deps.store, &task.id, &receipt)? {
+                    Some(test_timeout::TestTimeout::Retry) => {
+                        let why = format!(
+                            "a test idled out on a tree that already passed it: {}",
+                            receipt.reasons.join("; ")
+                        );
+                        return Ok(Resolution::Retry(GateRetryKind::Transient {
+                            why,
+                            receipt: Some(Box::new(receipt)),
+                            batch_group: None,
+                        }));
+                    }
+                    Some(test_timeout::TestTimeout::Flaky { passes }) => {
+                        flaky_timeout = Some(passes);
+                    }
+                    None => {}
+                }
+            }
             let has_host_auto = has_host_proof_automation(&deps.settings.repo.proof);
             if is_proof_only_block(&receipt)
                 && has_host_auto
@@ -453,6 +482,7 @@ pub(crate) fn settle(
                 return blocked(msg);
             }
             let mut signal = FailureSignal::empty();
+            signal.timed_out_after_passes = flaky_timeout;
             signal.gate = Some(receipt);
             let digest = failure_digest(&signal);
             let rerun_eligible = judged.batch_group.is_none()

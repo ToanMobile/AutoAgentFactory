@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use aaf_domain::blocked::{BlockedReason, REGATE_ON_WAKE};
 use aaf_domain::gate::{CommandResult, GateStatus, HeadLockReport, Receipt};
-use aaf_domain::ports::{EventSink, PortResult};
+use aaf_domain::ports::{EventSink, PortResult, TaskStore};
 use aaf_domain::task::TaskState;
 
 use super::fakes::{RunKind, receipt};
@@ -46,9 +46,17 @@ impl GateRunner for Scripted {
                         }
                     })
                     .collect();
-                reasons.extend(extra);
+                // `@tree=<fp>` stands for a changed tree, not a reason.
+                let fp = extra
+                    .iter()
+                    .find_map(|r| r.strip_prefix("@tree="))
+                    .map(String::from);
+                reasons.extend(extra.into_iter().filter(|r| !r.starts_with("@tree=")));
                 let mut rec = receipt(tree, status, reasons);
                 rec.commands = commands;
+                if let Some(fp) = fp {
+                    rec.tree_fp = fp;
+                }
                 Ok(rec)
             }
         }
@@ -198,6 +206,98 @@ fn a_disk_full_line_does_not_excuse_another_failed_command() {
         "{:?}",
         world.task("t1").blocked_reason
     );
+    assert_eq!(
+        world.state("t1"),
+        TaskState::Ready,
+        "a real red goes to rework"
+    );
+}
+
+/// A gate run that proved `test_scoped` passes on this tree, but whose
+/// oracle could not say (retried as transient).
+fn passed_but_oracle_timed_out(extra: &[&str]) -> Step {
+    let mut reasons = vec!["oracle: inconclusive (timed out)".to_string()];
+    reasons.extend(extra.iter().map(|r| r.to_string()));
+    (
+        GateStatus::Unverified,
+        vec![
+            cmd("build", Some(0), false, ""),
+            cmd("test_scoped", Some(0), false, "ok\n"),
+        ],
+        reasons,
+    )
+}
+
+fn test_idled_out() -> Step {
+    (
+        GateStatus::Blocked,
+        vec![
+            cmd("build", Some(0), false, ""),
+            cmd("test_scoped", None, true, "> Task :app:testDebugUnitTest\n"),
+        ],
+        Vec::new(),
+    )
+}
+
+/// Fix 2: GeelyEx2 t-0ef5b03b-s1. The same tree passed `test_scoped`, then
+/// idled out under host load: the gate is run once more before the ladder
+/// sees it, and a second timeout is a flaky test (T2: rerun), never a
+/// GateFailed that pays a fresh implementer turn.
+#[test]
+fn a_test_timeout_on_a_tree_that_passed_it_is_retried_then_flaky_with_no_agent_turn() {
+    let world = World::new();
+    world.add("t1");
+    let summary = run_with(
+        &world,
+        Mode::Once,
+        vec![
+            passed_but_oracle_timed_out(&[]),
+            test_idled_out(),
+            test_idled_out(),
+        ],
+    );
+
+    assert_eq!(world.state("t1"), TaskState::Review, "{summary:?}");
+    assert_eq!(agent_runs(&world), 1, "only the first coding run");
+    assert_eq!(
+        summary.gate_runs, 4,
+        "oracle retry, the one timeout retry, then T2's rerun"
+    );
+    let notes = format!("{:?}", world.task("t1"));
+    assert!(notes.contains("rerun tests"), "T2 flaky rerun: {notes}");
+    assert_eq!(
+        world.db.list_tasks(None, None).unwrap().len(),
+        1,
+        "no flaky-test task is filed for a timeout"
+    );
+}
+
+/// The guard: a timeout with no pass of that command on this tree may be a
+/// hang the change introduced; it goes to rework as before.
+#[test]
+fn a_test_timeout_with_no_earlier_pass_on_this_tree_still_goes_to_rework() {
+    let world = World::new();
+    world.add("t1");
+    let summary = run_with(&world, Mode::Once, vec![test_idled_out()]);
+    assert_eq!(summary.gate_runs, 1, "{summary:?}");
+    assert_eq!(
+        world.state("t1"),
+        TaskState::Ready,
+        "a real red goes to rework"
+    );
+
+    // A pass on another tree proves nothing about this one.
+    let world = World::new();
+    world.add("t1");
+    let summary = run_with(
+        &world,
+        Mode::Once,
+        vec![
+            passed_but_oracle_timed_out(&["@tree=git-tree:older"]),
+            test_idled_out(),
+        ],
+    );
+    assert_eq!(summary.gate_runs, 2, "{summary:?}");
     assert_eq!(
         world.state("t1"),
         TaskState::Ready,
