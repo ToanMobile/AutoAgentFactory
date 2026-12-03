@@ -12,6 +12,7 @@ use aaf_domain::blocked::{BlockedReason, UnblockAction, UnblockTier};
 use aaf_domain::budget::{BudgetCheck, RootBudget, can_spawn_subtask};
 use aaf_domain::config::UnblockerConfig;
 use aaf_domain::event::{EventKind, FactoryEvent};
+use aaf_domain::gate::Receipt;
 use aaf_domain::ports::{
     BudgetStore, Clock, EventSink, KvStore, META_FACTORY_FROZEN, PortError, PortResult, TaskStore,
 };
@@ -33,6 +34,9 @@ pub use repo_freeze::{
 
 const NOTE_MAX_CHARS: usize = 300;
 const MAX_T3_ATTEMPTS_ON_PROGRESS: usize = 2;
+/// How much of the failure an escalation reason repeats.
+const LAST_FAILURE_MAX_CHARS: usize = 200;
+const TREE_NOTE_CHARS: usize = 16;
 
 /// What a task can do after its account ran into a usage limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,20 +82,33 @@ fn to_json<T: Serialize>(value: &T) -> PortResult<String> {
     serde_json::to_string(value).map_err(|e| PortError::Invalid(format!("event payload: {e}")))
 }
 
+/// Set once a root was charged a cycle for a flaky digest.
+fn flaky_charged_key(root_id: &str, digest: &str) -> String {
+    format!("unblock_flaky_charged:{root_id}:{digest}")
+}
+
 fn marker(tier: UnblockTier, digest: &str) -> String {
     format!("unblock[{}] digest={digest}", tier.as_str())
 }
 
+/// Noted when a CLEAR gate came after the task's last unblock step: the
+/// failures its markers were made for are fixed, so the ladder starts over.
+const LADDER_RESET_NOTE: &str = "ladder reset: a gate cleared after the last unblock step";
+
+/// Where the current ladder episode starts in `context_notes`: after the
+/// most recent human `rework:` / `unblocked:` note or CLEAR-gate reset.
+fn episode_start(task: &Task) -> usize {
+    task.context_notes
+        .iter()
+        .rposition(|n| {
+            n.starts_with("rework:") || n.starts_with("unblocked:") || n == LADDER_RESET_NOTE
+        })
+        .map_or(0, |idx| idx + 1)
+}
+
 pub(crate) fn tried(task: &Task, tier: UnblockTier, digest: &str) -> bool {
     let marker = marker(tier, digest);
-    // Human rework or unblock resets the unblock tier ladder: scan only notes
-    // appended after the most recent `rework:` or `unblocked:` note.
-    let start = task
-        .context_notes
-        .iter()
-        .rposition(|n| n.starts_with("rework:") || n.starts_with("unblocked:"))
-        .map_or(0, |idx| idx + 1);
-    task.context_notes[start..]
+    task.context_notes[episode_start(task)..]
         .iter()
         .any(|n| n.starts_with(&marker))
 }
@@ -124,21 +141,66 @@ fn parse_note_errors(note: &str) -> Option<u32> {
     (!digits.is_empty()).then(|| digits.parse().ok()).flatten()
 }
 
-fn t3_progress_state(task: &Task, digest: &str) -> (usize, Option<u32>) {
+/// Where the ladder's own tags end in a T3 note and the (untrusted) failure
+/// text begins.
+const T3_TEXT_START: &str = "previous attempt failed";
+
+/// The gated tree a T3 note was made on (`tree=<fp>`), if it had one. Only
+/// the ladder's tags are read, never the failure text after them.
+fn parse_note_tree(note: &str) -> Option<&str> {
+    let tags = note.split(T3_TEXT_START).next()?;
+    let rest = tags.split(" tree=").nth(1)?;
+    let fp = rest.split_whitespace().next()?;
+    (!fp.is_empty()).then_some(fp)
+}
+
+/// How the tree fingerprint is kept in a T3 note: the hash without its
+/// `git-tree:` scheme, short but plenty to tell two trees apart.
+fn short_tree(tree_fp: &str) -> String {
+    let hash = tree_fp.strip_prefix("git-tree:").unwrap_or(tree_fp);
+    hash.chars().take(TREE_NOTE_CHARS).collect()
+}
+
+struct T3State {
+    attempts: usize,
+    last_errors: Option<u32>,
+    /// Tree the latest T3 retry for this digest was decided on.
+    last_tree: Option<String>,
+}
+
+fn t3_progress_state(task: &Task, digest: &str) -> T3State {
     let prefix = marker(UnblockTier::T3FreshContext, digest);
-    let start = task
-        .context_notes
-        .iter()
-        .rposition(|n| n.starts_with("rework:") || n.starts_with("unblocked:"))
-        .map_or(0, |idx| idx + 1);
-    let (mut attempts, mut last_errors) = (0usize, None);
-    for note in &task.context_notes[start..] {
+    let mut state = T3State {
+        attempts: 0,
+        last_errors: None,
+        last_tree: None,
+    };
+    for note in &task.context_notes[episode_start(task)..] {
         if note.starts_with(&prefix) {
-            attempts += 1;
-            last_errors = parse_note_errors(note);
+            state.attempts += 1;
+            state.last_errors = parse_note_errors(note);
+            state.last_tree = parse_note_tree(note).map(str::to_owned);
         }
     }
-    (attempts, last_errors)
+    state
+}
+
+/// Failed gate commands, named for a block reason: `name (`command`)`.
+fn failing_commands(gate: Option<&Receipt>) -> String {
+    let names: Vec<String> = gate
+        .map(|r| {
+            r.commands
+                .iter()
+                .filter(|c| !c.passed())
+                .map(|c| format!("{} (`{}`)", c.name, one_line(&c.command)))
+                .collect()
+        })
+        .unwrap_or_default();
+    if names.is_empty() {
+        "no failed command recorded".to_string()
+    } else {
+        truncate_chars(&names.join(", "), LAST_FAILURE_MAX_CHARS)
+    }
 }
 
 fn reason_text(reason: &BlockedReason) -> &str {
@@ -175,7 +237,8 @@ impl<'a> Ladder<'a> {
     }
 
     /// Charges one unblock cycle, then returns the cheapest action not yet
-    /// tried for this failure. Every decision is emitted as an `UnblockStep`.
+    /// tried for this failure; a T5 block (freeze or escalation) charges
+    /// none. Every decision is emitted as an `UnblockStep`.
     pub fn next_action(
         &self,
         task_id: &str,
@@ -199,7 +262,7 @@ impl<'a> Ladder<'a> {
             QuotaRoute::Wait
         });
         let now = self.clock.now();
-        let task = self.tasks.get_task(task_id)?;
+        let task = self.reset_after_clear_gate(self.tasks.get_task(task_id)?, now)?;
         let digest = failure_digest(signal);
         let classified = classify(signal);
         let gate_diag = extract_gate_diagnostics(signal);
@@ -214,6 +277,7 @@ impl<'a> Ladder<'a> {
                 &task,
                 classified,
                 &digest,
+                signal.gate.as_ref(),
                 gate_diag.as_deref(),
                 error_count,
                 quota,
@@ -226,22 +290,29 @@ impl<'a> Ladder<'a> {
             };
             (task.unblock_cycles, t, r, a)
         } else {
+            let flaky = matches!(classified, BlockedReason::FlakyTest { .. });
+            let free_flaky = flaky && self.flaky_charged(&task.root_id, &digest)?;
             let mut projected = self.ensure_budget(&task.root_id)?;
-            projected.add_usage(0, 0, 1);
+            if !free_flaky {
+                projected.add_usage(0, 0, 1);
+            }
             let check = match projected.check() {
                 BudgetCheck::Ok => signal.budget,
                 other => other,
             };
             if let Some(detail) = budget_detail(check) {
-                let cycle = self.tasks.increment_unblock_cycles(task_id, now)?;
-                let budget = self.charge_cycle(&task.root_id)?;
+                // b178: the freeze is the block, not one more step: it
+                // charges nothing, so the reason reads the limit it hit
+                // (cycles 5/5), not one past it.
+                let budget = self.ensure_budget(&task.root_id)?;
                 let (t, r, a) = self.freeze_root(&task, &budget, detail, now)?;
-                (cycle, t, r, a)
+                (task.unblock_cycles, t, r, a)
             } else {
                 match self.walk(
                     &task,
                     classified,
                     &digest,
+                    signal.gate.as_ref(),
                     gate_diag.as_deref(),
                     error_count,
                     quota,
@@ -255,9 +326,22 @@ impl<'a> Ladder<'a> {
                             action,
                         });
                     }
+                    // b178: an escalation blocks the task and runs nothing,
+                    // so like the freeze it charges no cycle.
+                    // b178: a flaky digest (it passed on rerun without a
+                    // code change) charges its root once, not per sighting.
+                    WalkOutcome::Decision(t, r, a)
+                        if t == UnblockTier::T5Escalate || free_flaky =>
+                    {
+                        (task.unblock_cycles, t, r, a)
+                    }
                     WalkOutcome::Decision(t, r, a) => {
                         let cycle = self.tasks.increment_unblock_cycles(task_id, now)?;
                         self.charge_cycle(&task.root_id)?;
+                        if flaky {
+                            self.kv
+                                .set_meta(&flaky_charged_key(&task.root_id, &digest), "1")?;
+                        }
                         (cycle, t, r, a)
                     }
                 }
@@ -292,6 +376,49 @@ impl<'a> Ladder<'a> {
     fn ensure_budget(&self, root_id: &str) -> PortResult<RootBudget> {
         self.budgets
             .ensure_budget_if_missing(&self.scaled_budget(root_id))
+    }
+
+    /// b178: starts a new ladder episode when a CLEAR gate is newer than the
+    /// task's last unblock step. Each later step is charged as usual, so the
+    /// reset buys a fresh climb, not a free one.
+    fn reset_after_clear_gate(&self, task: Task, now: i64) -> PortResult<Task> {
+        if !task.context_notes[episode_start(&task)..]
+            .iter()
+            .any(|n| n.starts_with("unblock["))
+        {
+            return Ok(task);
+        }
+        let kinds = [EventKind::UnblockStep, EventKind::GateResult];
+        let mut cleared = false;
+        for event in self
+            .events
+            .events_for_task_by_kinds(&task.id, &kinds, u32::MAX)?
+        {
+            if event.kind == EventKind::UnblockStep {
+                break;
+            }
+            let status = serde_json::from_str::<serde_json::Value>(&event.payload_json)
+                .ok()
+                .and_then(|p| p["status"].as_str().map(str::to_owned));
+            if status.is_some_and(|s| s.eq_ignore_ascii_case("clear")) {
+                cleared = true;
+                break;
+            }
+        }
+        if !cleared {
+            return Ok(task);
+        }
+        self.tasks
+            .append_context_note(&task.id, LADDER_RESET_NOTE, now)?;
+        self.tasks.get_task(&task.id)
+    }
+
+    /// Whether `root_id` was already charged a cycle for flaky `digest`.
+    fn flaky_charged(&self, root_id: &str, digest: &str) -> PortResult<bool> {
+        Ok(self
+            .kv
+            .get_meta(&flaky_charged_key(root_id, digest))?
+            .is_some())
     }
 
     fn charge_cycle(&self, root_id: &str) -> PortResult<RootBudget> {
@@ -344,6 +471,7 @@ impl<'a> Ladder<'a> {
         task: &Task,
         reason: BlockedReason,
         digest: &str,
+        gate: Option<&Receipt>,
         gate_diag: Option<&str>,
         error_count: Option<u32>,
         quota: QuotaRoute,
@@ -393,7 +521,7 @@ impl<'a> Ladder<'a> {
                 | BlockedReason::AuditRejected { .. }
         ) {
             let why = reason_text(&reason).to_string();
-            return Ok(self.escalate_outcome(reason, why));
+            return Ok(self.escalate_outcome(reason, why, digest));
         }
 
         let t3 = UnblockTier::T3FreshContext;
@@ -401,14 +529,23 @@ impl<'a> Ladder<'a> {
             &reason,
             BlockedReason::Stuck { detail } if detail.starts_with("diff_too_large:")
         );
-        let (t3_attempts, prev_errors) = t3_progress_state(task, digest);
+        let t3_state = t3_progress_state(task, digest);
+        let t3_attempts = t3_state.attempts;
         let t3_making_progress = t3_attempts > 0
             && t3_attempts < MAX_T3_ATTEMPTS_ON_PROGRESS
-            && prev_errors.is_some_and(|prev| error_count.is_some_and(|cur| cur < prev));
+            && t3_state
+                .last_errors
+                .is_some_and(|prev| error_count.is_some_and(|cur| cur < prev));
+        let tree = gate
+            .map(|r| short_tree(&r.tree_fp))
+            .filter(|t| !t.is_empty());
         if !skip_t3_for_oversized_diff && (t3_attempts == 0 || t3_making_progress) {
             let err_tag = error_count.map_or_else(String::new, |n| format!("errors={n} "));
+            let tree_tag = tree
+                .as_ref()
+                .map_or_else(String::new, |t| format!("tree={t} "));
             let text = format!(
-                "{err_tag}previous attempt failed ({}): {}",
+                "{err_tag}{tree_tag}{T3_TEXT_START} ({}): {}",
                 reason.kind(),
                 reason_text(&reason)
             );
@@ -448,24 +585,50 @@ impl<'a> Ladder<'a> {
                      retrying when the base moves: {detail}"
                 ),
             };
-            return Ok(self.escalate_outcome(wait, "merge conflict waits for the base".into()));
+            return Ok(self.escalate_outcome(
+                wait,
+                "merge conflict waits for the base".into(),
+                digest,
+            ));
         }
         if super::is_clean_no_change_reason(&reason) {
             return Ok(self.escalate_outcome(
                 reason,
                 "agent exited cleanly without changes after retry; needs human review".into(),
+                digest,
             ));
         }
-        if tried(task, t4, digest) {
-            return Ok(
-                self.escalate_outcome(reason, "decomposition did not fix this failure".into())
+        // b178: the fresh-context turn left the tree as it was and the gate
+        // failed the same way: the code is not what fails (OfficeReader
+        // t-4462f0f4-s2). Decomposing it would not help either, so block
+        // now and say so, instead of paying for T4 or hiding it behind
+        // "subtask depth limit reached".
+        if let Some(tree) = tree.as_deref()
+            && t3_state.last_tree.as_deref() == Some(tree)
+        {
+            let why = format!(
+                "the gate failed the same way after a fresh-context retry on an unchanged \
+                 tree {tree} (likely environment, not code); failing: {}",
+                failing_commands(gate)
             );
+            return Ok(self.escalate_outcome(reason, why, digest));
+        }
+        if tried(task, t4, digest) {
+            return Ok(self.escalate_outcome(
+                reason,
+                "decomposition did not fix this failure".into(),
+                digest,
+            ));
         }
         if !can_spawn_subtask(task.depth, self.cfg.max_subtask_depth) {
-            return Ok(self.escalate_outcome(reason, "subtask depth limit reached".into()));
+            return Ok(self.escalate_outcome(reason, "subtask depth limit reached".into(), digest));
         }
         let Some(proposer) = proposer else {
-            return Ok(self.escalate_outcome(reason, "no subtask proposer available".into()));
+            return Ok(self.escalate_outcome(
+                reason,
+                "no subtask proposer available".into(),
+                digest,
+            ));
         };
         let plans = match proposer.propose(task, &reason, digest) {
             // Proposers are untrusted too: re-validate whatever they return.
@@ -505,11 +668,19 @@ impl<'a> Ladder<'a> {
                 ));
             }
             Err(e) => {
-                return Ok(self.escalate_outcome(reason, format!("subtask proposer failed: {e}")));
+                return Ok(self.escalate_outcome(
+                    reason,
+                    format!("subtask proposer failed: {e}"),
+                    digest,
+                ));
             }
         };
         if plans.is_empty() {
-            return Ok(self.escalate_outcome(reason, "no valid subtask plan was proposed".into()));
+            return Ok(self.escalate_outcome(
+                reason,
+                "no valid subtask plan was proposed".into(),
+                digest,
+            ));
         }
         let text = format!("split into {} subtasks", plans.len());
         self.note(task, t4, digest, &text, now)?;
@@ -520,8 +691,19 @@ impl<'a> Ladder<'a> {
         ))
     }
 
-    fn escalate_outcome(&self, reason: BlockedReason, why: String) -> WalkOutcome {
-        let why = format!("{why}; last failure: {}", reason.kind());
+    /// b178: the block names the failure itself (one line and its digest),
+    /// not only its kind, unless `why` already is that text.
+    fn escalate_outcome(&self, reason: BlockedReason, why: String, digest: &str) -> WalkOutcome {
+        let detail = one_line(reason_text(&reason));
+        let why = if detail.is_empty() || detail == one_line(&why) {
+            format!("{why}; last failure: {} (digest {digest})", reason.kind())
+        } else {
+            let detail = truncate_chars(&detail, LAST_FAILURE_MAX_CHARS);
+            format!(
+                "{why}; last failure: {} (digest {digest}): {detail}",
+                reason.kind()
+            )
+        };
         WalkOutcome::Decision(
             UnblockTier::T5Escalate,
             reason,

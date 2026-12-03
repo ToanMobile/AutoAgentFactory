@@ -195,6 +195,24 @@ impl GateRunner for FakeGate {
             GateStatus::Blocked
         };
         let mut out = receipt(tree, status, reasons);
+        if status == GateStatus::Blocked {
+            // b178: a red tree differs after each agent commit, as a real
+            // one does; the ladder reads an unchanged tree as "likely
+            // environment" and stops climbing.
+            let commits = self
+                .git
+                .0
+                .lock()
+                .unwrap()
+                .log
+                .iter()
+                .filter(|e| {
+                    e.strip_prefix("commit:")
+                        .is_some_and(|id| ids.iter().any(|i| i == id))
+                })
+                .count();
+            out.tree_fp = format!("{}:c{commits}", out.tree_fp);
+        }
         if ids.iter().any(|id| state.hard_locked.contains(id)) {
             out.head_lock
                 .locked_changes

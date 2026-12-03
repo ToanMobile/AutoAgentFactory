@@ -25,6 +25,15 @@ fn step(world: &World, id: &str) -> UnblockAction {
         .action
 }
 
+/// A charged step: a failure the task has not seen, so it gets a T3 retry.
+fn fresh_step(world: &World, id: &str, what: &str) -> UnblockAction {
+    world
+        .ladder()
+        .next_action(id, &stuck_signal(&format!("error: {what} failed")), None)
+        .unwrap()
+        .action
+}
+
 #[test]
 fn cycle_limit_n_allows_exactly_n_steps() {
     let world = World::new(UnblockerConfig {
@@ -32,8 +41,8 @@ fn cycle_limit_n_allows_exactly_n_steps() {
         ..UnblockerConfig::default()
     });
     // Root and child share the budget, so their cycles add up.
-    for id in [ROOT, CHILD, ROOT] {
-        assert!(!is_freeze(&step(&world, id)));
+    for (id, what) in [(ROOT, "login"), (CHILD, "logout"), (ROOT, "signup")] {
+        assert!(!is_freeze(&fresh_step(&world, id, what)));
     }
     assert!(!world.budgets.get_budget(ROOT).unwrap().frozen);
 
@@ -248,4 +257,22 @@ fn corrupt_counter_is_an_error_not_a_silent_reset() {
         .unwrap();
     let err = world.ladder().record_root_result("r", false).unwrap_err();
     assert!(matches!(err, PortError::Invalid(_)));
+}
+
+/// b178: the freeze is the block, not one more unblock step, so the reason
+/// reads the limit it hit (5/5) and not one past it (6/5).
+#[test]
+fn the_freeze_step_charges_no_cycle() {
+    let world = World::new(UnblockerConfig {
+        max_unblock_cycles: 5,
+        ..UnblockerConfig::default()
+    });
+    world.budgets.add_usage(ROOT, 0, 0, 5).unwrap();
+    let action = step(&world, ROOT);
+    let UnblockAction::FreezeRoot { why } = action else {
+        panic!("expected freeze, got {action:?}");
+    };
+    assert!(why.contains("cycles 5/5"), "{why}");
+    assert_eq!(world.budgets.get_budget(ROOT).unwrap().cycles_used, 5);
+    assert_eq!(world.task(ROOT).unblock_cycles, 0);
 }

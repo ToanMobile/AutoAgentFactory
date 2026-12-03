@@ -5,9 +5,9 @@ mod support;
 
 use aaf_domain::blocked::{BlockedReason, UnblockAction, UnblockTier};
 use aaf_domain::config::UnblockerConfig;
-use aaf_domain::event::EventKind;
+use aaf_domain::event::{EventKind, FactoryEvent};
 use aaf_domain::gate::GateStatus;
-use aaf_domain::ports::{BudgetStore, PortError};
+use aaf_domain::ports::{BudgetStore, EventSink, PortError};
 use aaf_engine::unblocker::{FailureSignal, QuotaRoute, RerunResult, failure_digest};
 use support::{CHILD, FakeProposer, ROOT, World, limit_outcome, plan, receipt, spec, stuck_signal};
 
@@ -78,9 +78,10 @@ fn repeating_failure_climbs_t3_t4_t5_in_order() {
     assert!(matches!(third.action, UnblockAction::EscalateHuman { .. }));
     assert_eq!(proposer.calls(), 1, "T4 is tried once per failure");
 
+    // b178: the escalation is the block itself and charges no cycle.
     let task = world.task(ROOT);
-    assert_eq!(task.unblock_cycles, 3);
-    assert_eq!(world.budgets.get_budget(ROOT).unwrap().cycles_used, 3);
+    assert_eq!(task.unblock_cycles, 2);
+    assert_eq!(world.budgets.get_budget(ROOT).unwrap().cycles_used, 2);
     assert_eq!(task.context_notes.len(), 2);
     assert!(task.context_notes[0].starts_with(&format!("unblock[T3] digest={digest}: ")));
     assert!(task.context_notes[1].starts_with(&format!("unblock[T4] digest={digest}: ")));
@@ -98,7 +99,7 @@ fn every_decision_emits_one_unblock_step_event() {
     assert_eq!(last.created_at, 1_000);
     let payload: serde_json::Value = serde_json::from_str(&last.payload_json).unwrap();
     assert_eq!(payload["tier"], "T5");
-    assert_eq!(payload["cycle"], 3);
+    assert_eq!(payload["cycle"], 2, "the escalation charges no cycle");
     assert_eq!(payload["reason"]["kind"], "stuck");
     assert_eq!(payload["action"]["action"], "escalate_human");
     assert_eq!(payload["digest"], failure_digest(&repeat(1)).as_str());
@@ -279,8 +280,8 @@ fn depth_one_task_never_reaches_t4() {
     assert_eq!(seen[0], UnblockTier::T3FreshContext);
     assert!(seen[1..].iter().all(|t| *t == UnblockTier::T5Escalate));
     assert_eq!(proposer.calls(), 0);
-    // The child spends from the root's budget.
-    assert_eq!(world.budgets.get_budget(ROOT).unwrap().cycles_used, 4);
+    // The child spends from the root's budget; only its T3 step is charged.
+    assert_eq!(world.budgets.get_budget(ROOT).unwrap().cycles_used, 1);
 
     let why = match world
         .ladder()
@@ -459,4 +460,235 @@ fn a_first_conflict_after_an_audit_rework_goes_to_the_agent() {
         .next_action(ROOT, &conflict, Some(&proposer))
         .unwrap();
     assert_eq!(first.tier, UnblockTier::T3FreshContext);
+}
+fn escalation_why(decision: &aaf_engine::unblocker::UnblockDecision) -> String {
+    match &decision.action {
+        UnblockAction::EscalateHuman { why } => why.clone(),
+        other => panic!("expected escalation, got {other:?}"),
+    }
+}
+
+/// b178: the depth-limit block names what failed, not only its kind.
+#[test]
+fn the_depth_limit_block_names_the_real_failure() {
+    let world = World::new(roomy());
+    let signal = FailureSignal {
+        gate: Some(receipt(
+            GateStatus::Blocked,
+            &["test_scoped failed: login_rejects_expired_token"],
+            "assertion failed: status == 401",
+        )),
+        ..FailureSignal::empty()
+    };
+    let digest = failure_digest(&signal);
+    let ladder = world.ladder();
+    assert_eq!(
+        ladder.next_action(CHILD, &signal, None).unwrap().tier,
+        UnblockTier::T3FreshContext
+    );
+    // The retry changed the tree; the failure stayed.
+    let mut again = signal.clone();
+    again.gate.as_mut().unwrap().tree_fp = "fp-after-retry".to_string();
+    let decision = ladder.next_action(CHILD, &again, None).unwrap();
+    assert_eq!(decision.tier, UnblockTier::T5Escalate);
+    let why = escalation_why(&decision);
+    assert!(why.contains("subtask depth limit reached"), "{why}");
+    assert!(why.contains("login_rejects_expired_token"), "{why}");
+    assert!(why.contains(&digest), "{why}");
+}
+
+fn red_gate(rerun: Option<RerunResult>) -> FailureSignal {
+    FailureSignal {
+        gate: Some(receipt(
+            GateStatus::Blocked,
+            &["test_scoped failed"],
+            "test login ... FAILED",
+        )),
+        test_rerun: rerun,
+        ..FailureSignal::empty()
+    }
+}
+
+fn flaky_gate() -> FailureSignal {
+    red_gate(Some(RerunResult { runs: 1, passed: 1 }))
+}
+
+fn cycles(world: &World) -> u32 {
+    world.budgets.get_budget(ROOT).unwrap().cycles_used
+}
+
+/// b178: a test that passed on rerun without a code change charges its root
+/// one cycle per flaky digest, not one per sighting.
+#[test]
+fn a_flaky_digest_charges_its_root_once() {
+    let world = World::new(roomy());
+    let ladder = world.ladder();
+    let first = ladder.next_action(ROOT, &flaky_gate(), None).unwrap();
+    assert_eq!(first.action, UnblockAction::RerunTests);
+    let second = ladder.next_action(ROOT, &flaky_gate(), None).unwrap();
+    assert_eq!(second.tier, UnblockTier::T3FreshContext);
+    assert_eq!(cycles(&world), 1, "same flaky digest: one cycle");
+    // The child spends from the same root: still the same flaky digest.
+    ladder.next_action(CHILD, &flaky_gate(), None).unwrap();
+    assert_eq!(cycles(&world), 1);
+
+    // Bounded: the same digest failing for real is charged ...
+    ladder.next_action(CHILD, &red_gate(None), None).unwrap();
+    assert_eq!(cycles(&world), 2, "a real failure is charged");
+    // ... and so is a different flaky test.
+    let other = FailureSignal {
+        gate: Some(receipt(
+            GateStatus::Blocked,
+            &["test_scoped failed"],
+            "test logout ... FAILED",
+        )),
+        test_rerun: Some(RerunResult { runs: 1, passed: 1 }),
+        ..FailureSignal::empty()
+    };
+    ladder.next_action(ROOT, &other, None).unwrap();
+    assert_eq!(cycles(&world), 3, "a new flaky digest is charged");
+}
+
+/// b178: a repeat of a flaky digest that is free does not freeze a root
+/// sitting exactly at its cycle limit.
+#[test]
+fn a_free_flaky_repeat_does_not_freeze_a_root_at_its_limit() {
+    let world = World::new(UnblockerConfig {
+        max_unblock_cycles: 1,
+        ..UnblockerConfig::default()
+    });
+    let ladder = world.ladder();
+    ladder.next_action(ROOT, &flaky_gate(), None).unwrap();
+    assert_eq!(cycles(&world), 1);
+    let again = ladder.next_action(ROOT, &flaky_gate(), None).unwrap();
+    assert_eq!(again.tier, UnblockTier::T3FreshContext, "{again:?}");
+    assert!(!world.budgets.get_budget(ROOT).unwrap().frozen);
+}
+
+fn clear_gate(world: &World, id: &str, tree_fp: &str) {
+    let payload = serde_json::json!({ "status": GateStatus::Clear, "tree_fp": tree_fp });
+    world
+        .events
+        .emit(&FactoryEvent::new(EventKind::GateResult, payload.to_string(), 1_000).for_task(id))
+        .unwrap();
+}
+
+/// b178: a CLEAR gate ends the episode a marker was made for. The same
+/// failure later is a new one and starts at T3 again (GeelyEx2
+/// t-0ef5b03b-s1 reused a two-day-old T3 marker and went straight to T5).
+#[test]
+fn a_clear_gate_resets_the_ladder_for_a_later_failure() {
+    let world = World::new(roomy());
+    let proposer = two_plans();
+    let ladder = world.ladder();
+    // Every retry changes the tree; only the CLEAR gate ends the episode.
+    let turn = std::cell::Cell::new(0u32);
+    let step = |id| {
+        turn.set(turn.get() + 1);
+        let red = red_gate_on(&format!("tree-{}", turn.get()));
+        ladder.next_action(id, &red, Some(&proposer)).unwrap().tier
+    };
+    assert_eq!(step(ROOT), UnblockTier::T3FreshContext);
+    assert_eq!(step(ROOT), UnblockTier::T4Decompose);
+    clear_gate(&world, ROOT, "fp-green");
+    assert_eq!(step(ROOT), UnblockTier::T3FreshContext, "new episode");
+    assert_eq!(
+        step(ROOT),
+        UnblockTier::T4Decompose,
+        "old T4 marker is stale"
+    );
+    assert_eq!(step(ROOT), UnblockTier::T5Escalate, "no clear gate: climbs");
+    assert_eq!(proposer.calls(), 2);
+
+    // A depth-1 subtask: the stale T3 marker no longer sends it to T5.
+    assert_eq!(step(CHILD), UnblockTier::T3FreshContext);
+    clear_gate(&world, CHILD, "fp-green");
+    assert_eq!(step(CHILD), UnblockTier::T3FreshContext);
+    assert_eq!(step(CHILD), UnblockTier::T5Escalate);
+}
+
+fn red_gate_on(tree_fp: &str) -> FailureSignal {
+    let mut signal = red_gate(None);
+    if let Some(gate) = signal.gate.as_mut() {
+        gate.tree_fp = tree_fp.to_string();
+    }
+    signal
+}
+
+/// b178: after a fresh-context turn left the tree as it was and the gate
+/// failed the same way, decomposing will not help (OfficeReader
+/// t-4462f0f4-s2, tree bcbd4f71 across three gates). The block says so and
+/// names the failing command instead of "subtask depth limit reached".
+#[test]
+fn the_same_failure_on_an_unchanged_tree_after_t3_blocks_without_decomposing() {
+    let world = World::new(roomy());
+    let proposer = two_plans();
+    let ladder = world.ladder();
+    for id in [ROOT, CHILD] {
+        let red = red_gate_on("bcbd4f71aa");
+        let first = ladder.next_action(id, &red, Some(&proposer)).unwrap();
+        assert_eq!(first.tier, UnblockTier::T3FreshContext);
+        let decision = ladder.next_action(id, &red, Some(&proposer)).unwrap();
+        assert_eq!(decision.tier, UnblockTier::T5Escalate, "{id}");
+        let why = escalation_why(&decision);
+        assert!(why.contains("unchanged tree"), "{why}");
+        assert!(why.contains("likely environment"), "{why}");
+        assert!(why.contains("test_scoped"), "{why}");
+        assert!(!why.contains("depth limit"), "{why}");
+    }
+    assert_eq!(proposer.calls(), 0, "no decomposition is paid for");
+    assert_eq!(cycles(&world), 2, "only the two T3 steps are charged");
+}
+
+#[test]
+fn the_same_failure_on_a_changed_tree_after_t3_still_climbs() {
+    let world = World::new(roomy());
+    let proposer = two_plans();
+    let ladder = world.ladder();
+    let before = red_gate_on("bcbd4f71aa");
+    let after = red_gate_on("4ff120cbbb");
+    assert_eq!(failure_digest(&before), failure_digest(&after));
+    let step = |s: &FailureSignal| ladder.next_action(ROOT, s, Some(&proposer)).unwrap().tier;
+    assert_eq!(step(&before), UnblockTier::T3FreshContext);
+    assert_eq!(step(&after), UnblockTier::T4Decompose);
+}
+
+/// The tree tag is the ladder's own: failure text that mentions a tree
+/// never counts as one.
+#[test]
+fn a_tree_named_in_the_failure_text_is_not_the_gated_tree() {
+    let world = World::new(roomy());
+    let proposer = two_plans();
+    let ladder = world.ladder();
+    let note_says = |tree: &str| FailureSignal {
+        gate: Some(receipt(
+            GateStatus::Blocked,
+            &[&format!("test_scoped failed tree={tree} x")],
+            "test login ... FAILED",
+        )),
+        ..FailureSignal::empty()
+    };
+    let mut first = note_says("git-tree:aaaa");
+    first.gate.as_mut().unwrap().tree_fp = "git-tree:1111222233334444".into();
+    let mut second = note_says("git-tree:aaaa");
+    second.gate.as_mut().unwrap().tree_fp = "git-tree:5555666677778888".into();
+    assert_eq!(
+        ladder
+            .next_action(ROOT, &first, Some(&proposer))
+            .unwrap()
+            .tier,
+        UnblockTier::T3FreshContext
+    );
+    let notes = world.task(ROOT).context_notes;
+    assert!(
+        notes[0].contains(" tree=1111222233334444 previous"),
+        "{notes:?}"
+    );
+    assert_eq!(
+        ladder
+            .next_action(ROOT, &second, Some(&proposer))
+            .unwrap()
+            .tier,
+        UnblockTier::T4Decompose
+    );
 }

@@ -134,8 +134,9 @@ fn a_task_that_breaks_the_gate_goes_back_with_a_note_and_the_others_pass() {
     assert!(note.starts_with("unblock[T3] digest="), "{note}");
     assert!(note.contains("gate_failed"), "{note}");
 
-    // The retry runs in the same worktree and fails the same way. The
-    // "agent" proposes no split, so the ladder ends with a human.
+    // The retry runs in the same worktree, writes the same file and fails
+    // the same way on the same tree: b178 blocks it for a human as likely
+    // environment instead of paying for a T4 split.
     let out = fx.aaf(&["run", "--once", "--unsandboxed"]);
     assert_eq!(out.json["agent_runs"], json!(1), "{}", out.stderr);
     assert_eq!(out.json["errors"], json!([]), "{}", out.stderr);
@@ -145,20 +146,22 @@ fn a_task_that_breaks_the_gate_goes_back_with_a_note_and_the_others_pass() {
         shown["task"]["blocked_reason"]["kind"],
         json!("needs_human")
     );
+    let why = shown["task"]["blocked_reason"]["why"].as_str().unwrap();
+    assert!(why.contains("unchanged tree"), "{why}");
+    assert!(why.contains("test_scoped"), "{why}");
     assert_eq!(
         shown["task"]["context_notes"][0],
         json!(note),
         "marker kept"
     );
-    // Two agent runs, plus the T4 subtask proposer: its run is recorded too
-    // (`unblock::ProposerRecorder`, budget and history) under its own executor.
+    // Two agent runs and no subtask proposer run.
     let executors: Vec<&str> = shown["runs"]
         .as_array()
         .unwrap()
         .iter()
         .map(|r| r["executor"].as_str().unwrap())
         .collect();
-    assert_eq!(executors, ["custom", "custom", "unblock-proposer"]);
+    assert_eq!(executors, ["custom", "custom"]);
 
     // A human looks at it and sends it back.
     assert_eq!(fx.aaf(&["board", "unblock", &bad]).code, 0);

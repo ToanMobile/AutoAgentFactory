@@ -72,7 +72,8 @@ fn a_red_gate_climbs_the_ladder_one_tier_per_run_and_keeps_the_markers() {
         task.blocked_reason,
         Some(BlockedReason::NeedsHuman { .. })
     ));
-    assert_eq!(task.unblock_cycles, 2);
+    // b178: the T5 block charges no cycle; only the T3 step did.
+    assert_eq!(task.unblock_cycles, 1);
     assert_eq!(
         task.context_notes, notes,
         "the T3 marker is still there, untouched"
