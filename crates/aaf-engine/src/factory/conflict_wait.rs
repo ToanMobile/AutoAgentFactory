@@ -16,13 +16,23 @@ use super::Deps;
 
 /// How long a due wait on an unmoved base is put off.
 pub(crate) const UNMOVED_RECHECK_SECS: i64 = 300;
+/// How long one wait may be put off in all (b177 review 2, P2-1): past it
+/// the wake goes ahead and spends a retry, so a base that never moves (a
+/// quiet repo, a fetch that keeps failing) ends in a person's block, with
+/// its notification, after the RFC-033 retries.
+pub(crate) const MAX_HOLD_SECS: i64 = 6 * 3600;
 
 /// Blocks `task` to wait for the base to move past the current tip.
 pub(crate) fn block_conflict_wait(deps: &Deps, task: &Task, detail: &str) -> PortResult<()> {
+    // The base the rebase met, not a stale local ref (review 2, P2-1).
+    if let Err(err) = deps.git.fetch_base() {
+        eprintln!("aaf: {}: fetch before a conflict wait: {err}", task.id);
+    }
     let base = deps.git.base_sha().unwrap_or_default();
+    let since = deps.now();
     let reason = BlockedReason::Infra {
         detail: super::unblock::one_line(
-            &format!("{CONFLICT_WAITS_FOR_BASE} base={base}: {detail}"),
+            &format!("{CONFLICT_WAITS_FOR_BASE} base={base} since={since}: {detail}"),
             300,
         ),
     };
@@ -36,17 +46,19 @@ pub(crate) fn block_conflict_wait(deps: &Deps, task: &Task, detail: &str) -> Por
     super::infra_retry::block_infra_marked(deps, task, &reason, detail)
 }
 
-/// The base sha a conflict wait recorded, if `detail` is one.
-fn waiting_base(detail: &str) -> Option<&str> {
-    detail
+/// The base sha and start time a conflict wait recorded, if `detail` is one.
+fn waiting_base(detail: &str) -> Option<(&str, i64)> {
+    let rest = detail
         .strip_prefix(CONFLICT_WAITS_FOR_BASE)?
-        .strip_prefix(" base=")?
-        .split(':')
-        .next()
+        .strip_prefix(" base=")?;
+    let (head, _) = rest.split_once(':')?;
+    let (base, since) = head.split_once(" since=")?;
+    Some((base, since.parse().ok()?))
 }
 
 /// Puts off, without spending a retry, every due conflict wait whose base
-/// has not moved. Runs right before `wake_due_blocked_tasks`.
+/// has not moved, for at most [`MAX_HOLD_SECS`] since the wait began. Runs
+/// right before `wake_due_blocked_tasks`.
 pub(crate) fn hold_unmoved_conflicts(deps: &Deps) -> PortResult<()> {
     let now = deps.now();
     let due: Vec<(Task, String)> = deps
@@ -55,11 +67,12 @@ pub(crate) fn hold_unmoved_conflicts(deps: &Deps) -> PortResult<()> {
         .into_iter()
         .filter(|t| t.retry_after.is_some_and(|at| at <= now))
         .filter_map(|t| {
-            let base = match &t.blocked_reason {
-                Some(BlockedReason::Infra { detail }) => waiting_base(detail)?.to_string(),
+            let (base, since) = match &t.blocked_reason {
+                Some(BlockedReason::Infra { detail }) => waiting_base(detail)?,
                 _ => return None,
             };
-            Some((t, base))
+            let base = base.to_string();
+            (now.saturating_sub(since) < MAX_HOLD_SECS).then_some((t, base))
         })
         .collect();
     if due.is_empty() {

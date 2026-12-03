@@ -136,3 +136,36 @@ fn a_persistent_conflict_waits_for_the_base_and_lands_without_an_agent_turn() {
     assert_eq!(world.state("t1"), TaskState::Done);
     assert_eq!(agent_runs(&world), runs_before, "no implementer turn");
 }
+
+/// Review 2 (P2-1): a base that never moves, or a fetch that keeps failing,
+/// holds a conflict wait only for `MAX_HOLD_SECS`; then the wake spends a
+/// retry, so the RFC-033 cap ends in a person's block.
+#[test]
+fn a_conflict_wait_on_a_base_that_never_moves_is_held_only_so_long() {
+    use crate::factory::conflict_wait::MAX_HOLD_SECS;
+    let mut world = World::new();
+    world.auto_merge = true;
+    world.add("t1");
+    world
+        .git
+        .0
+        .lock()
+        .unwrap()
+        .rebase_conflicts
+        .insert("t1".to_string(), vec!["src/lib.rs".to_string()]);
+    world.once();
+    world.once();
+    assert_eq!(world.state("t1"), TaskState::Blocked);
+    world.git.0.lock().unwrap().fail_fetch = true;
+
+    world.clock.0.fetch_add(4_000, Ordering::SeqCst);
+    world.once();
+    assert_eq!(world.state("t1"), TaskState::Blocked, "held while young");
+    assert_eq!(world.task("t1").auto_recover_count, 0);
+
+    world.clock.0.fetch_add(MAX_HOLD_SECS, Ordering::SeqCst);
+    world.once();
+    let task = world.task("t1");
+    assert_eq!(task.auto_recover_count, 1, "past the cap a retry is spent");
+    assert_ne!(task.state, TaskState::Blocked);
+}
