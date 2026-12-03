@@ -120,13 +120,44 @@ impl Lane<'_> {
             // lock alone may still block its receipt.
             proof_ok: Some(true),
         };
-        let (mut failed, mut deferred) = (Vec::new(), None);
+        // R24 (agy P2): a turn whose partner cannot run is thrown away with
+        // the retry, so no turn starts until every reviewer holds an
+        // account; the grants taken so far drop (and free their accounts)
+        // on the early return. Holding both, the two turns run together.
+        let mut grants = Vec::with_capacity(picked.len());
         for (reviewer, target) in &picked {
             let Some(grant) = target.accounts.acquire_for(&self.task_id, Purpose::Audit)? else {
-                deferred = Some(format!("no free account for reviewer {}", reviewer.id));
-                continue;
+                return Err(Exit::retry(
+                    "reviewer_deferred",
+                    format!("no free account for reviewer {}", reviewer.id),
+                ));
             };
-            match self.reviewer_turn(target, reviewer, &job, dry, &grant, &inputs) {
+            grants.push(grant);
+        }
+        let deps = self.deps;
+        let turns = std::thread::scope(|scope| {
+            let handles: Vec<_> = picked
+                .iter()
+                .zip(grants)
+                .map(|((reviewer, target), grant)| {
+                    let (job, inputs) = (&job, &inputs);
+                    // Each turn owns its grant: its account is freed when
+                    // that turn ends.
+                    scope.spawn(move || {
+                        reviewer_turn(deps, target, reviewer, job, dry, &grant, inputs)
+                    })
+                })
+                .collect();
+            // A turn that panicked panics the lane as it did when the turns
+            // ran inline, so the scheduler reaps its run (`lane_panic`).
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                .collect::<Vec<_>>()
+        });
+        let (mut failed, mut deferred) = (Vec::new(), None);
+        for turn in turns {
+            match turn {
                 Ok(PartialTurnResult::Completed(rec)) if passed(&rec) => {}
                 Ok(PartialTurnResult::Completed(rec)) => failed.push(finding(&rec)),
                 Ok(PartialTurnResult::Deferred(next)) => deferred = Some(describe_next(&next)),
@@ -141,25 +172,18 @@ impl Lane<'_> {
         }
         Ok(picked.into_iter().map(|(reviewer, _)| reviewer).collect())
     }
+}
 
-    fn reviewer_turn(
-        &self,
-        target: &StageTarget,
-        reviewer: &ReviewerConfig,
-        job: &GateJob,
-        dry: &Dry,
-        grant: &Grant,
-        inputs: &ReviewInputs,
-    ) -> aaf_domain::ports::PortResult<PartialTurnResult> {
-        run_reviewer_turn(
-            self.deps,
-            target,
-            reviewer,
-            job,
-            &dry.receipt,
-            "",
-            grant,
-            inputs,
-        )
-    }
+/// One adopt reviewer's turn; a free function so the two turns can run on
+/// their own threads (the lane itself is not `Sync`).
+fn reviewer_turn(
+    deps: &crate::factory::Deps,
+    target: &StageTarget,
+    reviewer: &ReviewerConfig,
+    job: &GateJob,
+    dry: &Dry,
+    grant: &Grant,
+    inputs: &ReviewInputs,
+) -> aaf_domain::ports::PortResult<PartialTurnResult> {
+    run_reviewer_turn(deps, target, reviewer, job, &dry.receipt, "", grant, inputs)
 }
