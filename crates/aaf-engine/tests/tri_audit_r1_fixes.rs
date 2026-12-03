@@ -115,6 +115,7 @@ fn plan_debate_rejects_locked_agent_config_and_conformance_skips_it() {
         resolved_from_previous: vec![],
         issues: vec![],
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
 
     let eval = evaluate_critique(&task, tmp.path(), &cfg, 1, &plan, &critique, &[], &[]);

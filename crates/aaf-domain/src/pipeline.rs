@@ -396,6 +396,10 @@ pub struct PlanCritique {
     #[serde(default)]
     pub issues: Vec<ReviewIssue>,
     pub verdict: PlanCritiqueVerdict,
+    /// b178: the one question the owner must answer when `verdict` is
+    /// `NEEDS_HUMAN`; older critiques carry none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_human_question: Option<String>,
 }
 
 /// Decision returned by a passing reviewer during Cross-Adjudication.

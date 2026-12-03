@@ -20,7 +20,7 @@ use super::worker::{self, Next, PlanChallengerPartialOutcome};
 use super::{Deps, unblock};
 use crate::git::TaskWorktree;
 use crate::plan_debate::prompt::{
-    build_author_prompt_with_failed_checks, build_challenger_prompt_with_failed_checks,
+    build_author_prompt_with_locks, build_challenger_prompt_with_failed_checks,
     build_plan_format_repair_prompt_with_prior,
 };
 use crate::plan_debate::schema::{
@@ -40,6 +40,8 @@ const PLAN_AUTHOR_DELTA_MAX_TURNS: u32 = 12;
 #[path = "plan_job/turn_exit.rs"]
 mod turn_exit;
 use turn_exit::{handle_limit_or_infra, record_failure};
+#[path = "plan_job/precheck.rs"]
+mod precheck;
 
 const PLAN_CHALLENGER_R1_MAX_TURNS: u32 = 24;
 const PLAN_CHALLENGER_DELTA_MAX_TURNS: u32 = 14;
@@ -194,16 +196,28 @@ fn run_plan_turn_in(
     };
     match role {
         DebateRole::Author => {
-            let prompt = build_author_prompt_with_failed_checks(
-                &task,
-                round,
-                snap.latest_plan.as_ref(),
-                snap.latest_critique.as_ref(),
-                &snap.open_issues,
-                &snap.failed_checks,
-                &steering,
-                &repo_ctx,
+            if round == 1
+                && let Some(next) = precheck::spec_lock_block(deps, &task)?
+            {
+                return Ok(next);
+            }
+            let lock_globs = crate::gate::head_lock::custom_control_plane_globs(
+                &deps.settings.repo.gate.head_lock_globs,
             );
+            let author_prompt = |prev: Option<&PlanContract>, failed: &[String]| {
+                build_author_prompt_with_locks(
+                    &task,
+                    round,
+                    prev,
+                    snap.latest_critique.as_ref(),
+                    &snap.open_issues,
+                    failed,
+                    &lock_globs,
+                    &steering,
+                    &repo_ctx,
+                )
+            };
+            let prompt = author_prompt(snap.latest_plan.as_ref(), &snap.failed_checks);
             let max_turns = if round >= 2 && snap.latest_plan.is_some() {
                 PLAN_AUTHOR_DELTA_MAX_TURNS
             } else {
@@ -219,6 +233,12 @@ fn run_plan_turn_in(
                 Parsed::Ok(id, val) => (id, val),
                 Parsed::Exit(next) => return Ok(next),
             };
+            let reprompt = |p: &PlanContract, failed: &[String]| author_prompt(Some(p), failed);
+            let (run_id, (plan, hash)) =
+                match precheck::checked_author_plan(&ctx, run_id, plan, hash, &reprompt)? {
+                    Parsed::Ok(id, val) => (id, val),
+                    Parsed::Exit(next) => return Ok(next),
+                };
             let payload = json!({
                 "round": round, "role": "author", "ok": true, "summary": plan.summary,
                 "plan_contract_hash": hash, "plan_contract": plan, "run_id": run_id,

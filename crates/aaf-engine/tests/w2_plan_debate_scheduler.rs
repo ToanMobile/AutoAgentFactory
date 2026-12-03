@@ -261,6 +261,15 @@ struct World {
 
 impl World {
     fn new(max_rounds: u32, tasks: &[(&str, Priority)]) -> Self {
+        Self::new_with(max_rounds, tasks, |_| {}, |_| {})
+    }
+
+    fn new_with(
+        max_rounds: u32,
+        tasks: &[(&str, Priority)],
+        tweak_cfg: impl FnOnce(&mut RepoConfig),
+        tweak_task: impl Fn(&mut Task),
+    ) -> Self {
         let tmp = TempDir::new().unwrap();
         let repo_dir = tmp.path().join("repo");
         std::fs::create_dir_all(&repo_dir).unwrap();
@@ -273,6 +282,7 @@ impl World {
         for &(id, prio) in tasks {
             let mut t = Task::new_root(id, &repo_root, id, spec.clone(), prio, 100);
             t.state = TaskState::Ready;
+            tweak_task(&mut t);
             db.insert_task(&t).unwrap();
         }
         let cfg_dir = tmp.path().join("claude-1").to_string_lossy().into_owned();
@@ -289,6 +299,7 @@ impl World {
         repo.pipeline.plan_debate = true;
         repo.pipeline.max_plan_rounds = max_rounds;
         repo.cross_audit.require_different_provider = true;
+        tweak_cfg(&mut repo);
         let dir = tmp.path().to_path_buf();
         let infra = Arc::new(StubInfra(dir.clone(), aaf_engine::gate::config_hash(&repo)));
         let (author, chal, imp) = (
@@ -566,4 +577,132 @@ fn a_lone_challenger_that_cannot_log_in_parks_its_task_not_the_factory() {
         waits.iter().any(|e| e.payload_json.contains("auth_wait")),
         "{waits:?}"
     );
+}
+
+fn blocked_why(db: &Db, id: &str) -> String {
+    match db.get_task(id).unwrap().blocked_reason {
+        Some(BlockedReason::NeedsHuman { why }) => why,
+        other => panic!("not blocked needs_human: {other:?}"),
+    }
+}
+
+fn lock_docs(repo: &mut RepoConfig) {
+    repo.gate.head_lock_globs.push("docs/locked.json".into());
+}
+
+/// b178 G1: a plan that lists a path the repo head-locks goes back to its
+/// author at once with the failed check; when the author keeps it, the task
+/// asks the owner about that path and no challenger is paid for (live
+/// GeelyEx2 t-e5eb9f73 ran 3 rounds of challengers on such a plan).
+#[test]
+fn a_plan_naming_a_head_locked_path_goes_back_to_its_author_before_any_challenger() {
+    let w = World::new_with(3, &[("t1", Priority::P1)], lock_docs, |_| {});
+    let locked = plan_v("Locked plan", "docs/locked.json", json!([]), &[]).to_string();
+    w.author.push(&locked);
+    w.author.push(&locked);
+
+    assert_eq!(w.run_once().blocked, vec!["t1"]);
+    assert_eq!(w.counts(), (2, 0, 0));
+    let reqs = w.author.reqs();
+    assert!(
+        reqs[0].prompt.contains("docs/locked.json"),
+        "globs not shown"
+    );
+    assert!(
+        reqs[1].prompt.contains("is head-locked"),
+        "{}",
+        reqs[1].prompt
+    );
+    let why = blocked_why(&w.db, "t1");
+    assert!(why.starts_with(PLAN_DEBATE_STALLED_PREFIX), "{why}");
+    assert!(
+        why.contains("docs/locked.json")
+            && why.contains("aaf board approve-plan t1")
+            && why.contains("aaf approve --task t1 --reviewer"),
+        "{why}"
+    );
+}
+
+/// b178 G1: an author that drops the locked path on that retry goes on to
+/// the challenger in the same round.
+#[test]
+fn an_author_that_drops_the_locked_path_on_the_retry_goes_on_to_the_challenger() {
+    let w = World::new_with(3, &[("t1", Priority::P1)], lock_docs, |_| {});
+    w.author
+        .push(plan_v("Locked plan", "docs/locked.json", json!([]), &[]).to_string());
+    w.author
+        .push(plan_v("Clean plan", "src/new_widget.rs", json!([]), &[]).to_string());
+    w.chal.push(crit_json("CONVERGED", json!([]), &[]));
+    w.imp.push("implemented widget");
+
+    let sum = w.run_once();
+    assert_eq!(sum.review, vec!["t1"], "{sum:?}");
+    assert_eq!(w.counts(), (2, 1, 1));
+    let evs =
+        w.db.events_for_task_by_kinds("t1", &[EventKind::PlanDebateTurn], u32::MAX)
+            .unwrap();
+    let rounds: Vec<u64> = evs
+        .iter()
+        .map(|e| {
+            serde_json::from_str::<Value>(&e.payload_json).unwrap()["round"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert!(rounds.iter().all(|&r| r == 1), "{rounds:?}");
+}
+
+fn lock_ci_scripts(repo: &mut RepoConfig) {
+    repo.gate.head_lock_globs.push("scripts/qa/ci/**".into());
+}
+
+/// b178 G3: a task whose spec names a head-locked control-plane file its
+/// scope does not authorize asks the owner before any paid planning; once
+/// the owner unblocks it, planning goes ahead.
+#[test]
+fn a_spec_naming_an_unauthorized_locked_file_asks_the_owner_before_planning() {
+    let w = World::new_with(3, &[("t1", Priority::P1)], lock_ci_scripts, |t| {
+        t.spec.description = "Make `scripts/qa/ci/aaf_scoped_test.sh` skip flaky suites.".into();
+        t.scope_paths = vec!["scripts/qa".into()];
+    });
+    assert_eq!(w.run_once().blocked, vec!["t1"]);
+    assert_eq!(w.counts(), (0, 0, 0));
+    let why = blocked_why(&w.db, "t1");
+    assert!(
+        why.contains("scripts/qa/ci/aaf_scoped_test.sh") && why.contains("aaf approve"),
+        "{why}"
+    );
+
+    w.db.set_state("t1", TaskState::Ready, None, 1_501).unwrap();
+    let unblock = json!({"from":"blocked","to":"ready","by":"human"});
+    emit(&w.db, "t1", EventKind::TaskStateChanged, unblock, 1_501);
+    w.author
+        .push(plan_v("Plan", "src/new_widget.rs", json!([]), &[]).to_string());
+    w.chal.push(crit_json("CONVERGED", json!([]), &[]));
+    w.imp.push("implemented");
+    assert_eq!(w.run_once().review, vec!["t1"]);
+    assert_eq!(w.counts(), (1, 1, 1));
+}
+
+/// b178 G3 stays exact: a locked directory, a URL, or a file the scope
+/// names exactly does not stop planning.
+#[test]
+fn a_spec_naming_locked_dirs_urls_or_authorized_files_plans_as_usual() {
+    let w = World::new_with(3, &[("t1", Priority::P1)], lock_ci_scripts, |t| {
+        t.spec.description =
+            "See scripts/qa/ci/ and https://example.test/.github/workflows/ci.yml; \
+                              update scripts/qa/ci/run.sh and .github/workflows/ci.yml."
+                .into();
+        t.scope_paths = vec![
+            "scripts/qa/ci/run.sh".into(),
+            ".github/workflows".into(),
+            "src".into(),
+        ];
+    });
+    w.author
+        .push(plan_v("Plan", "src/new_widget.rs", json!([]), &[]).to_string());
+    w.chal.push(crit_json("CONVERGED", json!([]), &[]));
+    w.imp.push("implemented");
+    assert_eq!(w.run_once().review, vec!["t1"]);
+    assert_eq!(w.counts(), (1, 1, 1));
 }

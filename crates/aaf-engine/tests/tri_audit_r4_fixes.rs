@@ -110,6 +110,7 @@ fn reusing_issue_id_across_rounds_or_within_reply_never_erases_unresolved_blocke
             proposed_fix: "enforce auth".to_string(),
         }],
         verdict: PlanCritiqueVerdict::Revise,
+        needs_human_question: None,
     };
     let e1 = evaluate_critique(&task, dir.path(), &cfg, 1, &plan, &r1_critique, &[], &[]);
     assert_eq!(e1.open_issues.len(), 1);
@@ -132,6 +133,7 @@ fn reusing_issue_id_across_rounds_or_within_reply_never_erases_unresolved_blocke
             proposed_fix: "fix bound".to_string(),
         }],
         verdict: PlanCritiqueVerdict::Revise,
+        needs_human_question: None,
     };
     let e2 = evaluate_critique(
         &task,
@@ -174,6 +176,7 @@ fn reusing_issue_id_across_rounds_or_within_reply_never_erases_unresolved_blocke
         }],
         issues: Vec::new(),
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
     let e3 = evaluate_critique(
         &task,
@@ -215,6 +218,7 @@ fn reusing_issue_id_across_rounds_or_within_reply_never_erases_unresolved_blocke
             },
         ],
         verdict: PlanCritiqueVerdict::Revise,
+        needs_human_question: None,
     };
     let e_dup = evaluate_critiques(
         &task,
@@ -401,6 +405,7 @@ fn multi_segment_numeric_location_suffix_is_preserved_in_evaluation() {
             proposed_fix: "fix".to_string(),
         }],
         verdict: PlanCritiqueVerdict::Revise,
+        needs_human_question: None,
     };
     let eval = evaluate_critique(&task, dir.path(), &cfg, 1, &plan, &critique, &[], &[]);
     assert_eq!(eval.open_issues.len(), 1);

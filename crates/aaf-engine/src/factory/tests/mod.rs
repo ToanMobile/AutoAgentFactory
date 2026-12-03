@@ -15,6 +15,7 @@ mod auto_double_gate;
 mod b177_self_heal;
 mod b178_disk;
 mod b178_gate;
+mod b178_split_backfill;
 mod base_ref;
 mod batch;
 mod commit_hooks;

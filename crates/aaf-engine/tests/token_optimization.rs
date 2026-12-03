@@ -101,6 +101,7 @@ fn sample_critique() -> PlanCritique {
         ],
         issues: vec![sample_issue()],
         resolved_from_previous: vec![],
+        needs_human_question: None,
     }
 }
 
@@ -171,6 +172,7 @@ fn plan_debate_delta_mode_compacts_critique_preserves_upheld_and_caps_steering()
                 reason: "Dispute lacked parser.rs edge-case proof".into(),
             },
         ],
+        needs_human_question: None,
     };
     let r3_upheld = build_author_prompt(
         &task,
@@ -196,6 +198,7 @@ fn plan_debate_delta_mode_compacts_critique_preserves_upheld_and_caps_steering()
         }],
         issues: vec![sample_issue()],
         resolved_from_previous: vec![],
+        needs_human_question: None,
     };
     let r3_omitted = build_author_prompt(
         &task,

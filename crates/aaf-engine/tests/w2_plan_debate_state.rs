@@ -167,6 +167,7 @@ fn max_plan_contract_bytes_32kib_enforced() {
         resolved_from_previous: vec![],
         issues: vec![],
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
     big_crit.checklist[0].evidence = "e".repeat(MAX_PLAN_CONTRACT_BYTES + 128);
     assert!(validate_plan_critique(&serde_json::to_string(&big_crit).unwrap()).is_err());
@@ -200,6 +201,7 @@ fn upheld_and_omitted_prior_issues_carry_forward_while_verified_fixed_clears() {
         ],
         issues: vec![], // Challenger omits I-1 from issues[]
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
 
     let eval = evaluate_critique(&task, tmp.path(), &cfg, 2, &plan, &critique, &prior, &[]);
@@ -228,6 +230,7 @@ fn location_validation_accepts_planned_new_file_and_drops_hallucinated_path() {
             issue("I-fake", IssueSeverity::P0, "security", "src/ghost.rs:9"),
         ],
         verdict: PlanCritiqueVerdict::Revise,
+        needs_human_question: None,
     };
 
     let eval = evaluate_critique(&task, tmp.path(), &cfg, 1, &plan, &critique, &[], &[]);
@@ -250,6 +253,7 @@ fn convergence_checked_before_max_plan_rounds() {
         resolved_from_previous: vec![],
         issues: vec![],
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
 
     let eval = evaluate_critique(&task, tmp.path(), &cfg, 3, &plan, &critique, &[], &[]);
@@ -275,6 +279,7 @@ fn repeat_set_stagnation_distinguishes_reduction_from_stall() {
         resolved_from_previous: vec![],
         issues: vec![issue("I-2", IssueSeverity::P1, "security", "src/new.rs:40")],
         verdict: PlanCritiqueVerdict::Revise,
+        needs_human_question: None,
     };
     let eval_r2 = evaluate_critique(&task, tmp.path(), &cfg, 2, &plan, &crit, &[], &prior_r2);
     assert!(!eval_r2.converged);
@@ -298,6 +303,7 @@ fn check4_docs_only_exemption_is_deterministic_never_trusts_tier_s() {
         resolved_from_previous: vec![],
         issues: vec![],
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
 
     // LLM claims tier_assessment = "S" on a .rs file with no tests -> fails Check #4.
@@ -437,6 +443,7 @@ fn plan_debate_enforces_open_questions_needs_human_multi_ac_and_non_doc_tests() 
         resolved_from_previous: vec![],
         issues: vec![],
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
     let ev_doc = evaluate_critique(
         &task,
@@ -525,5 +532,118 @@ fn a_regate_only_rework_keeps_the_converged_plan() {
     assert_eq!(
         next_step(&fresh_legacy, 3),
         DebateNext::RunAuthor { round: 1 }
+    );
+}
+
+fn needs_human_critique_json(extra: Value, issues: Value) -> String {
+    let mut crit = json!({
+        "checklist": passing_checklist(1),
+        "resolved_from_previous": [],
+        "issues": issues,
+        "verdict": "NEEDS_HUMAN",
+    });
+    if let (Some(obj), Some(more)) = (crit.as_object_mut(), extra.as_object()) {
+        obj.extend(more.clone());
+    }
+    crit.to_string()
+}
+
+/// b178 G2: a challenger's NEEDS_HUMAN carries its own question, and the
+/// block reason shows it instead of the generic text (live OfficeReader
+/// t-0faf25e8 showed only "blocking ambiguity or infeasible assumption").
+#[test]
+fn a_needs_human_critique_shows_the_challengers_question() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = RepoConfig::default();
+    let task = make_task(Priority::P1, vec!["ac1"]);
+    let plan = make_plan(vec!["src/a.rs"], vec![("AC-1", "tests/a.rs")], "M");
+    let raw = needs_human_critique_json(
+        json!({"needs_human_question": "Keep the old export? (1) keep (2) drop (Recommended)"}),
+        json!([]),
+    );
+    let critique = validate_plan_critique(&raw).unwrap();
+    let eval = evaluate_critique(&task, tmp.path(), &cfg, 1, &plan, &critique, &[], &[]);
+    let why = eval.needs_human_reason.unwrap_or_default();
+    assert!(
+        why.contains("Keep the old export? (1) keep (2) drop (Recommended)"),
+        "{why}"
+    );
+}
+
+/// b178 G2: without the field (older challengers), the reason falls back to
+/// the challenger's first P0/P1 description and proposed fix.
+#[test]
+fn a_needs_human_critique_without_a_question_shows_its_first_blocker() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("src")).unwrap();
+    fs::write(tmp.path().join("src/a.rs"), "").unwrap();
+    let cfg = RepoConfig::default();
+    let task = make_task(Priority::P1, vec!["ac1"]);
+    let plan = make_plan(vec!["src/a.rs"], vec![("AC-1", "tests/a.rs")], "M");
+    let p2 = json!({"id": "N-2", "severity": "P2", "category": "style", "location": "src/a.rs",
+                    "description": "naming nit", "proposed_fix": "rename"});
+    let p1 = json!({"id": "N-1", "severity": "P1", "category": "scope", "location": "src/a.rs:3",
+                    "description": "The spec does not say which reader format wins",
+                    "proposed_fix": "Ask: (1) PDF first (2) DOCX first (Recommended)"});
+    let raw = needs_human_critique_json(json!({}), json!([p2, p1]));
+    let critique = validate_plan_critique(&raw).unwrap();
+    let eval = evaluate_critique(&task, tmp.path(), &cfg, 1, &plan, &critique, &[], &[]);
+    let why = eval.needs_human_reason.unwrap_or_default();
+    assert!(
+        why.contains("The spec does not say which reader format wins")
+            && why.contains("(1) PDF first (2) DOCX first (Recommended)"),
+        "{why}"
+    );
+    assert!(!why.contains("naming nit"), "{why}");
+
+    let bare = validate_plan_critique(&needs_human_critique_json(json!({}), json!([]))).unwrap();
+    let eval = evaluate_critique(&task, tmp.path(), &cfg, 1, &plan, &bare, &[], &[]);
+    assert!(
+        eval.needs_human_reason
+            .unwrap_or_default()
+            .contains("blocking ambiguity or infeasible assumption")
+    );
+}
+
+/// b178 G1: a debate that ends failing only deterministic checks says which
+/// ones; head-locked paths become the owner's question instead of
+/// "reached max_plan_rounds".
+#[test]
+fn a_debate_that_ends_on_head_locked_paths_asks_the_owner_about_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = RepoConfig::default();
+    cfg.gate
+        .head_lock_globs
+        .push("docs/hardware-boundaries.json".into());
+    cfg.pipeline.max_plan_rounds = 3;
+    let task = make_task(Priority::P1, vec!["ac1"]);
+    let plan = make_plan(
+        vec!["src/a.rs", "docs/hardware-boundaries.json"],
+        vec![("AC-1", "tests/a.rs")],
+        "M",
+    );
+    let critique = validate_plan_critique(
+        &json!({"checklist": passing_checklist(1), "resolved_from_previous": [],
+                "issues": [], "verdict": "CONVERGED"})
+        .to_string(),
+    )
+    .unwrap();
+    let eval = evaluate_critique(&task, tmp.path(), &cfg, 3, &plan, &critique, &[], &[]);
+    assert!(eval.stalled && !eval.converged);
+    let why = eval.stall_reason.unwrap_or_default();
+    assert!(
+        why.contains("docs/hardware-boundaries.json") && why.contains("aaf approve"),
+        "{why}"
+    );
+    assert!(!why.contains("max_plan_rounds"), "{why}");
+
+    let mut uncovered = plan.clone();
+    uncovered.files_to_change.pop();
+    uncovered.red_green_tests.clear();
+    let eval = evaluate_critique(&task, tmp.path(), &cfg, 3, &uncovered, &critique, &[], &[]);
+    let why = eval.stall_reason.unwrap_or_default();
+    assert!(
+        why.contains("missing red_green_tests coverage for AC-1"),
+        "{why}"
     );
 }

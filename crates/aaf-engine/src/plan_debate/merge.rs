@@ -94,10 +94,21 @@ pub fn merge_critiques(
     } else {
         dedup_issues.to_vec()
     };
+    let needs_human_question = critiques
+        .iter()
+        .filter(|(_, c)| c.verdict == PlanCritiqueVerdict::NeedsHuman)
+        .find_map(|(_, c)| {
+            c.needs_human_question
+                .as_deref()
+                .map(str::trim)
+                .filter(|q| !q.is_empty())
+                .map(str::to_string)
+        });
     PlanCritique {
         checklist,
         resolved_from_previous: resolved,
         issues,
         verdict,
+        needs_human_question,
     }
 }

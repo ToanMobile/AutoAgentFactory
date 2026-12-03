@@ -408,6 +408,7 @@ fn control_plane_lock_allows_runner_configs_and_scope_dir_prefix() {
         resolved_from_previous: Vec::new(),
         issues: Vec::new(),
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
     let eval = evaluate_critiques(
         &task,

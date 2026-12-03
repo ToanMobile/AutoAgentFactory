@@ -340,6 +340,7 @@ fn plan_debate_and_adjudication_wire_shapes() {
             proposed_fix: "rename var".to_string(),
         }],
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
     let critique_wire = serde_json::to_value(&critique).unwrap();
     assert_eq!(critique_wire["verdict"], json!("CONVERGED"));

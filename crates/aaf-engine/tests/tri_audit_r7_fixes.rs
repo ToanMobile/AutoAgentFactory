@@ -429,12 +429,14 @@ fn real_git_ls_tree_fast_path_handles_matching_quoted_deleted_and_untracked_path
                 proposed_fix: "update".to_string(),
             }],
             verdict: PlanCritiqueVerdict::Converged,
+            needs_human_question: None,
         };
         let c2 = PlanCritique {
             checklist: full_passing_checklist(1),
             resolved_from_previous: Vec::new(),
             issues: Vec::new(),
             verdict: PlanCritiqueVerdict::Converged,
+            needs_human_question: None,
         };
         db.emit(
             &FactoryEvent::new(

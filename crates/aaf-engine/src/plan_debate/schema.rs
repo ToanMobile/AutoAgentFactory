@@ -39,7 +39,8 @@ pub fn plan_critique_json_schema() -> &'static str {
         r#""checklist":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["id","pass","evidence"],"properties":{"id":{"type":"string","minLength":1},"pass":{"type":"boolean"},"evidence":{"type":"string","minLength":1}}}},"#,
         r#""resolved_from_previous":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["issue_id","status","reason"],"properties":{"issue_id":{"type":"string","minLength":1},"status":{"type":"string","enum":["VERIFIED_FIXED","WITHDRAWN","UPHELD"]},"reason":{"type":"string"}}}},"#,
         r#""issues":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","severity","category","location","description","proposed_fix"],"properties":{"id":{"type":"string","minLength":1},"severity":{"type":"string","enum":["P0","P1","P2"]},"category":{"type":"string","minLength":1},"location":{"type":"string","minLength":1},"description":{"type":"string","minLength":1},"proposed_fix":{"type":"string"}}}},"#,
-        r#""verdict":{"type":"string","enum":["CONVERGED","REVISE","NEEDS_HUMAN"]}"#,
+        r#""verdict":{"type":"string","enum":["CONVERGED","REVISE","NEEDS_HUMAN"]},"#,
+        r#""needs_human_question":{"type":"string"}"#,
         r#"}}"#
     )
 }
