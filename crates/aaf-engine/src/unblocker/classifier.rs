@@ -141,6 +141,10 @@ pub struct FailureSignal {
     pub budget: BudgetCheck,
     /// Structured post-gate/cross-audit rejection detail (skips T3/T4 decomposition).
     pub audit_rejected: Option<String>,
+    /// b178: the gate's test commands idled out twice on a tree that passed
+    /// them this many times before, with no code change between (host
+    /// observed); `None` when not known.
+    pub timed_out_after_passes: Option<u32>,
 }
 
 impl FailureSignal {
@@ -155,6 +159,7 @@ impl FailureSignal {
             same_failure_count: 0,
             budget: BudgetCheck::Ok,
             audit_rejected: None,
+            timed_out_after_passes: None,
         }
     }
 }
@@ -213,6 +218,16 @@ pub fn classify(signal: &FailureSignal) -> BlockedReason {
                 detail: format!(
                     "{} of {} reruns passed without a code change",
                     rerun.passed, rerun.runs
+                ),
+            };
+        }
+        if let Some(passes) = signal.timed_out_after_passes
+            && passes > 0
+            && is_pure_test_timeout(receipt)
+        {
+            return BlockedReason::FlakyTest {
+                detail: format!(
+                    "timed out twice on a tree that passed it {passes} time(s) without a code change"
                 ),
             };
         }
@@ -287,6 +302,16 @@ pub fn classify(signal: &FailureSignal) -> BlockedReason {
 /// evidence (no critical static findings, head-lock/store-compliance clear,
 /// no tree-change/proof/hidden/batch-combination block, and no lint/build failure).
 pub fn is_pure_test_failure(receipt: &Receipt) -> bool {
+    only_test_commands_failed(receipt, false)
+}
+
+/// b178: as [`is_pure_test_failure`], but every failed test command timed
+/// out instead.
+pub fn is_pure_test_timeout(receipt: &Receipt) -> bool {
+    only_test_commands_failed(receipt, true)
+}
+
+fn only_test_commands_failed(receipt: &Receipt, timed_out: bool) -> bool {
     if receipt.status != GateStatus::Blocked
         || receipt
             .static_findings
@@ -307,9 +332,9 @@ pub fn is_pure_test_failure(receipt: &Receipt) -> bool {
     }
     let failed: Vec<_> = receipt.commands.iter().filter(|c| !c.passed()).collect();
     !failed.is_empty()
-        && failed
-            .iter()
-            .all(|c| !c.timed_out && matches!(c.name.as_str(), "test_scoped" | "test_full"))
+        && failed.iter().all(|c| {
+            c.timed_out == timed_out && matches!(c.name.as_str(), "test_scoped" | "test_full")
+        })
 }
 
 /// Short stable digest of a failure: two failures that differ only in

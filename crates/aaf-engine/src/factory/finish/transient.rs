@@ -91,7 +91,7 @@ pub(super) fn is_transient_oracle(receipt: &Receipt) -> bool {
     })
 }
 
-fn command_starved_for_slot(cmd: &CommandResult) -> bool {
+pub(super) fn command_starved_for_slot(cmd: &CommandResult) -> bool {
     if cmd.passed() {
         return false;
     }
@@ -115,6 +115,64 @@ fn command_starved_for_slot(cmd: &CommandResult) -> bool {
         && cmd.slot_waiting_at_kill
         && slot_log::is_slot_no_slot_line(last_line)
         && cmd.slot_wait_ms >= MIN_MEASURED_SLOT_WAIT_MS
+}
+
+/// b178: what a command prints when the disk under it is full. Narrower
+/// than `worker::is_transient_machine_error` on purpose: a gate command's
+/// output is the repository's, and a red test may well print "too many open
+/// files" or "cannot allocate memory" of its own (a leak is a real bug).
+const DISK_FULL_MARKERS: [&str; 2] = ["no space left on device", "disk quota exceeded"];
+
+fn command_ran_out_of_disk(cmd: &CommandResult) -> bool {
+    if cmd.passed() {
+        return false;
+    }
+    let lower = cmd.log_tail.to_ascii_lowercase();
+    DISK_FULL_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// True when a `BLOCKED` receipt failed only on its commands, with nothing
+/// else (head lock, store compliance, a critical finding) blocking it.
+pub(super) fn blocked_by_commands_alone(receipt: &Receipt) -> bool {
+    receipt.status == GateStatus::Blocked
+        && !receipt.reasons.is_empty()
+        && matches!(
+            receipt.head_lock.status,
+            LockStatus::Clear | LockStatus::Approved
+        )
+        && receipt.store_compliance.status != StoreStatus::Blocked
+        && !receipt
+            .static_findings
+            .iter()
+            .any(|f| f.severity == Severity::Critical)
+}
+
+/// True when every reason is the gate's own wording for one of `failed`,
+/// or a note that never blocks.
+pub(super) fn only_failed_command_reasons(receipt: &Receipt, failed: &[&CommandResult]) -> bool {
+    receipt.reasons.iter().all(|r| {
+        failed.iter().any(|c| {
+            r == &command_timed_out_reason(&c.name)
+                || c.exit_code
+                    .is_some_and(|code| r == &command_failed_exit_reason(&c.name, code))
+                || r == &format!("command {} was killed by a signal", c.name)
+        }) || r.starts_with("warning:")
+            || r.starts_with(THROTTLE_NOTE)
+            || r.starts_with("work tree: removed ")
+    })
+}
+
+/// b178: a `BLOCKED` receipt whose every failed command ran out of disk
+/// ("No space left on device"), with nothing else blocking it. The machine's
+/// failure, not the change's: an infra block that comes back on its own.
+pub(in crate::factory) fn is_disk_full_red(receipt: &Receipt) -> bool {
+    if !blocked_by_commands_alone(receipt) {
+        return false;
+    }
+    let failed: Vec<&CommandResult> = receipt.commands.iter().filter(|c| !c.passed()).collect();
+    !failed.is_empty()
+        && failed.iter().all(|c| command_ran_out_of_disk(c))
+        && only_failed_command_reasons(receipt, &failed)
 }
 
 /// An `aaf slot` that gave up waiting (exit 75) was seen waiting by the host

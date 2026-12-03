@@ -265,7 +265,8 @@ fn resolve_secret_allowlist(explicit: Option<&[String]>) -> Result<Vec<String>, 
     Ok(list)
 }
 
-fn parse_assertions(
+/// The flow's assertions, scrubbed and capped, whatever they report.
+fn read_assertions(
     assertions_path: &Path,
     temp_dir: &Path,
     flow_name: &str,
@@ -329,6 +330,16 @@ fn parse_assertions(
             }
         })
         .collect();
+    Ok(cleaned)
+}
+
+fn parse_assertions(
+    assertions_path: &Path,
+    temp_dir: &Path,
+    flow_name: &str,
+    secret_values: &[String],
+) -> Result<Vec<AssertionResult>, ProofError> {
+    let cleaned = read_assertions(assertions_path, temp_dir, flow_name, secret_values)?;
     if let Some(failed) = cleaned.iter().find(|a| !a.passed) {
         let summary = if failed.detail.is_empty() {
             failed.name.clone()
@@ -480,10 +491,13 @@ pub fn run_single_flow_with_timeout(
             &scrub_secrets(raw_tail.trim(), &secret_values),
             FLOW_ERROR_DETAIL_BYTES,
         );
-        let detail = if scrubbed.is_empty() {
+        // b178: after the tail's cap, so the flow's output never crowds out
+        // the detail of what it reported as failed.
+        let failed = failed_assertion_lines(&assertions_path, &temp_dir.path, &secret_values);
+        let detail = if scrubbed.is_empty() && failed.is_empty() {
             String::new()
         } else {
-            format!(": {scrubbed}")
+            format!(": {scrubbed}{failed}")
         };
         if !never_granted.is_empty() {
             return Err(ProofError::Invalid(format!(
@@ -508,6 +522,38 @@ pub fn run_single_flow_with_timeout(
         duration_ms,
     };
     Ok((result, image))
+}
+
+/// Failed assertions a failed flow still wrote, at most this many lines.
+const MAX_FAILED_ASSERTION_LINES: usize = 8;
+
+/// b178: best effort, the failed assertions a flow that exited non-zero
+/// wrote before it did, one host line each
+/// (`\n<PROOF_FAILED_ASSERTION_PREFIX><name>: <detail>`), scrubbed and
+/// capped like a passing flow's. A flow that names a failure on stdout but
+/// keeps its detail in the file (a visual judge's error) can then be told
+/// apart from a real failure. Nothing when the file is missing or invalid.
+fn failed_assertion_lines(
+    assertions_path: &Path,
+    temp_dir: &Path,
+    secret_values: &[String],
+) -> String {
+    let Ok(assertions) = read_assertions(assertions_path, temp_dir, "-", secret_values) else {
+        return String::new();
+    };
+    assertions
+        .iter()
+        .filter(|a| !a.passed)
+        .take(MAX_FAILED_ASSERTION_LINES)
+        .map(|a| {
+            format!(
+                "\n{}{}: {}",
+                aaf_domain::proof::PROOF_FAILED_ASSERTION_PREFIX,
+                a.name,
+                a.detail
+            )
+        })
+        .collect()
 }
 
 /// `aaf slot` gave up waiting for a heavy slot (the same code as a flow's

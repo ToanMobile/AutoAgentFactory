@@ -14,6 +14,7 @@ mod audit_retry;
 mod auto_double_gate;
 mod b177_self_heal;
 mod b178_disk;
+mod b178_gate;
 mod base_ref;
 mod batch;
 mod commit_hooks;
