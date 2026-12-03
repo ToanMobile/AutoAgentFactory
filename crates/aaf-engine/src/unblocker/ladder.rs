@@ -99,6 +99,19 @@ pub(crate) fn tried(task: &Task, tier: UnblockTier, digest: &str) -> bool {
 /// What the unblocker notes when it rebases a merge conflict.
 const REBASE_NOTE: &str = "rebase and re-gate";
 
+/// True when an audit rework came after the last fresh-context attempt:
+/// its findings are still for the agent (b177 review 2, P2-4), which an
+/// audit rework does not reset with a `rework:` note.
+fn rework_since_t3(task: &Task) -> bool {
+    let t3 = format!("unblock[{}]", UnblockTier::T3FreshContext.as_str());
+    let last_t3 = task.context_notes.iter().rposition(|n| n.starts_with(&t3));
+    let last_rework = task
+        .context_notes
+        .iter()
+        .rposition(|n| n.starts_with("audit_rework:"));
+    matches!((last_t3, last_rework), (Some(t3), Some(rework)) if rework > t3)
+}
+
 fn parse_note_errors(note: &str) -> Option<u32> {
     let rest = note.split("errors=").nth(1)?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
@@ -409,6 +422,16 @@ impl<'a> Ladder<'a> {
         // freeze count) and comes back to rebase onto a base that moved; a
         // person only after the infra retries are spent.
         if let BlockedReason::MergeConflict { detail } = &reason {
+            // A rejected tree must not wake to Gating as it is: with review
+            // findings pending, the agent takes the conflict and them.
+            if rework_since_t3(task) {
+                let text = format!("previous attempt failed (merge_conflict): {detail}");
+                self.note(task, t3, digest, &text, now)?;
+                let action = UnblockAction::RetryFreshContext {
+                    digest: digest.to_string(),
+                };
+                return Ok(WalkOutcome::Decision(t3, reason, action));
+            }
             let wait = BlockedReason::Infra {
                 detail: format!(
                     "merge conflict persisted after a rebase and a fresh attempt; \

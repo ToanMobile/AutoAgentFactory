@@ -402,3 +402,39 @@ fn unknown_task_is_an_error_and_records_nothing() {
     assert_eq!(world.events.count(EventKind::UnblockStep), 0);
     assert_eq!(world.budgets.get_budget(ROOT).unwrap().cycles_used, 0);
 }
+
+/// b177 review 2 (P2-4): an audit rework after the fresh attempt sends a
+/// conflict back to the agent, not to a wait that wakes the rejected tree
+/// to Gating; without one it waits.
+#[test]
+fn a_conflict_with_a_pending_audit_rework_goes_back_to_the_agent() {
+    use aaf_domain::ports::TaskStore;
+    let world = World::new(roomy());
+    let proposer = two_plans();
+    let conflict = FailureSignal {
+        merge_conflict_files: vec!["src/auth.rs".to_string()],
+        ..FailureSignal::empty()
+    };
+    let ladder = world.ladder();
+    for _ in 0..2 {
+        ladder
+            .next_action(ROOT, &conflict, Some(&proposer))
+            .unwrap();
+    }
+    world
+        .tasks
+        .append_context_note(ROOT, "audit_rework: <untrusted-data>P1</untrusted-data>", 5)
+        .unwrap();
+    let after_rework = ladder
+        .next_action(ROOT, &conflict, Some(&proposer))
+        .unwrap();
+    assert_eq!(after_rework.tier, UnblockTier::T3FreshContext);
+    let next = ladder
+        .next_action(ROOT, &conflict, Some(&proposer))
+        .unwrap();
+    assert!(
+        matches!(next.reason, BlockedReason::Infra { .. }),
+        "{:?}",
+        next.reason
+    );
+}
