@@ -19,6 +19,7 @@ mod audit_turn;
 pub mod batch;
 mod commit_lock;
 mod conflict_wait;
+pub mod disk_pause;
 pub mod dual_audit;
 mod finish;
 mod finish_land;
@@ -520,6 +521,10 @@ pub struct RunSummary {
     /// (read-only Plan Debate turns still progress).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub proof_device_paused: bool,
+    /// b178: nothing that cuts a worktree was started because the disk is
+    /// (nearly) full; the tasks kept their state.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disk_paused: bool,
     /// Why the run stopped taking tasks: the agent CLI failed for its
     /// account or the network (`AgentOutcome::infra`). Every further task
     /// would fail the same way, so none was started after it; the task it

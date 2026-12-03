@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 use aaf_domain::gate::Receipt;
 use aaf_domain::ports::{PortError, PortResult};
+use aaf_domain::task::TaskState;
 
 use crate::factory::ports::{GitOps, Integration};
 use crate::git::pr_feedback_gh::{PrFeedbackSnapshot, PrRef};
@@ -87,6 +88,15 @@ pub struct GitState {
     pub messages: Vec<String>,
     /// `fetch_base` moves the base to this (somebody pushed meanwhile).
     pub base_on_fetch: Option<u32>,
+    /// What `free_disk_bytes` reports (`None`: unknown).
+    pub free_bytes: Option<u64>,
+    /// `task_worktree` fails with this error (a full disk, say).
+    pub fail_task_worktree: Option<String>,
+    /// Number of times `task_worktree` was called.
+    pub task_worktree_calls: u32,
+    /// The task ids every `reclaim_idle_trees` call may touch (offered and
+    /// not protected).
+    pub reclaim_calls: Vec<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -110,6 +120,10 @@ impl GitOps for FakeGit {
     fn task_worktree(&self, task_id: &str) -> PortResult<TaskWorktree> {
         let tree = worktree(task_id);
         let mut state = self.0.lock().unwrap();
+        state.task_worktree_calls += 1;
+        if let Some(error) = &state.fail_task_worktree {
+            return Err(PortError::Io(error.clone()));
+        }
         state
             .trees
             .insert(tree.path.clone(), vec![task_id.to_string()]);
@@ -254,6 +268,24 @@ impl GitOps for FakeGit {
         Ok(state.pr.clone().unwrap_or(PrOutcome::Skipped {
             reason: "the repository has no remote".to_string(),
         }))
+    }
+    fn free_disk_bytes(&self) -> Option<u64> {
+        self.0.lock().unwrap().free_bytes
+    }
+    fn reclaim_idle_trees(
+        &self,
+        tasks: &[(String, TaskState)],
+        protected: &HashSet<String>,
+    ) -> crate::gc::GcReport {
+        let mut state = self.0.lock().unwrap();
+        state.reclaim_calls.push(
+            tasks
+                .iter()
+                .filter(|(id, _)| !protected.contains(id))
+                .map(|(id, _)| id.clone())
+                .collect(),
+        );
+        crate::gc::GcReport::default()
     }
     fn fetch_base(&self) -> PortResult<()> {
         let mut state = self.0.lock().unwrap();

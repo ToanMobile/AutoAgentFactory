@@ -276,6 +276,21 @@ pub trait GitOps: Send + Sync {
     fn prune_worktrees(&self) -> Result<(), GitError> {
         Ok(())
     }
+    /// b178: bytes free on the filesystem that holds the task worktrees;
+    /// `None` when unknown (an unknown reading never pauses dispatch).
+    fn free_disk_bytes(&self) -> Option<u64> {
+        None
+    }
+    /// b178: in-run reclaim of idle task trees (`gc::reclaim_idle_task_trees`):
+    /// clean Cancelled/Done trees go, Blocked trees lose only ignored build
+    /// caches; tasks in `protected` are never touched.
+    fn reclaim_idle_trees(
+        &self,
+        _tasks: &[(String, aaf_domain::task::TaskState)],
+        _protected: &HashSet<String>,
+    ) -> crate::gc::GcReport {
+        crate::gc::GcReport::default()
+    }
     /// Offline startup cleanup of clean `Done` tasks, dead-PID batch/scratch
     /// worktrees, stale merge refs, and stale fingerprint temp files. Must
     /// never acquire `.run.lock`, call the network, or open `aaf.db`.

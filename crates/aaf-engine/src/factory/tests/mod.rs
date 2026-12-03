@@ -13,6 +13,7 @@ mod audit_gate098_autofix_err;
 mod audit_retry;
 mod auto_double_gate;
 mod b177_self_heal;
+mod b178_disk;
 mod base_ref;
 mod batch;
 mod commit_hooks;

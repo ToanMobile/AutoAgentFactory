@@ -180,6 +180,8 @@ pub(super) struct LoopState {
     /// Clock time of the last landed sweep (`sweep_landed`).
     pub(super) last_landed_sweep_now: Option<i64>,
     pub(super) last_disk_sweep: Option<Instant>,
+    /// When `disk_paused` last read free space (b178).
+    pub(super) last_disk_probe: Option<Instant>,
     pub(super) last_pr_feedback: HashMap<String, i64>,
     pre_audits: HashMap<String, Box<PreGateAudit>>,
     pub(super) dual_review_in_flight: HashMap<String, DualReviewCoord>,
@@ -296,6 +298,8 @@ impl<'a> Scheduler<'a> {
                 // Plan v2 item 7: due merge retries run while other tasks
                 // work too, on their own thread (b168).
                 self.busy_sweep_review(scope)?;
+                // b178: busy or idle, reclaim disk before cutting new trees.
+                self.disk_guard_sweep()?;
                 self.start_jobs(scope)?;
                 self.start_adopt_job(scope, hooks.reap)?;
             }
@@ -375,7 +379,7 @@ impl<'a> Scheduler<'a> {
             } else {
                 self.state.jobs.len()
                     + parked
-                    + if capped || self.summary.proof_device_paused {
+                    + if capped || self.summary.proof_device_paused || self.summary.disk_paused {
                         0
                     } else {
                         board.candidates.len()
@@ -429,27 +433,6 @@ impl<'a> Scheduler<'a> {
                 &self.deps.settings.data_dir,
                 crate::throttle::slots::ceiling(0, cpus).max(16),
             );
-            if self.mode == Mode::Auto
-                && self
-                    .state
-                    .last_disk_sweep
-                    .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(300))
-                && !self.deps.settings.data_dir.as_os_str().is_empty()
-                && self.deps.settings.data_dir.join("aaf.db").is_file()
-            {
-                let worktrees_dir = if self.deps.settings.worktrees_dir.as_os_str().is_empty() {
-                    self.deps.settings.data_dir.join("worktrees")
-                } else {
-                    self.deps.settings.worktrees_dir.clone()
-                };
-                let _ = crate::gc::active_disk_guard_sweep(
-                    std::path::Path::new(&self.deps.settings.repo_root),
-                    &self.deps.settings.data_dir,
-                    &worktrees_dir,
-                    self.deps.now(),
-                );
-                self.state.last_disk_sweep = Some(Instant::now());
-            }
         }
     }
 
@@ -567,6 +550,20 @@ impl<'a> Scheduler<'a> {
 
     fn queue_gates(&mut self, jobs: Vec<GateJob>) -> PortResult<()> {
         if jobs.is_empty() {
+            return Ok(());
+        }
+        // b178: a gate round cuts a batch tree; on a full disk `--auto`
+        // holds it (no retry spent) until the pause is over. `--once` and
+        // `--drain` must end, so they run it (a full disk is then an infra
+        // block that comes back).
+        if self.mode == Mode::Auto && self.disk_paused(self.deps.now())? {
+            let at = Instant::now() + super::disk_pause::GATE_RECHECK;
+            for job in jobs {
+                self.gating_in_flight.insert(job.task_id.clone());
+                self.state
+                    .gate_retry_after
+                    .insert(job.task_id.clone(), (at, job));
+            }
             return Ok(());
         }
         let ids: Vec<String> = jobs.iter().map(|job| job.task_id.clone()).collect();
