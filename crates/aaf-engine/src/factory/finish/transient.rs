@@ -18,11 +18,7 @@ const FAST_SLOT_EXIT_MS: u64 = 60_000;
 const SLOT_BACKOFF_SECS: [u64; 3] = [15, 30, 60];
 const TRANSIENT_ONCE_BACKOFF_SECS: [u64; 3] = [1, 2, 4];
 const TRANSIENT_AUTO_BACKOFF_SECS: [u64; 3] = [10, 20, 40];
-#[cfg(not(test))]
 const PROOF_DEVICE_BACKOFF_SECS: [u64; 2] = [60, 180];
-/// Tests drive the device waits through the scheduler without sleeping.
-#[cfg(test)]
-const PROOF_DEVICE_BACKOFF_SECS: [u64; 2] = [0, 0];
 
 /// True when the failed commands in a slot-starvation receipt exited quickly
 /// (`< 60s`), meaning the scheduler should apply a short backoff before re-gating.
@@ -62,6 +58,11 @@ pub(in crate::factory) fn transient_gate_backoff(attempt: u32, auto_mode: bool) 
 
 /// Non-blocking backoff while waiting in `Gating` for an offline proof device/emulator.
 pub(in crate::factory) fn proof_device_backoff(attempt: u32) -> Duration {
+    // Tests drive the device waits through the scheduler without sleeping;
+    // the table itself is asserted in `production_device_backoff_is_1_then_3_minutes`.
+    if cfg!(test) {
+        return Duration::ZERO;
+    }
     let idx =
         usize::try_from(attempt.saturating_sub(1)).unwrap_or(PROOF_DEVICE_BACKOFF_SECS.len() - 1);
     let secs = PROOF_DEVICE_BACKOFF_SECS
@@ -167,4 +168,12 @@ pub(in crate::factory) fn is_transient_slot_starvation(receipt: &Receipt) -> boo
             || r.starts_with(THROTTLE_NOTE)
             || r.starts_with("work tree: removed "))
     })
+}
+
+#[cfg(test)]
+mod device_backoff_tests {
+    #[test]
+    fn production_device_backoff_is_1_then_3_minutes() {
+        assert_eq!(super::PROOF_DEVICE_BACKOFF_SECS, [60, 180]);
+    }
 }

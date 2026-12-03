@@ -77,7 +77,10 @@ pub(crate) fn block_infra_marked(
 /// that stays offline) is the host's, not the task's: an infra block that
 /// comes back on its own (a person only after [`INFRA_RETRY_MAX`]). A task
 /// stopped while its finished tree was in Gating wakes to Gating, so a
-/// comeback never spends an implementer turn on reviewed work.
+/// comeback never spends an implementer turn on reviewed work. Any other
+/// state wakes to Ready (b177 review 2, P3, left as is): in Running the
+/// agent turn may not have finished, and a Review task has a PR whose
+/// re-gate path is not this one.
 pub(crate) fn block_machine_failure(deps: &Deps, task_id: &str, why: &str) -> PortResult<()> {
     let task = deps.store.get_task(task_id)?;
     let detail = if task.state == TaskState::Gating {
