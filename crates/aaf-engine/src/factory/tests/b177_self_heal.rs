@@ -169,3 +169,35 @@ fn a_conflict_wait_on_a_base_that_never_moves_is_held_only_so_long() {
     assert_eq!(task.auto_recover_count, 1, "past the cap a retry is spent");
     assert_ne!(task.state, TaskState::Blocked);
 }
+
+/// Review 2 (P2-3): a task titled with another task's tag neither blocks on
+/// its own factory commit nor carries the tag into its commit or PR title.
+#[test]
+fn a_task_title_tag_reaches_neither_the_commit_nor_the_pull_request() {
+    use aaf_domain::ports::TaskStore;
+    use aaf_domain::task::{Priority, Task};
+    let world = World::new();
+    let mut task = Task::new_root(
+        "t1",
+        super::fakes::REPO,
+        "follow-up to the review (t-other001)".to_string(),
+        super::fakes::spec(),
+        Priority::P2,
+        1,
+    );
+    task.state = TaskState::Ready;
+    world.db.insert_task(&task).unwrap();
+    world.git.0.lock().unwrap().pr = Some(crate::git::PrOutcome::Opened {
+        url: "https://example.invalid/pr/7".to_string(),
+    });
+
+    world.once();
+
+    assert_eq!(world.state("t1"), TaskState::Review);
+    let messages = world.git.0.lock().unwrap().messages.clone();
+    assert!(!messages.is_empty());
+    assert!(
+        messages.iter().all(|m| !m.contains("(t-other001)")),
+        "{messages:?}"
+    );
+}

@@ -123,6 +123,32 @@ pub fn subject_task_tag(subject: &str) -> Option<&str> {
     (id.starts_with("t-") && validate_task_id(id).is_ok()).then_some(id)
 }
 
+/// `title` without any ` (<task id>)` tag (b177 review 2, P2-3): the
+/// factory's own commit subject and pull request title come from a task's
+/// title, and a tag there would close that other task once it landed.
+pub fn without_task_tags(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut rest = title;
+    while let Some(open) = rest.find('(') {
+        let after = &rest[open + 1..];
+        match after.find(')') {
+            Some(close)
+                if after[..close].starts_with("t-")
+                    && validate_task_id(&after[..close]).is_ok() =>
+            {
+                out.push_str(rest[..open].trim_end());
+                rest = &after[close + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
 /// `subject` without a trailing ` (#N)` (a squash title's PR number).
 fn without_pr_number(subject: &str) -> &str {
     let subject = subject.trim();
@@ -326,6 +352,23 @@ mod tests {
                 .drop_reverted(claims, &trailers)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn task_tags_are_stripped_from_a_title() {
+        assert_eq!(
+            without_task_tags("follow-up to the review (t-other001)"),
+            "follow-up to the review"
+        );
+        assert_eq!(
+            without_task_tags("fix(search): x (t-abcdef12) more (t-abcdef13-s2)"),
+            "fix(search): x more"
+        );
+        assert_eq!(
+            without_task_tags("voice #457 (3/4): undo"),
+            "voice #457 (3/4): undo"
+        );
+        assert!(subject_task_tag(&without_task_tags("a (t-abcdef12)")).is_none());
     }
 
     #[test]

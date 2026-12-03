@@ -537,10 +537,10 @@ fn agent(
     }
 
     if outcome.succeeded() {
-        if let Err(error) = deps
-            .git
-            .commit_all(&worktree, &format!("aaf: {}", task.title))
-        {
+        if let Err(error) = deps.git.commit_all(
+            &worktree,
+            &format!("aaf: {}", super::landed::without_task_tags(&task.title)),
+        ) {
             return after_commit_failure(deps, task_id, &worktree, outcome, error, grant, routed);
         }
         if let Some(problem) = hook_problem_any(deps, &worktree.path, hook_req, &hook) {

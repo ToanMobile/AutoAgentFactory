@@ -698,7 +698,10 @@ pub(super) fn commit_earlier_attempt(
     task: &Task,
     worktree: &TaskWorktree,
 ) -> PortResult<EarlierAttempt> {
-    let message = format!("aaf: {} (earlier attempt)", task.title);
+    let message = format!(
+        "aaf: {} (earlier attempt)",
+        super::landed::without_task_tags(&task.title)
+    );
     match deps.git.commit_all(worktree, &message) {
         // A rerun picks up what landed on the base since (finished
         // subtasks, other tasks). A conflict is aborted and left for the

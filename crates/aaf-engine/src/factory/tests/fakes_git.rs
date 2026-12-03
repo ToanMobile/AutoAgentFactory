@@ -83,6 +83,8 @@ pub struct GitState {
     pub on_landed: Option<Box<dyn Fn() + Send>>,
     /// `AAF-Task:` ids `foreign_task_trailers` finds in every task's commits.
     pub trailer_ids: Vec<String>,
+    /// Every `commit_all` message and `open_pr` title, in call order.
+    pub messages: Vec<String>,
 }
 
 #[derive(Default)]
@@ -111,9 +113,11 @@ impl GitOps for FakeGit {
             .insert(tree.path.clone(), vec![task_id.to_string()]);
         Ok(tree)
     }
-    fn commit_all(&self, worktree: &TaskWorktree, _message: &str) -> PortResult<()> {
+    fn commit_all(&self, worktree: &TaskWorktree, message: &str) -> PortResult<()> {
         let entry = format!("commit:{}", task_of(&worktree.path));
-        self.0.lock().unwrap().log.push(entry);
+        let mut state = self.0.lock().unwrap();
+        state.log.push(entry);
+        state.messages.push(message.to_string());
         Ok(())
     }
     fn has_changes(&self, worktree: &TaskWorktree) -> PortResult<bool> {
@@ -234,11 +238,12 @@ impl GitOps for FakeGit {
     fn open_pr(
         &self,
         worktree: &TaskWorktree,
-        _title: &str,
+        title: &str,
         _receipt: &Receipt,
         note: Option<&str>,
     ) -> PortResult<PrOutcome> {
         let mut state = self.0.lock().unwrap();
+        state.messages.push(title.to_string());
         let entry = (task_of(&worktree.path), note.map(str::to_string));
         state.pr_notes.push(entry);
         if let Some(error) = &state.pr_error {

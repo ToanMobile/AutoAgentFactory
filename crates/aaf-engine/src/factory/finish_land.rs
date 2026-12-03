@@ -150,7 +150,12 @@ pub(super) fn open_pr(
     let note = pr_note(deps, job, task, receipt, gated_in);
     let opened = deps
         .git
-        .open_pr(&job.worktree, &task.title, receipt, note.as_deref())
+        .open_pr(
+            &job.worktree,
+            &super::landed::without_task_tags(&task.title),
+            receipt,
+            note.as_deref(),
+        )
         .unwrap_or_else(|err| {
             let reason = unblock::one_line(&err.to_string(), 300);
             push_warning(warnings, format!("{}: no pull request: {reason}", task.id));
@@ -185,7 +190,12 @@ pub(super) fn land_pr_merge(
     let note = pr_note(deps, job, task, receipt, gated_in);
     let opened = deps
         .git
-        .open_pr(&job.worktree, &task.title, receipt, note.as_deref())
+        .open_pr(
+            &job.worktree,
+            &super::landed::without_task_tags(&task.title),
+            receipt,
+            note.as_deref(),
+        )
         .unwrap_or_else(|err| {
             let reason = unblock::one_line(&err.to_string(), 300);
             push_warning(warnings, format!("{}: no pull request: {reason}", task.id));
