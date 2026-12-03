@@ -28,7 +28,11 @@ pub(crate) fn backfill_split_edges(deps: &Deps) -> Vec<String> {
         Err(err) => return vec![format!("split edge backfill: {err}")],
     }
     let mut warnings = backfill_once(deps);
-    if warnings.iter().all(|w| !w.starts_with(LIST_FAILED))
+    // Review P2-4: a failed edge write leaves the marker unset, so the next
+    // start tries again (existing edges make that idempotent).
+    if warnings
+        .iter()
+        .all(|w| !w.starts_with(LIST_FAILED) && !w.starts_with(EDGE_FAILED))
         && let Err(err) = deps.store.set_meta(&marker, "1")
     {
         warnings.push(format!("split edge backfill marker: {err}"));
@@ -39,6 +43,7 @@ pub(crate) fn backfill_split_edges(deps: &Deps) -> Vec<String> {
 /// Meta key prefix (plus the repo root) set once the backfill has run.
 const BACKFILL_DONE_PREFIX: &str = "b178_split_edge_backfill:";
 const LIST_FAILED: &str = "split edge backfill could not read the board: ";
+const EDGE_FAILED: &str = "split edge backfill failed to add ";
 
 fn backfill_once(deps: &Deps) -> Vec<String> {
     let mut warnings = Vec::new();
@@ -83,9 +88,7 @@ fn backfill_once(deps: &Deps) -> Vec<String> {
                 Err(PortError::Conflict(msg)) => {
                     warnings.push(format!("split edge backfill skipped: {msg}"));
                 }
-                Err(err) => warnings.push(format!(
-                    "split edge backfill {task_id} -> {blocked_by}: {err}"
-                )),
+                Err(err) => warnings.push(format!("{EDGE_FAILED}{task_id} -> {blocked_by}: {err}")),
             }
         }
     }
@@ -161,8 +164,11 @@ fn sibling_edges(deps: &Deps, set: &[(u32, &Task)]) -> Vec<(String, String)> {
         for j in earlier_plans_named(plan, &per_plan_paths[..i]) {
             blockers.push(&set[j].1.id);
         }
+        // Review P2-4: only an earlier sibling, so a forward mention cannot
+        // invert the order.
+        let own = set[i].0;
         for n in named_subtask_numbers(&plan.description) {
-            if let Some((_, dep)) = set.iter().find(|(m, _)| *m == n) {
+            if let Some((_, dep)) = set.iter().find(|(m, _)| *m == n && n < own) {
                 blockers.push(&dep.id);
             }
         }
@@ -197,7 +203,15 @@ fn named_subtask_numbers(text: &str) -> Vec<u32> {
     let mut out = Vec::new();
     let mut rest = lower.as_str();
     while let Some(pos) = rest.find(NEEDLE) {
+        // Review P2-4: "no longer / does not / doesn't depend on subtask N".
+        let before = &rest[..pos];
+        let negated = ["no longer ", "not ", "n't ", "never "]
+            .iter()
+            .any(|neg| before.trim_end_matches(' ').ends_with(neg.trim_end()));
         rest = &rest[pos + NEEDLE.len()..];
+        if negated {
+            continue;
+        }
         let digits: String = rest
             .trim_start_matches([' ', '#'])
             .chars()

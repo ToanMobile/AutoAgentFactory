@@ -152,3 +152,30 @@ fn the_backfill_uses_approved_plans_and_named_subtasks_once() {
     assert!(backfill_split_edges(&world.deps()).is_empty());
     assert!(world.db.deps_of(&c3).unwrap().is_empty());
 }
+
+/// b178 review P2-4: only an earlier sibling counts, and a negated mention
+/// adds no edge, so a forward reference cannot invert the order.
+#[test]
+fn the_backfill_ignores_forward_and_negated_subtask_mentions() {
+    let world = World::new();
+    let parent = world.add("t-fwd");
+    let s1 = child(
+        &world,
+        &parent,
+        1,
+        "Add the seam in app/src/A.kt. Subtask 3 depends on subtask 1; also depends on subtask 3 later.",
+        TaskState::Ready,
+    );
+    let s2 = child(
+        &world,
+        &parent,
+        2,
+        "Touch app/src/B.kt. This no longer depends on subtask 1.",
+        TaskState::Ready,
+    );
+    let _s3 = child(&world, &parent, 3, "Touch app/src/C.kt.", TaskState::Ready);
+    // Disjoint files: no chain rule applies, only the mentions could.
+    let _ = backfill_split_edges(&world.deps());
+    assert!(world.db.deps_of(&s1).unwrap().is_empty(), "no forward edge");
+    assert!(world.db.deps_of(&s2).unwrap().is_empty(), "negated mention");
+}
