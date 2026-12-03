@@ -6,8 +6,38 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::plan_debate::structure::{
-    deterministic_block_reason, plan_structure_failures, unauthorized_locked_plan_paths,
+    deterministic_block_reason, head_lock_owner_question, plan_structure_failures,
+    spec_unauthorized_locked_paths, unauthorized_locked_plan_paths,
 };
+
+/// Words of the G3 block reason, so it is asked only once per task.
+const SPEC_LOCK_MARKER: &str = "the task spec names head-locked";
+
+/// b178 G3: before the first paid author turn, a task whose spec names a
+/// head-locked control-plane file its scope does not authorize asks the
+/// owner. Asked once: after the owner unblocks it, planning goes ahead (and
+/// the plan checks still keep the file out of an unauthorized plan).
+pub(super) fn spec_lock_block(deps: &Deps, task: &Task) -> PortResult<Option<Next>> {
+    let paths = spec_unauthorized_locked_paths(task, &deps.settings.repo);
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let asked = deps
+        .store
+        .events_for_task_by_kinds(&task.id, &[EventKind::TaskStateChanged], u32::MAX)?
+        .iter()
+        .any(|ev| ev.payload_json.contains(SPEC_LOCK_MARKER));
+    if asked {
+        return Ok(None);
+    }
+    let question = head_lock_owner_question(&task.id, &paths);
+    unblock::block_untried(
+        deps,
+        &task.id,
+        &format!("{PLAN_DEBATE_STALLED_PREFIX} {SPEC_LOCK_MARKER} file(s); {question}"),
+    )?;
+    Ok(Some(Next::Blocked))
+}
 
 /// Re-checks the author's parsed plan; `reprompt` builds the retry prompt
 /// from that plan and its failed checks. `Parsed::Ok` carries the plan the

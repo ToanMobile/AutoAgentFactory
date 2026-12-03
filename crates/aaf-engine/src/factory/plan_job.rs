@@ -196,6 +196,11 @@ fn run_plan_turn_in(
     };
     match role {
         DebateRole::Author => {
+            if round == 1
+                && let Some(next) = precheck::spec_lock_block(deps, &task)?
+            {
+                return Ok(next);
+            }
             let lock_globs = crate::gate::head_lock::custom_control_plane_globs(
                 &deps.settings.repo.gate.head_lock_globs,
             );

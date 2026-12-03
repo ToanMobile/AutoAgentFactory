@@ -72,6 +72,42 @@ pub fn unauthorized_locked_plan_paths(
         .collect()
 }
 
+/// b178 G3: head-locked control-plane files the task's title, description or
+/// acceptance criteria name exactly (a whole repo-relative file path, never a
+/// directory, glob or URL) that no `scope_paths` entry authorizes.
+pub fn spec_unauthorized_locked_paths(task: &Task, cfg: &RepoConfig) -> Vec<String> {
+    let explicit_scope: Vec<String> = task
+        .scope_paths
+        .iter()
+        .filter_map(|p| normalize_repo_path(p).ok())
+        .collect();
+    let globs = &cfg.gate.head_lock_globs;
+    std::iter::once(task.title.as_str())
+        .chain(std::iter::once(task.spec.description.as_str()))
+        .chain(task.spec.acceptance.iter().map(String::as_str))
+        .flat_map(str::split_whitespace)
+        .filter_map(|token| {
+            let raw = token
+                .trim_start_matches(['`', '\'', '"', '(', '[', '<'])
+                .trim_end_matches(['`', '\'', '"', ',', ';', ':', ')', ']', '>', '.', '!', '?']);
+            if !raw.contains('/')
+                || raw.ends_with('/')
+                || raw.starts_with('/')
+                || raw.contains("://")
+                || raw.contains(['*', '?', '{', '['])
+            {
+                return None;
+            }
+            let norm = normalize_repo_path(raw).ok()?;
+            (is_locked_control_plane_path(&norm, globs)
+                && !is_locked_path_authorized_by_scope(&norm, &explicit_scope, globs))
+            .then_some(norm)
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// The owner's decision about head-locked `paths` a plan needs. An agent
 /// never edits them on its own; the owner allows them or has them dropped.
 pub fn head_lock_owner_question(task_id: &str, paths: &[String]) -> String {

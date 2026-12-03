@@ -649,3 +649,58 @@ fn an_author_that_drops_the_locked_path_on_the_retry_goes_on_to_the_challenger()
         .collect();
     assert!(rounds.iter().all(|&r| r == 1), "{rounds:?}");
 }
+
+fn lock_ci_scripts(repo: &mut RepoConfig) {
+    repo.gate.head_lock_globs.push("scripts/qa/ci/**".into());
+}
+
+/// b178 G3: a task whose spec names a head-locked control-plane file its
+/// scope does not authorize asks the owner before any paid planning; once
+/// the owner unblocks it, planning goes ahead.
+#[test]
+fn a_spec_naming_an_unauthorized_locked_file_asks_the_owner_before_planning() {
+    let w = World::new_with(3, &[("t1", Priority::P1)], lock_ci_scripts, |t| {
+        t.spec.description = "Make `scripts/qa/ci/aaf_scoped_test.sh` skip flaky suites.".into();
+        t.scope_paths = vec!["scripts/qa".into()];
+    });
+    assert_eq!(w.run_once().blocked, vec!["t1"]);
+    assert_eq!(w.counts(), (0, 0, 0));
+    let why = blocked_why(&w.db, "t1");
+    assert!(
+        why.contains("scripts/qa/ci/aaf_scoped_test.sh") && why.contains("aaf approve"),
+        "{why}"
+    );
+
+    w.db.set_state("t1", TaskState::Ready, None, 1_501).unwrap();
+    let unblock = json!({"from":"blocked","to":"ready","by":"human"});
+    emit(&w.db, "t1", EventKind::TaskStateChanged, unblock, 1_501);
+    w.author
+        .push(plan_v("Plan", "src/new_widget.rs", json!([]), &[]).to_string());
+    w.chal.push(crit_json("CONVERGED", json!([]), &[]));
+    w.imp.push("implemented");
+    assert_eq!(w.run_once().review, vec!["t1"]);
+    assert_eq!(w.counts(), (1, 1, 1));
+}
+
+/// b178 G3 stays exact: a locked directory, a URL, or a file the scope
+/// names exactly does not stop planning.
+#[test]
+fn a_spec_naming_locked_dirs_urls_or_authorized_files_plans_as_usual() {
+    let w = World::new_with(3, &[("t1", Priority::P1)], lock_ci_scripts, |t| {
+        t.spec.description =
+            "See scripts/qa/ci/ and https://example.test/.github/workflows/ci.yml; \
+                              update scripts/qa/ci/run.sh and .github/workflows/ci.yml."
+                .into();
+        t.scope_paths = vec![
+            "scripts/qa/ci/run.sh".into(),
+            ".github/workflows".into(),
+            "src".into(),
+        ];
+    });
+    w.author
+        .push(plan_v("Plan", "src/new_widget.rs", json!([]), &[]).to_string());
+    w.chal.push(crit_json("CONVERGED", json!([]), &[]));
+    w.imp.push("implemented");
+    assert_eq!(w.run_once().review, vec!["t1"]);
+    assert_eq!(w.counts(), (1, 1, 1));
+}
