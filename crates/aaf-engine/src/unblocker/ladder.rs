@@ -262,7 +262,15 @@ impl<'a> Ladder<'a> {
             QuotaRoute::Wait
         });
         let now = self.clock.now();
-        let task = self.reset_after_clear_gate(self.tasks.get_task(task_id)?, now)?;
+        let task = self.tasks.get_task(task_id)?;
+        // b178 review P1-3: only a red gate opens a new episode after a CLEAR
+        // one. A merge conflict or a post-gate audit rejection follows a
+        // CLEAR gate by nature; resetting for it would repeat T2/T3 forever.
+        let task = if gate_red_without_conflict(signal) {
+            self.reset_after_clear_gate(task, now)?
+        } else {
+            task
+        };
         let digest = failure_digest(signal);
         let classified = classify(signal);
         let gate_diag = extract_gate_diagnostics(signal);
@@ -794,4 +802,14 @@ impl<'a> Ladder<'a> {
         let ev = FactoryEvent::new(EventKind::FactoryUnfrozen, "{}", self.clock.now());
         self.events.emit(&ev).map(|_| ())
     }
+}
+
+/// A failure the gate itself found (a non-CLEAR receipt) with no merge
+/// conflict: the only kind a later CLEAR gate can be news for.
+fn gate_red_without_conflict(signal: &FailureSignal) -> bool {
+    signal.merge_conflict_files.is_empty()
+        && signal
+            .gate
+            .as_ref()
+            .is_some_and(|g| g.status != aaf_domain::gate::GateStatus::Clear)
 }

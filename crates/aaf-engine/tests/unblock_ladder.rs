@@ -607,6 +607,35 @@ fn a_clear_gate_resets_the_ladder_for_a_later_failure() {
     assert_eq!(step(CHILD), UnblockTier::T5Escalate);
 }
 
+/// b178 review P1-3: a merge conflict comes after a CLEAR gate by nature
+/// (it is found at land), so that gate starts no new episode for it; the
+/// conflict climbs to the b177 base wait instead of paying T2/T3 again.
+#[test]
+fn a_clear_gate_does_not_reset_the_ladder_for_a_merge_conflict() {
+    let world = World::new(roomy());
+    let proposer = two_plans();
+    let conflict = FailureSignal {
+        merge_conflict_files: vec!["src/auth.rs".to_string()],
+        ..FailureSignal::empty()
+    };
+    let ladder = world.ladder();
+    for _ in 0..2 {
+        ladder
+            .next_action(ROOT, &conflict, Some(&proposer))
+            .unwrap();
+    }
+    clear_gate(&world, ROOT, "fp-green");
+    let next = ladder
+        .next_action(ROOT, &conflict, Some(&proposer))
+        .unwrap();
+    assert!(
+        matches!(next.reason, BlockedReason::Infra { .. }),
+        "{:?} {:?}",
+        next.tier,
+        next.reason
+    );
+}
+
 fn red_gate_on(tree_fp: &str) -> FailureSignal {
     let mut signal = red_gate(None);
     if let Some(gate) = signal.gate.as_mut() {
