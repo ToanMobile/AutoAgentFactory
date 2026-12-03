@@ -7,6 +7,17 @@ use serde::{Deserialize, Serialize};
 /// to Gating (gate and dual review again), not to its agent.
 pub const AUDIT_NO_VERDICT: &str = "cross-audit gave no verdict after its retry";
 
+/// Start of the `Infra` detail of a task the machine stopped while its
+/// finished tree was being gated, audited or reviewed (b177). Waking it goes
+/// back to Gating, never to a paid implementer turn on reviewed work.
+pub const REGATE_ON_WAKE: &str = "machine failure while gating; re-gate on wake";
+
+/// `Infra` details that wake to Gating. Only the factory writes them: an
+/// agent's text shaped like one is re-prefixed (`infra_retry::block_infra`).
+pub fn wakes_to_gating(detail: &str) -> bool {
+    detail.starts_with(AUDIT_NO_VERDICT) || detail.starts_with(REGATE_ON_WAKE)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BlockedReason {

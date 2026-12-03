@@ -472,7 +472,7 @@ impl TaskStore for Db {
                 let reason: BlockedReason = from_json(&raw, "tasks.blocked_reason")?;
                 let to = match &reason {
                     BlockedReason::Infra { detail }
-                        if detail.starts_with(aaf_domain::blocked::AUDIT_NO_VERDICT) =>
+                        if aaf_domain::blocked::wakes_to_gating(detail) =>
                     {
                         "gating"
                     }

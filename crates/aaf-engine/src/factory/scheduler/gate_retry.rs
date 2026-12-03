@@ -170,7 +170,7 @@ impl Scheduler<'_> {
                     )?;
                     self.clear_gating(&job.task_id);
                     if auto_mode {
-                        crate::factory::infra_retry::block_proof_device_gone(
+                        crate::factory::infra_retry::block_machine_failure(
                             self.deps,
                             &job.task_id,
                             &why,

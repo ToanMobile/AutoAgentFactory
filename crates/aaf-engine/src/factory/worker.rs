@@ -142,12 +142,7 @@ pub(crate) fn block_infra(deps: &Deps, task_id: &str, error: &str) -> Outcome {
     // open files) is not the task's and needs no person: an infra block that
     // comes back on its own with backoff (RFC-033).
     let blocked = if is_transient_machine_error(error) {
-        deps.store.get_task(task_id).and_then(|task| {
-            let reason = aaf_domain::blocked::BlockedReason::Infra {
-                detail: unblock::one_line(&why, 300),
-            };
-            super::infra_retry::block_infra(deps, &task, &reason, &why)
-        })
+        super::infra_retry::block_machine_failure(deps, task_id, &why)
     } else {
         unblock::block_untried(deps, task_id, &why)
     };

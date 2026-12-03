@@ -655,7 +655,7 @@ fn a_proof_device_that_stays_offline_is_an_infra_block_that_comes_back() {
     let world = World::new();
     world.add("t1");
     let deps = world.deps();
-    crate::factory::infra_retry::block_proof_device_gone(
+    crate::factory::infra_retry::block_machine_failure(
         &deps,
         "t1",
         "proof device/emulator unavailable on host: adb: no devices/emulators found",

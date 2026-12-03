@@ -30,11 +30,11 @@ pub(crate) fn block_infra(
     reason: &BlockedReason,
     why: &str,
 ) -> PortResult<()> {
-    // Only [`block_inconclusive_audit`] may mark a block that wakes to
-    // gating; the same words from an agent's output do not (b168, blind
+    // Only [`block_inconclusive_audit`] and [`block_machine_failure`] may
+    // mark a block that wakes to gating; the same words from an agent's output do not (b168, blind
     // review P2-7).
     if let BlockedReason::Infra { detail } = reason
-        && detail.starts_with(aaf_domain::blocked::AUDIT_NO_VERDICT)
+        && aaf_domain::blocked::wakes_to_gating(detail)
     {
         let reason = BlockedReason::Infra {
             detail: format!("infra: {detail}"),
@@ -73,15 +73,22 @@ fn block_infra_marked(
     )
 }
 
-/// b177: a proof device that stays offline past the gate's short waits is
-/// the host's state, not the task's: an infra block that comes back on its
-/// own once the device is back (or a person after [`INFRA_RETRY_MAX`]).
-pub(crate) fn block_proof_device_gone(deps: &Deps, task_id: &str, why: &str) -> PortResult<()> {
+/// b177: an error of the machine (a full disk, a held lock, a proof device
+/// that stays offline) is the host's, not the task's: an infra block that
+/// comes back on its own (a person only after [`INFRA_RETRY_MAX`]). A task
+/// stopped while its finished tree was in Gating wakes to Gating, so a
+/// comeback never spends an implementer turn on reviewed work.
+pub(crate) fn block_machine_failure(deps: &Deps, task_id: &str, why: &str) -> PortResult<()> {
     let task = deps.store.get_task(task_id)?;
-    let reason = BlockedReason::Infra {
-        detail: super::unblock::one_line(why, 300),
+    let detail = if task.state == TaskState::Gating {
+        format!("{}: {why}", aaf_domain::blocked::REGATE_ON_WAKE)
+    } else {
+        why.to_string()
     };
-    block_infra(deps, &task, &reason, why)
+    let reason = BlockedReason::Infra {
+        detail: super::unblock::one_line(&detail, 300),
+    };
+    block_infra_marked(deps, &task, &reason, why)
 }
 
 /// RFC-032: a cross-audit that still has no verdict after its one retry,

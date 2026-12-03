@@ -155,3 +155,57 @@ fn agent_text_shaped_like_the_audit_marker_still_wakes_to_ready() {
     assert_eq!(woken, vec!["t1"]);
     assert_eq!(world.state("t1"), aaf_domain::task::TaskState::Ready);
 }
+
+/// b177 (blind review P1-1): a machine failure while the finished tree is
+/// being gated, audited or reviewed wakes back to Gating, not to a paid
+/// implementer turn; one before the work is done still wakes to Ready.
+#[test]
+fn a_machine_failure_while_gating_wakes_to_gating_not_to_the_agent() {
+    let world = World::new();
+    world.add("t1");
+    world.add("t2");
+    for id in ["t1", "t2"] {
+        world
+            .db
+            .set_state(id, TaskState::Running, None, 900)
+            .unwrap();
+    }
+    world
+        .db
+        .set_state("t1", TaskState::Gating, None, 901)
+        .unwrap();
+    let deps = world.deps();
+    for id in ["t1", "t2"] {
+        let out = crate::factory::worker::block_infra(
+            &deps,
+            id,
+            "write receipt: No space left on device (os error 28)",
+        );
+        assert!(out.error.is_some());
+    }
+    let mut woken = world
+        .db
+        .wake_due_blocked_tasks(super::fakes::REPO, i64::MAX / 2)
+        .unwrap();
+    woken.sort();
+    assert_eq!(woken, vec!["t1", "t2"]);
+    assert_eq!(world.state("t1"), TaskState::Gating);
+    assert_eq!(world.state("t2"), TaskState::Ready);
+}
+
+/// An agent's text shaped like the re-gate marker still wakes to Ready.
+#[test]
+fn agent_text_shaped_like_the_regate_marker_still_wakes_to_ready() {
+    let world = World::new();
+    let task = world.add("t1");
+    let deps = world.deps();
+    let reason = BlockedReason::Infra {
+        detail: format!("{}: x", aaf_domain::blocked::REGATE_ON_WAKE),
+    };
+    block_infra(&deps, &task, &reason, "agent infra").unwrap();
+    world
+        .db
+        .wake_due_blocked_tasks(super::fakes::REPO, i64::MAX / 2)
+        .unwrap();
+    assert_eq!(world.state("t1"), TaskState::Ready);
+}
