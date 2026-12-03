@@ -180,6 +180,8 @@ pub(super) struct LoopState {
     /// Clock time of the last landed sweep (`sweep_landed`).
     pub(super) last_landed_sweep_now: Option<i64>,
     pub(super) last_disk_sweep: Option<Instant>,
+    /// When `disk_paused` last read free space (b178).
+    pub(super) last_disk_probe: Option<Instant>,
     pub(super) last_pr_feedback: HashMap<String, i64>,
     pre_audits: HashMap<String, Box<PreGateAudit>>,
     pub(super) dual_review_in_flight: HashMap<String, DualReviewCoord>,
@@ -375,7 +377,7 @@ impl<'a> Scheduler<'a> {
             } else {
                 self.state.jobs.len()
                     + parked
-                    + if capped || self.summary.proof_device_paused {
+                    + if capped || self.summary.proof_device_paused || self.summary.disk_paused {
                         0
                     } else {
                         board.candidates.len()

@@ -651,6 +651,15 @@ impl GitOps for RealGit {
         worktree::prune_with_expire(&self.repo_root, "5.minutes.ago")
     }
 
+    fn free_disk_bytes(&self) -> Option<u64> {
+        let dir = if self.worktrees_dir.as_os_str().is_empty() {
+            &self.repo_root
+        } else {
+            &self.worktrees_dir
+        };
+        crate::gc::available_disk_bytes(dir)
+    }
+
     fn sweep_offline_done(
         &self,
         done_task_ids: &[String],

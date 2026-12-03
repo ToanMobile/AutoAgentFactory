@@ -283,13 +283,17 @@ impl<'a> Scheduler<'a> {
         let proof_device_paused = self.deps.settings.repo.proof.required
             && crate::unblocker::ladder::is_proof_device_paused(&*self.deps.store, repo_root, now)?;
         self.summary.proof_device_paused = proof_device_paused;
+        // b178: no coding or plan turn while the disk is full; each would
+        // cut a worktree. The candidates stay Ready, untouched.
+        let disk_paused = self.disk_paused(now)?;
+        self.summary.disk_paused = disk_paused;
         let eff_coding_limit = if in_half_open_probe || self.state.in_gate > 0 {
             coding_limit.min(1)
         } else {
             coding_limit
         };
         let (mut board_slot, mut swept_for_cap) = (None, false);
-        while self.state.coding_active < eff_coding_limit {
+        while !disk_paused && self.state.coding_active < eff_coding_limit {
             if board_slot.is_none() {
                 board_slot = Some(self.load_tick_board()?);
             }

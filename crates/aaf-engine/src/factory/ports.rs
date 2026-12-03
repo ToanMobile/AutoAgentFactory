@@ -276,6 +276,11 @@ pub trait GitOps: Send + Sync {
     fn prune_worktrees(&self) -> Result<(), GitError> {
         Ok(())
     }
+    /// b178: bytes free on the filesystem that holds the task worktrees;
+    /// `None` when unknown (an unknown reading never pauses dispatch).
+    fn free_disk_bytes(&self) -> Option<u64> {
+        None
+    }
     /// Offline startup cleanup of clean `Done` tasks, dead-PID batch/scratch
     /// worktrees, stale merge refs, and stale fingerprint temp files. Must
     /// never acquire `.run.lock`, call the network, or open `aaf.db`.

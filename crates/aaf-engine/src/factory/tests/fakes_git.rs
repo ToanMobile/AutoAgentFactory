@@ -83,6 +83,12 @@ pub struct GitState {
     pub on_landed: Option<Box<dyn Fn() + Send>>,
     /// `AAF-Task:` ids `foreign_task_trailers` finds in every task's commits.
     pub trailer_ids: Vec<String>,
+    /// What `free_disk_bytes` reports (`None`: unknown).
+    pub free_bytes: Option<u64>,
+    /// `task_worktree` fails with this error (a full disk, say).
+    pub fail_task_worktree: Option<String>,
+    /// Number of times `task_worktree` was called.
+    pub task_worktree_calls: u32,
 }
 
 #[derive(Default)]
@@ -106,6 +112,10 @@ impl GitOps for FakeGit {
     fn task_worktree(&self, task_id: &str) -> PortResult<TaskWorktree> {
         let tree = worktree(task_id);
         let mut state = self.0.lock().unwrap();
+        state.task_worktree_calls += 1;
+        if let Some(error) = &state.fail_task_worktree {
+            return Err(PortError::Io(error.clone()));
+        }
         state
             .trees
             .insert(tree.path.clone(), vec![task_id.to_string()]);
@@ -247,6 +257,9 @@ impl GitOps for FakeGit {
         Ok(state.pr.clone().unwrap_or(PrOutcome::Skipped {
             reason: "the repository has no remote".to_string(),
         }))
+    }
+    fn free_disk_bytes(&self) -> Option<u64> {
+        self.0.lock().unwrap().free_bytes
     }
     fn fetch_base(&self) -> PortResult<()> {
         let mut state = self.0.lock().unwrap();
