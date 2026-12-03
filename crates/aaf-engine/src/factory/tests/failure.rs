@@ -647,3 +647,22 @@ fn an_unknown_factory_error_still_needs_a_person() {
         Some(BlockedReason::NeedsHuman { .. })
     ));
 }
+
+/// b177: a proof device still offline after the gate's waits blocks on the
+/// host (infra, comes back on its own), not on a person.
+#[test]
+fn a_proof_device_that_stays_offline_is_an_infra_block_that_comes_back() {
+    let world = World::new();
+    world.add("t1");
+    let deps = world.deps();
+    crate::factory::infra_retry::block_proof_device_gone(
+        &deps,
+        "t1",
+        "proof device/emulator unavailable on host: adb: no devices/emulators found",
+    )
+    .unwrap();
+    let task = world.task("t1");
+    assert_eq!(task.state, TaskState::Blocked);
+    assert!(matches!(task.blocked_reason, Some(BlockedReason::Infra { .. })));
+    assert!(task.retry_after.is_some(), "scheduled to come back");
+}

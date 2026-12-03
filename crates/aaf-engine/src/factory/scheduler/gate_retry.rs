@@ -169,7 +169,15 @@ impl Scheduler<'_> {
                         gate_payload(self.deps, &job.worktree.path, &receipt, batch_group),
                     )?;
                     self.clear_gating(&job.task_id);
-                    unblock::block_untried(self.deps, &job.task_id, &why)?;
+                    if auto_mode {
+                        crate::factory::infra_retry::block_proof_device_gone(
+                            self.deps,
+                            &job.task_id,
+                            &why,
+                        )?;
+                    } else {
+                        unblock::block_untried(self.deps, &job.task_id, &why)?;
+                    }
                     self.summary.blocked.push(job.task_id);
                 } else {
                     self.summary.errors.push(format!(

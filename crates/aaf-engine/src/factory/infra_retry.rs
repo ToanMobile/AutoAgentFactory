@@ -73,6 +73,17 @@ fn block_infra_marked(
     )
 }
 
+/// b177: a proof device that stays offline past the gate's short waits is
+/// the host's state, not the task's: an infra block that comes back on its
+/// own once the device is back (or a person after [`INFRA_RETRY_MAX`]).
+pub(crate) fn block_proof_device_gone(deps: &Deps, task_id: &str, why: &str) -> PortResult<()> {
+    let task = deps.store.get_task(task_id)?;
+    let reason = BlockedReason::Infra {
+        detail: super::unblock::one_line(why, 300),
+    };
+    block_infra(deps, &task, &reason, why)
+}
+
 /// RFC-032: a cross-audit that still has no verdict after its one retry,
 /// on a complete diff, is the auditor's failure, not the implementer's.
 /// With budget left, it becomes an infra block that comes back on its own
