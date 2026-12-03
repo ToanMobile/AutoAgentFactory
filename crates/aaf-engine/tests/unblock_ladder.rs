@@ -123,7 +123,12 @@ fn merge_conflict_gets_one_mechanical_try_then_climbs() {
     let rest = tiers(
         &world,
         ROOT,
-        &[conflict.clone(), conflict.clone(), conflict.clone(), conflict],
+        &[
+            conflict.clone(),
+            conflict.clone(),
+            conflict.clone(),
+            conflict,
+        ],
         &proposer,
     );
     // b177: a conflict is rebased again (bounded) instead of decomposed.

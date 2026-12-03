@@ -132,7 +132,7 @@ impl RealGit {
                 .warnings
                 .push(format!("subject task tags on {base} not read: {err}")),
         }
-                // Pull requests exist only behind a GitHub remote; any other remote
+        // Pull requests exist only behind a GitHub remote; any other remote
         // (a bare repository, another host) is not a failure to report.
         let on_github = self.base.remote.as_deref().is_some_and(|remote| {
             git(&self.repo_root, &["remote", "get-url", remote])

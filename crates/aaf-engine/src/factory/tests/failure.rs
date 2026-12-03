@@ -663,6 +663,9 @@ fn a_proof_device_that_stays_offline_is_an_infra_block_that_comes_back() {
     .unwrap();
     let task = world.task("t1");
     assert_eq!(task.state, TaskState::Blocked);
-    assert!(matches!(task.blocked_reason, Some(BlockedReason::Infra { .. })));
+    assert!(matches!(
+        task.blocked_reason,
+        Some(BlockedReason::Infra { .. })
+    ));
     assert!(task.retry_after.is_some(), "scheduled to come back");
 }
