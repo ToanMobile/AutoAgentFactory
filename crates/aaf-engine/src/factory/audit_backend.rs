@@ -465,7 +465,7 @@ pub(crate) fn execute_audit(
         });
     }
     if let Some(infra) = infra {
-        return super::post_audit::audit_infra_next(deps, &task.id, grant, &infra);
+        return super::post_audit::audit_infra_next(deps, &task.id, grant, &infra, false);
     }
 
     let approval = if let Some(ref before) = fp_before {

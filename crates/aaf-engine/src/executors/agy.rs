@@ -566,12 +566,18 @@ impl AgyRunner {
         };
         let started = std::time::Instant::now();
         let (out, seen) = self.run_streamed(spec.clone(), request, account.clone(), cap)?;
-        let Some(conversation) = seen
-            .conversation_id
-            .clone()
-            .filter(|_| seen.over_budget && seen.result.is_none())
-        else {
+        if !seen.over_budget {
             return Ok(streamed_outcome(out, &seen, expect_structured));
+        }
+        // Past the budget no result is kept (`StreamWatch::feed`), so only a
+        // wrap-up answer can succeed; a run that never named its
+        // conversation cannot be resumed and fails.
+        let Some(conversation) = seen.conversation_id.clone() else {
+            return Ok(failed_unless_answered(streamed_outcome(
+                out,
+                &seen,
+                expect_structured,
+            )));
         };
         // The wrap-up gets what is left of the request's time (and its run
         // deadline); its tools are all denied, and a model that keeps trying
@@ -584,6 +590,9 @@ impl AgyRunner {
             self.run_streamed(resume, &wrap_request, account, budget::WRAP_UP_DENIED_TOOLS)?;
         let wrap_has_result = wrap_seen.result.is_some();
         let mut outcome = streamed_outcome(wrap, &wrap_seen, expect_structured);
+        if !wrap_has_result {
+            outcome = failed_unless_answered(outcome);
+        }
         if wrap_has_result {
             // The resumed result's usage covers the whole conversation
             // (verified live); never report less than the stopped run's
@@ -646,6 +655,15 @@ fn streamed_outcome(
     let mut outcome = outcome_from(out, seen.result.as_deref(), expect_structured);
     outcome.tokens_in = outcome.tokens_in.max(seen.tokens_in);
     outcome.tokens_out = outcome.tokens_out.max(seen.tokens_out);
+    outcome
+}
+
+/// A stopped run with no answer to show is a failure even when the process
+/// exited 0 (it may exit before the host's stop lands).
+fn failed_unless_answered(mut outcome: AgentOutcome) -> AgentOutcome {
+    if outcome.exit_code == Some(0) {
+        outcome.exit_code = Some(1);
+    }
     outcome
 }
 

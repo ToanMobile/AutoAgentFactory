@@ -183,3 +183,31 @@ fn a_reviewer_whose_login_is_refused_means_retry_not_a_halt() {
     assert_still_adopting(&lab);
     assert_eq!(retries(&lab).pop().unwrap().1, "reviewer_deferred");
 }
+
+/// R24 (agy P2): the second reviewer ran its whole turn (15-20 min, 120k+
+/// tokens live) after the first had no free account, and the lane then threw
+/// that turn away to retry both. No turn starts until both reviewers hold an
+/// account.
+#[test]
+fn no_reviewer_turn_runs_until_both_reviewers_hold_an_account() {
+    let lab = Lab::new(Pr::Lib);
+    lab.reviewer_pools[1]
+        .state
+        .lock()
+        .unwrap()
+        .leased
+        .insert("opencode-1".to_string());
+    lab.turn();
+    assert_still_adopting(&lab);
+    assert_eq!(retries(&lab).pop().unwrap().1, "reviewer_deferred");
+    assert_eq!(lab.reviewer_runs(), 0, "a turn ran without both accounts");
+    assert!(
+        !lab.reviewer_pools[0]
+            .state
+            .lock()
+            .unwrap()
+            .leased
+            .contains("codex-1"),
+        "the first reviewer's account is released"
+    );
+}

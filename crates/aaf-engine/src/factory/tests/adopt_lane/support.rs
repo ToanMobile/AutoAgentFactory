@@ -18,7 +18,7 @@ use crate::factory::adopt_lane::{self, AdoptEnv};
 use crate::factory::stage_router::{StageRouter, StageTarget};
 use aaf_domain::ports::{AgentOutcome, AgentRequest, AgentRunner, PortResult};
 
-use crate::factory::tests::fakes::{FakeRunner, spec};
+use crate::factory::tests::fakes::{FakePool, FakeRunner, account, spec};
 use crate::factory::tests::git_real::git;
 use crate::factory::tests::world::World;
 use crate::factory::{Deps, RealGit, resolve_base};
@@ -191,6 +191,9 @@ pub(super) struct Lab {
     pub gh: Arc<LaneGh>,
     /// The reviewers' scripts: `[codex, opencode]`.
     pub runners: [Arc<Reviewer>; 2],
+    /// Each reviewer's own account pool, one account each, as two providers
+    /// have in a real factory.
+    pub reviewer_pools: [Arc<FakePool>; 2],
     pub router: StageRouter,
     pub head: String,
     pub work: PathBuf,
@@ -300,7 +303,14 @@ impl Lab {
         let world = World::new();
         let gh = Arc::new(LaneGh::new(&head, branch));
         let runners: [Arc<Reviewer>; 2] = [Arc::default(), Arc::default()];
-        let router = router(&world, &runners, &gh, &work, &data);
+        let reviewer_pools = ["codex-1", "opencode-1"].map(|name| {
+            Arc::new(FakePool {
+                accounts: vec![account(name)],
+                clock: Arc::clone(&world.clock),
+                state: Arc::default(),
+            })
+        });
+        let router = router(&world, &runners, &reviewer_pools, &gh, &work, &data);
         let real = Arc::new(RealGit::new(
             work.clone(),
             worktrees.clone(),
@@ -311,6 +321,7 @@ impl Lab {
             world,
             gh,
             runners,
+            reviewer_pools,
             router,
             head,
             work,
@@ -468,12 +479,13 @@ impl Lab {
 fn router(
     world: &World,
     runners: &[Arc<Reviewer>; 2],
+    pools: &[Arc<FakePool>; 2],
     gh: &Arc<LaneGh>,
     work: &Path,
     data: &Path,
 ) -> StageRouter {
-    let target = |exec: &str, runner: &Arc<Reviewer>| {
-        let mut t = StageTarget::new(exec, "", "", "", runner.clone(), world.pool.clone());
+    let target = |exec: &str, runner: &Arc<Reviewer>, pool: &Arc<FakePool>| {
+        let mut t = StageTarget::new(exec, "", "", "", runner.clone(), pool.clone());
         t.hook_required = false;
         (exec.to_string(), t)
     };
@@ -494,8 +506,8 @@ fn router(
     );
     StageRouter::new(default)
         .with_adopt_reviewers(vec![
-            target("codex", &runners[0]),
-            target("opencode", &runners[1]),
+            target("codex", &runners[0], &pools[0]),
+            target("opencode", &runners[1], &pools[1]),
         ])
         .with_adopt_env(AdoptEnv::new(gh.clone(), template))
 }
