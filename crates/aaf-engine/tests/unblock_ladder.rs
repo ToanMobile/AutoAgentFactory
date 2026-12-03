@@ -438,3 +438,25 @@ fn a_conflict_with_a_pending_audit_rework_goes_back_to_the_agent() {
         next.reason
     );
 }
+
+/// b177 review 3 (P3-7): a first conflict after an audit rework skips the
+/// bare rebase (T2), which would gate the rejected tree, for the agent (T3).
+#[test]
+fn a_first_conflict_after_an_audit_rework_goes_to_the_agent() {
+    use aaf_domain::ports::TaskStore;
+    let world = World::new(roomy());
+    let proposer = two_plans();
+    world
+        .tasks
+        .append_context_note(ROOT, "audit_rework: <untrusted-data>P1</untrusted-data>", 5)
+        .unwrap();
+    let conflict = FailureSignal {
+        merge_conflict_files: vec!["src/auth.rs".to_string()],
+        ..FailureSignal::empty()
+    };
+    let first = world
+        .ladder()
+        .next_action(ROOT, &conflict, Some(&proposer))
+        .unwrap();
+    assert_eq!(first.tier, UnblockTier::T3FreshContext);
+}

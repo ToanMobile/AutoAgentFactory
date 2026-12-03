@@ -99,17 +99,23 @@ pub(crate) fn tried(task: &Task, tier: UnblockTier, digest: &str) -> bool {
 /// What the unblocker notes when it rebases a merge conflict.
 const REBASE_NOTE: &str = "rebase and re-gate";
 
-/// True when an audit rework came after the last fresh-context attempt:
-/// its findings are still for the agent (b177 review 2, P2-4), which an
-/// audit rework does not reset with a `rework:` note.
-fn rework_since_t3(task: &Task) -> bool {
-    let t3 = format!("unblock[{}]", UnblockTier::T3FreshContext.as_str());
-    let last_t3 = task.context_notes.iter().rposition(|n| n.starts_with(&t3));
+/// True when an audit rework came after the ladder's last step: its findings
+/// are still for the agent (b177 review 2, P2-4; review 3, P3-7), and an
+/// audit rework writes no `rework:` note to reset the ladder with.
+fn rework_pending(task: &Task) -> bool {
+    let last_step = task
+        .context_notes
+        .iter()
+        .rposition(|n| n.starts_with("unblock["));
     let last_rework = task
         .context_notes
         .iter()
         .rposition(|n| n.starts_with("audit_rework:"));
-    matches!((last_t3, last_rework), (Some(t3), Some(rework)) if rework > t3)
+    match (last_step, last_rework) {
+        (Some(step), Some(rework)) => rework > step,
+        (None, Some(_)) => true,
+        _ => false,
+    }
 }
 
 fn parse_note_errors(note: &str) -> Option<u32> {
@@ -356,7 +362,11 @@ impl<'a> Ladder<'a> {
                 task_id: task_id.clone(),
             }),
             // One mechanical attempt per failure, then the agent gets it.
-            BlockedReason::MergeConflict { .. } if !tried(task, t2, digest) => {
+            // With review findings pending, the agent takes the conflict
+            // and them: a rebase alone would gate the rejected tree again.
+            BlockedReason::MergeConflict { .. }
+                if !tried(task, t2, digest) && !rework_pending(task) =>
+            {
                 self.note(task, t2, digest, REBASE_NOTE, now)?;
                 Some(UnblockAction::RebaseAndRegate)
             }
@@ -424,7 +434,7 @@ impl<'a> Ladder<'a> {
         if let BlockedReason::MergeConflict { detail } = &reason {
             // A rejected tree must not wake to Gating as it is: with review
             // findings pending, the agent takes the conflict and them.
-            if rework_since_t3(task) {
+            if rework_pending(task) {
                 let text = format!("previous attempt failed (merge_conflict): {detail}");
                 self.note(task, t3, digest, &text, now)?;
                 let action = UnblockAction::RetryFreshContext {
