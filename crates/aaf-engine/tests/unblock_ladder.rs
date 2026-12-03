@@ -436,3 +436,71 @@ fn the_depth_limit_block_names_the_real_failure() {
     assert!(why.contains("login_rejects_expired_token"), "{why}");
     assert!(why.contains(&digest), "{why}");
 }
+
+fn red_gate(rerun: Option<RerunResult>) -> FailureSignal {
+    FailureSignal {
+        gate: Some(receipt(
+            GateStatus::Blocked,
+            &["test_scoped failed"],
+            "test login ... FAILED",
+        )),
+        test_rerun: rerun,
+        ..FailureSignal::empty()
+    }
+}
+
+fn flaky_gate() -> FailureSignal {
+    red_gate(Some(RerunResult { runs: 1, passed: 1 }))
+}
+
+fn cycles(world: &World) -> u32 {
+    world.budgets.get_budget(ROOT).unwrap().cycles_used
+}
+
+/// b178: a test that passed on rerun without a code change charges its root
+/// one cycle per flaky digest, not one per sighting.
+#[test]
+fn a_flaky_digest_charges_its_root_once() {
+    let world = World::new(roomy());
+    let ladder = world.ladder();
+    let first = ladder.next_action(ROOT, &flaky_gate(), None).unwrap();
+    assert_eq!(first.action, UnblockAction::RerunTests);
+    let second = ladder.next_action(ROOT, &flaky_gate(), None).unwrap();
+    assert_eq!(second.tier, UnblockTier::T3FreshContext);
+    assert_eq!(cycles(&world), 1, "same flaky digest: one cycle");
+    // The child spends from the same root: still the same flaky digest.
+    ladder.next_action(CHILD, &flaky_gate(), None).unwrap();
+    assert_eq!(cycles(&world), 1);
+
+    // Bounded: the same digest failing for real is charged ...
+    ladder.next_action(CHILD, &red_gate(None), None).unwrap();
+    assert_eq!(cycles(&world), 2, "a real failure is charged");
+    // ... and so is a different flaky test.
+    let other = FailureSignal {
+        gate: Some(receipt(
+            GateStatus::Blocked,
+            &["test_scoped failed"],
+            "test logout ... FAILED",
+        )),
+        test_rerun: Some(RerunResult { runs: 1, passed: 1 }),
+        ..FailureSignal::empty()
+    };
+    ladder.next_action(ROOT, &other, None).unwrap();
+    assert_eq!(cycles(&world), 3, "a new flaky digest is charged");
+}
+
+/// b178: a repeat of a flaky digest that is free does not freeze a root
+/// sitting exactly at its cycle limit.
+#[test]
+fn a_free_flaky_repeat_does_not_freeze_a_root_at_its_limit() {
+    let world = World::new(UnblockerConfig {
+        max_unblock_cycles: 1,
+        ..UnblockerConfig::default()
+    });
+    let ladder = world.ladder();
+    ladder.next_action(ROOT, &flaky_gate(), None).unwrap();
+    assert_eq!(cycles(&world), 1);
+    let again = ladder.next_action(ROOT, &flaky_gate(), None).unwrap();
+    assert_eq!(again.tier, UnblockTier::T3FreshContext, "{again:?}");
+    assert!(!world.budgets.get_budget(ROOT).unwrap().frozen);
+}

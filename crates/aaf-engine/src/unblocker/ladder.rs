@@ -80,6 +80,11 @@ fn to_json<T: Serialize>(value: &T) -> PortResult<String> {
     serde_json::to_string(value).map_err(|e| PortError::Invalid(format!("event payload: {e}")))
 }
 
+/// Set once a root was charged a cycle for a flaky digest.
+fn flaky_charged_key(root_id: &str, digest: &str) -> String {
+    format!("unblock_flaky_charged:{root_id}:{digest}")
+}
+
 fn marker(tier: UnblockTier, digest: &str) -> String {
     format!("unblock[{}] digest={digest}", tier.as_str())
 }
@@ -210,8 +215,12 @@ impl<'a> Ladder<'a> {
             };
             (task.unblock_cycles, t, r, a)
         } else {
+            let flaky = matches!(classified, BlockedReason::FlakyTest { .. });
+            let free_flaky = flaky && self.flaky_charged(&task.root_id, &digest)?;
             let mut projected = self.ensure_budget(&task.root_id)?;
-            projected.add_usage(0, 0, 1);
+            if !free_flaky {
+                projected.add_usage(0, 0, 1);
+            }
             let check = match projected.check() {
                 BudgetCheck::Ok => signal.budget,
                 other => other,
@@ -243,12 +252,20 @@ impl<'a> Ladder<'a> {
                     }
                     // b178: an escalation blocks the task and runs nothing,
                     // so like the freeze it charges no cycle.
-                    WalkOutcome::Decision(t, r, a) if t == UnblockTier::T5Escalate => {
+                    // b178: a flaky digest (it passed on rerun without a
+                    // code change) charges its root once, not per sighting.
+                    WalkOutcome::Decision(t, r, a)
+                        if t == UnblockTier::T5Escalate || free_flaky =>
+                    {
                         (task.unblock_cycles, t, r, a)
                     }
                     WalkOutcome::Decision(t, r, a) => {
                         let cycle = self.tasks.increment_unblock_cycles(task_id, now)?;
                         self.charge_cycle(&task.root_id)?;
+                        if flaky {
+                            self.kv
+                                .set_meta(&flaky_charged_key(&task.root_id, &digest), "1")?;
+                        }
                         (cycle, t, r, a)
                     }
                 }
@@ -283,6 +300,14 @@ impl<'a> Ladder<'a> {
     fn ensure_budget(&self, root_id: &str) -> PortResult<RootBudget> {
         self.budgets
             .ensure_budget_if_missing(&self.scaled_budget(root_id))
+    }
+
+    /// Whether `root_id` was already charged a cycle for flaky `digest`.
+    fn flaky_charged(&self, root_id: &str, digest: &str) -> PortResult<bool> {
+        Ok(self
+            .kv
+            .get_meta(&flaky_charged_key(root_id, digest))?
+            .is_some())
     }
 
     fn charge_cycle(&self, root_id: &str) -> PortResult<RootBudget> {
