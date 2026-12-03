@@ -604,3 +604,46 @@ fn a_needs_human_critique_without_a_question_shows_its_first_blocker() {
             .contains("blocking ambiguity or infeasible assumption")
     );
 }
+
+/// b178 G1: a debate that ends failing only deterministic checks says which
+/// ones; head-locked paths become the owner's question instead of
+/// "reached max_plan_rounds".
+#[test]
+fn a_debate_that_ends_on_head_locked_paths_asks_the_owner_about_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = RepoConfig::default();
+    cfg.gate
+        .head_lock_globs
+        .push("docs/hardware-boundaries.json".into());
+    cfg.pipeline.max_plan_rounds = 3;
+    let task = make_task(Priority::P1, vec!["ac1"]);
+    let plan = make_plan(
+        vec!["src/a.rs", "docs/hardware-boundaries.json"],
+        vec![("AC-1", "tests/a.rs")],
+        "M",
+    );
+    let critique = validate_plan_critique(
+        &json!({"checklist": passing_checklist(1), "resolved_from_previous": [],
+                "issues": [], "verdict": "CONVERGED"})
+        .to_string(),
+    )
+    .unwrap();
+    let eval = evaluate_critique(&task, tmp.path(), &cfg, 3, &plan, &critique, &[], &[]);
+    assert!(eval.stalled && !eval.converged);
+    let why = eval.stall_reason.unwrap_or_default();
+    assert!(
+        why.contains("docs/hardware-boundaries.json") && why.contains("aaf approve"),
+        "{why}"
+    );
+    assert!(!why.contains("max_plan_rounds"), "{why}");
+
+    let mut uncovered = plan.clone();
+    uncovered.files_to_change.pop();
+    uncovered.red_green_tests.clear();
+    let eval = evaluate_critique(&task, tmp.path(), &cfg, 3, &uncovered, &critique, &[], &[]);
+    let why = eval.stall_reason.unwrap_or_default();
+    assert!(
+        why.contains("missing red_green_tests coverage for AC-1"),
+        "{why}"
+    );
+}

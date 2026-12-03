@@ -189,6 +189,34 @@ pub fn build_author_prompt_with_failed_checks(
     steering: &[String],
     repo_ctx: &PromptContext<'_>,
 ) -> String {
+    build_author_prompt_with_locks(
+        task,
+        round,
+        prev_plan,
+        prev_critique,
+        open_issues,
+        failed_checks,
+        &[],
+        steering,
+        repo_ctx,
+    )
+}
+
+/// Like [`build_author_prompt_with_failed_checks`], also listing the repo's
+/// own head-locked globs (b178 G1) next to the canonical ones, so the author
+/// knows every path a plan may not name.
+#[allow(clippy::too_many_arguments)]
+pub fn build_author_prompt_with_locks(
+    task: &Task,
+    round: u32,
+    prev_plan: Option<&PlanContract>,
+    prev_critique: Option<&PlanCritique>,
+    open_issues: &[ReviewIssue],
+    failed_checks: &[String],
+    repo_lock_globs: &[String],
+    steering: &[String],
+    repo_ctx: &PromptContext<'_>,
+) -> String {
     let delta_mode = round >= 2 && prev_plan.is_some();
     let mut out = String::with_capacity(4096);
     if delta_mode {
@@ -283,6 +311,7 @@ pub fn build_author_prompt_with_failed_checks(
     }
 
     append_repo_hints(&mut out, repo_ctx);
+    append_repo_lock_globs(&mut out, repo_lock_globs);
     let _ = write!(
         out,
         "\nReply with ONE strict JSON object and nothing else (no prose, no markdown fences), \
@@ -290,6 +319,25 @@ pub fn build_author_prompt_with_failed_checks(
         plan_contract_json_schema()
     );
     out
+}
+
+fn append_repo_lock_globs(out: &mut String, globs: &[String]) {
+    let globs: Vec<String> = globs
+        .iter()
+        .map(|g| g.trim())
+        .filter(|g| !g.is_empty())
+        .map(|g| format!("`{}`", neutralise(g)))
+        .collect();
+    if globs.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "- This repository also head-locks {}: never list a matching path in \
+         `files_to_change` or `red_green_tests` unless a `Scope paths` entry names it exactly; \
+         an agent cannot edit it without the owner.",
+        globs.join(", ")
+    );
 }
 
 /// Builds the adversarial read-only Plan Challenger prompt for debate `round`.

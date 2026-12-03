@@ -85,7 +85,18 @@ pub fn is_locked_control_plane_path(norm_path: &str, head_lock_globs: &[String])
     if canonical.as_ref().is_none_or(|set| set.is_match(norm_path)) {
         return true;
     }
-    let custom: Vec<String> = head_lock_globs
+    let custom = custom_control_plane_globs(head_lock_globs);
+    if custom.is_empty() {
+        return false;
+    }
+    build_control_plane_set(&custom).is_none_or(|set| set.is_match(norm_path))
+}
+
+/// The entries of `head_lock_globs` that [`is_locked_control_plane_path`]
+/// adds to the canonical agent-config and control-plane globs: everything
+/// but test, runner, soft-manifest and already-canonical globs.
+pub fn custom_control_plane_globs(head_lock_globs: &[String]) -> Vec<String> {
+    head_lock_globs
         .iter()
         .map(|g| g.trim())
         .filter(|g| {
@@ -101,11 +112,7 @@ pub fn is_locked_control_plane_path(norm_path: &str, head_lock_globs: &[String])
                     .any(|r| r.eq_ignore_ascii_case(g))
         })
         .map(str::to_string)
-        .collect();
-    if custom.is_empty() {
-        return false;
-    }
-    build_control_plane_set(&custom).is_none_or(|set| set.is_match(norm_path))
+        .collect()
 }
 
 /// True when `explicit_scope` directly authorizes a locked control-plane path `norm_path`:

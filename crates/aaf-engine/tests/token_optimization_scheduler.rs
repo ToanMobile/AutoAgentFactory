@@ -252,8 +252,10 @@ fn plan_debate_scheduler_enforces_stage_max_turns_and_repair_prior() {
             risk: "low".into(),
             ..Default::default()
         }],
+        // b178: both ACs are named, so the plan passes the deterministic
+        // checks and reaches the challenger without an author retry.
         red_green_tests: vec![RedGreenTestPlan {
-            ac_ref: "AC-1".into(),
+            ac_ref: "AC-1, AC-2".into(),
             test_path: "tests/parser.rs".into(),
             red_condition: "empty input panics".into(),
             green_condition: "returns Err".into(),

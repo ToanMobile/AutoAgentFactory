@@ -6,11 +6,10 @@ use std::path::Path;
 
 use aaf_domain::config::RepoConfig;
 use aaf_domain::event::{EventKind, FactoryEvent};
-use aaf_domain::gate::ChangeKind;
 use aaf_domain::pipeline::{
     IssueSeverity, PlanContract, PlanCritique, PlanCritiqueVerdict, ResolvedStatus, ReviewIssue,
 };
-use aaf_domain::task::{Priority, Task};
+use aaf_domain::task::Task;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -18,8 +17,8 @@ use super::MAX_CONSECUTIVE_TURN_FAILS;
 pub use super::merge::merge_critiques;
 use super::merge::{merge_duplicate_issue, namespaced_issue_id};
 use super::schema::{canonical_plan_hash, normalize_repo_path};
-use crate::gate::changes::Change;
-use crate::gate::docs_fast;
+pub use super::structure::is_deterministic_docs_only_plan;
+use super::structure::{check_plan_structure, deterministic_block_reason};
 
 /// Active role executing one Plan Debate turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,70 +309,6 @@ fn compute_issue_set(open_issues: &[ReviewIssue]) -> BTreeSet<(String, String)> 
         .collect()
 }
 
-pub fn is_deterministic_docs_only_plan(task: &Task, cfg: &RepoConfig, plan: &PlanContract) -> bool {
-    if task.priority == Priority::P0 || plan.files_to_change.is_empty() {
-        return false;
-    }
-    let Some(changes): Option<Vec<Change>> = plan
-        .files_to_change
-        .iter()
-        .map(|f| {
-            normalize_repo_path(&f.path).ok().map(|path| Change {
-                kind: ChangeKind::Modified,
-                path,
-                old_path: None,
-            })
-        })
-        .collect()
-    else {
-        return false;
-    };
-    matches!(
-        docs_fast::is_docs_only(
-            &changes,
-            &cfg.gate.head_lock_globs,
-            &cfg.gate.docs_fast_path_exclude_globs,
-        ),
-        Ok(true)
-    )
-}
-
-fn is_doc_only_test_path(path: &str, cfg: &RepoConfig) -> bool {
-    normalize_repo_path(path).ok().is_some_and(|norm| {
-        matches!(
-            docs_fast::is_docs_only(
-                &[Change {
-                    kind: ChangeKind::Modified,
-                    path: norm,
-                    old_path: None,
-                }],
-                &cfg.gate.head_lock_globs,
-                &cfg.gate.docs_fast_path_exclude_globs,
-            ),
-            Ok(true)
-        )
-    })
-}
-
-fn ac_ref_mentions(ac_ref: &str, idx: usize) -> bool {
-    let lower = ac_ref.to_ascii_lowercase();
-    let needle = format!("ac-{idx}");
-    let bytes = lower.as_bytes();
-    let mut start = 0;
-    while let Some(pos) = lower[start..].find(&needle) {
-        let abs = start + pos;
-        let before_ok =
-            abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric() && bytes[abs - 1] != b'_';
-        let after_idx = abs + needle.len();
-        let after_ok = after_idx >= bytes.len() || !bytes[after_idx].is_ascii_digit();
-        if before_ok && after_ok {
-            return true;
-        }
-        start = abs + 1;
-    }
-    false
-}
-
 fn check_required_checklist(
     task: &Task,
     critique: &PlanCritique,
@@ -413,80 +348,6 @@ fn check_required_checklist(
             if !all_ev {
                 failed.push(format!("{prefix}checklist item {req} missing evidence"));
             }
-        }
-    }
-}
-
-fn check_plan_structure(
-    task: &Task,
-    cfg: &RepoConfig,
-    plan: &PlanContract,
-    failed: &mut Vec<String>,
-) {
-    if plan.files_to_change.is_empty() {
-        failed.push("plan.files_to_change must not be empty".to_string());
-    }
-    let explicit_scope: Vec<String> = task
-        .scope_paths
-        .iter()
-        .filter_map(|p| normalize_repo_path(p).ok())
-        .collect();
-    let planned_mutable = plan
-        .files_to_change
-        .iter()
-        .map(|c| ("files_to_change", c.path.as_str()))
-        .chain(
-            plan.red_green_tests
-                .iter()
-                .filter(|t| !t.existing_unchanged)
-                .map(|t| ("red_green_tests", t.test_path.as_str())),
-        );
-    for (field, raw_path) in planned_mutable {
-        if let Ok(norm) = normalize_repo_path(raw_path)
-            && !crate::gate::head_lock::is_locked_path_authorized_by_scope(
-                &norm,
-                &explicit_scope,
-                &cfg.gate.head_lock_globs,
-            )
-            && crate::gate::head_lock::is_locked_control_plane_path(
-                &norm,
-                &cfg.gate.head_lock_globs,
-            )
-        {
-            failed.push(format!(
-                "{field} path {norm:?} is head-locked agent/control-plane config and cannot be edited by the implementer; remove it from {field}"
-            ));
-        }
-    }
-    let docs_only = is_deterministic_docs_only_plan(task, cfg, plan);
-    if !task.spec.acceptance.is_empty() {
-        for idx in 1..=task.spec.acceptance.len() {
-            let expected = format!("AC-{idx}");
-            if !plan
-                .red_green_tests
-                .iter()
-                .any(|t| ac_ref_mentions(&t.ac_ref, idx))
-            {
-                failed.push(format!("missing red_green_tests coverage for {expected}"));
-            }
-        }
-    } else if plan.red_green_tests.is_empty() && !docs_only {
-        failed.push(
-            "plan.red_green_tests requires at least 1 test for non-docs or P0 task".to_string(),
-        );
-    }
-    for test in &plan.red_green_tests {
-        if test.red_condition.trim().len() < 3 || test.green_condition.trim().len() < 3 {
-            failed.push(format!(
-                "red_green_tests {:?} requires non-trivial red_condition and green_condition",
-                test.test_path
-            ));
-        }
-        if !docs_only && !test.existing_unchanged && is_doc_only_test_path(&test.test_path, cfg) {
-            failed.push(format!(
-                "red_green_tests test_path {:?} is documentation, not an executable test",
-                test.test_path
-            ));
         }
     }
 }
@@ -729,6 +590,15 @@ pub fn evaluate_critiques(
     {
         Some(format!(
             "round {round}: non-decreasing open issue count across 3 rounds ({p2} -> {p1} -> {open_count})"
+        ))
+    } else if round >= cfg.pipeline.max_plan_rounds
+        && open_issues.is_empty()
+        && !failed_checks.is_empty()
+    {
+        // b178 G1: name what still fails, not just the round cap.
+        Some(format!(
+            "round {round}: {}",
+            deterministic_block_reason(task, cfg, plan, &failed_checks)
         ))
     } else if round >= cfg.pipeline.max_plan_rounds {
         Some(format!(

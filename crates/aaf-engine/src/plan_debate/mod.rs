@@ -5,6 +5,7 @@ mod merge;
 pub mod prompt;
 pub mod schema;
 pub mod state;
+pub mod structure;
 
 /// Prefix of `BlockedReason::NeedsHuman::why` when Plan Debate stalls or
 /// exhausts rounds and requires human steering or explicit approval.
