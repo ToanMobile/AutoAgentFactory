@@ -7,8 +7,8 @@ use serde::Deserialize;
 
 use super::{GH_LIST_TIMEOUT, RealGit};
 use crate::factory::landed::{
-    LandedClaim, LandedClaims, LandedSource, REVERT_GREPS, Reverts, SUBJECT_TAG_GREP, TASK_TRAILER,
-    parse_subject_log, parse_trailer_log, task_id_from_head,
+    LOG_FORMAT, LandedClaim, LandedClaims, LandedSource, REVERT_GREPS, Reverts, SUBJECT_TAG_GREP,
+    TASK_TRAILER, parse_subject_log, parse_trailer_log, task_id_from_head,
 };
 use crate::git::cmd::{git, git_raw};
 use crate::process::{CommandRunner, SystemRunner};
@@ -48,7 +48,7 @@ impl RealGit {
         own: &str,
     ) -> Result<Vec<String>, crate::git::GitError> {
         let range = format!("{}..HEAD", self.start());
-        let log = git(&worktree.path, &["log", &range, "--format=%H%x1f%B%x1e"])?;
+        let log = git(&worktree.path, &["log", &range, LOG_FORMAT])?;
         // b177 review P1-2: a `(t-<id>)` subject tag closes a task as well.
         let mut ids: Vec<String> = parse_trailer_log(&log)
             .into_iter()
@@ -87,13 +87,16 @@ impl RealGit {
             REVERT_GREPS.iter().map(|g| format!("--grep={g}")).collect();
         let mut args = vec!["log", &base, "-n", TRAILER_COMMIT_LIMIT, "--fixed-strings"];
         args.extend(revert_greps.iter().map(String::as_str));
-        args.push("--format=%H%x1f%B%x1e");
+        args.push(LOG_FORMAT);
+        // Fail closed (b177 review 3, P3-4): without the reverts, no commit
+        // claim closes anything this sweep.
         let reverts = match git(&self.repo_root, &args) {
             Ok(log) => Reverts::from_log(&log),
             Err(err) => {
-                out.warnings
-                    .push(format!("reverts on {base} not read: {err}"));
-                Reverts::default()
+                out.warnings.push(format!(
+                    "reverts on {base} not read, so no commit closes a task this sweep: {err}"
+                ));
+                return out;
             }
         };
         let grep = format!("--grep=^{TASK_TRAILER}:");
@@ -106,7 +109,7 @@ impl RealGit {
                 TRAILER_COMMIT_LIMIT,
                 "--regexp-ignore-case",
                 &grep,
-                "--format=%H%x1f%B%x1e",
+                LOG_FORMAT,
             ],
         ) {
             Ok(log) => out.claims.extend(
@@ -129,7 +132,7 @@ impl RealGit {
                 TRAILER_COMMIT_LIMIT,
                 "--fixed-strings",
                 &subject_grep,
-                "--format=%H%x1f%B%x1e",
+                LOG_FORMAT,
             ],
         ) {
             Ok(log) => out.claims.extend(
@@ -149,7 +152,12 @@ impl RealGit {
                 .is_ok_and(|url| url.to_ascii_lowercase().contains("github"))
         });
         if on_github {
+            let before = out.claims.len();
             self.merged_branch_claims(open, runner, &base, &mut out);
+            // A merged PR whose merge commit or number a revert names
+            // closes nothing either (review 3, P3-5).
+            let branch = out.claims.split_off(before);
+            out.claims.extend(reverts.drop_reverted(branch, ""));
         }
         out
     }

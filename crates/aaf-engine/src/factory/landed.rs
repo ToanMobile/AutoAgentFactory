@@ -70,15 +70,8 @@ pub const LOG_FIELD_SEP: char = '\u{1f}';
 /// separated by commas or spaces and each must be a valid task id.
 pub fn parse_trailer_log(log: &str) -> Vec<LandedClaim> {
     let mut out = Vec::new();
-    for record in log.split(LOG_RECORD_SEP) {
-        let Some((sha, body)) = record.trim_start().split_once(LOG_FIELD_SEP) else {
-            continue;
-        };
-        let sha = sha.trim();
-        if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
-        }
-        for line in body.lines() {
+    for c in commits(log) {
+        for line in c.body.lines() {
             let Some((key, value)) = line.split_once(':') else {
                 continue;
             };
@@ -89,7 +82,7 @@ pub fn parse_trailer_log(log: &str) -> Vec<LandedClaim> {
                 if validate_task_id(id).is_ok() {
                     out.push(LandedClaim {
                         task_id: id.to_string(),
-                        commit: sha.to_string(),
+                        commit: c.sha.to_string(),
                         head_oid: None,
                         pr_number: None,
                         source: LandedSource::Trailer,
@@ -127,6 +120,26 @@ pub fn subject_task_tag(subject: &str) -> Option<&str> {
 /// factory's own commit subject and pull request title come from a task's
 /// title, and a tag there would close that other task once it landed.
 pub fn without_task_tags(title: &str) -> String {
+    // A removed tag leaves a space, never a join, and the pass repeats until
+    // nothing changes, so pieces cannot rebuild a tag (b177 review 3, P2-2:
+    // `a (t-(t-aaaaaaaa)bbbbbbbb)`).
+    let mut current = title.to_string();
+    loop {
+        let next = strip_task_tags_once(&current);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    while let Some(id) = subject_task_tag(&current) {
+        let tag = format!("({id})");
+        let Some(at) = current.rfind(&tag) else { break };
+        current.replace_range(at..at + tag.len(), " ");
+    }
+    current.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_task_tags_once(title: &str) -> String {
     let mut out = String::with_capacity(title.len());
     let mut rest = title;
     while let Some(open) = rest.find('(') {
@@ -136,7 +149,8 @@ pub fn without_task_tags(title: &str) -> String {
                 if after[..close].starts_with("t-")
                     && validate_task_id(&after[..close]).is_ok() =>
             {
-                out.push_str(rest[..open].trim_end());
+                out.push_str(&rest[..open]);
+                out.push(' ');
                 rest = &after[close + 1..];
             }
             _ => {
@@ -146,7 +160,7 @@ pub fn without_task_tags(title: &str) -> String {
         }
     }
     out.push_str(rest);
-    out.trim().to_string()
+    out
 }
 
 /// `subject` without a trailing ` (#N)` (a squash title's PR number).
@@ -162,68 +176,139 @@ fn without_pr_number(subject: &str) -> &str {
     subject
 }
 
-/// `(sha, subject)` of every commit in `git log --format=%H%x1f%B%x1e`.
-fn commits(log: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+/// `git log` format every reader here takes: hash, commit time, message.
+/// A log without the time (`%H%x1f%B%x1e`) still parses, with no times.
+pub const LOG_FORMAT: &str = "--format=%H%x1f%ct%x1f%B%x1e";
+
+struct Commit<'a> {
+    sha: &'a str,
+    time: Option<i64>,
+    subject: &'a str,
+    body: &'a str,
+}
+
+fn commits(log: &str) -> impl Iterator<Item = Commit<'_>> {
     log.split(LOG_RECORD_SEP).filter_map(|record| {
-        let (sha, body) = record.trim_start().split_once(LOG_FIELD_SEP)?;
+        let (sha, rest) = record.trim_start().split_once(LOG_FIELD_SEP)?;
         let sha = sha.trim();
-        (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
-            .then(|| (sha, body.lines().next().unwrap_or("").trim(), body))
+        if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let (time, body) = match rest.split_once(LOG_FIELD_SEP) {
+            Some((t, b)) if !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit()) => {
+                (t.parse().ok(), b)
+            }
+            _ => (None, rest),
+        };
+        let subject = body.lines().next().unwrap_or("").trim();
+        Some(Commit {
+            sha,
+            time,
+            subject,
+            body,
+        })
     })
+}
+
+/// The PR number a squash subject ends with (` (#N)`).
+fn pr_number(subject: &str) -> Option<u64> {
+    let head = subject.trim().strip_suffix(')')?;
+    let open = head.rfind(" (#")?;
+    head[open + 3..].parse().ok()
+}
+
+/// The commits a body's `This reverts commit <sha>` lines name (7+ hex).
+fn reverted_shas(body: &str) -> Vec<String> {
+    body.lines()
+        .filter_map(|line| line.trim().strip_prefix("This reverts commit "))
+        .map(|rest| {
+            rest.chars()
+                .take_while(char::is_ascii_hexdigit)
+                .collect::<String>()
+        })
+        .filter(|rev| rev.len() >= 7)
+        .map(|rev| rev.to_ascii_lowercase())
+        .collect()
+}
+
+/// The PRs a GitHub revert body names (`Reverts owner/repo#N`).
+fn reverted_prs(body: &str) -> Vec<u64> {
+    body.lines()
+        .filter_map(|line| line.trim().strip_prefix("Reverts "))
+        .filter_map(|rest| rest.rsplit_once('#')?.1.trim().parse().ok())
+        .collect()
 }
 
 /// Fixed strings a `git log --grep` finds revert commits by.
 pub const REVERT_GREPS: [&str; 2] = ["This reverts commit ", "Revert \""];
 
-/// What the reverts on the base undo: commits named by a `This reverts
-/// commit <sha>` line, and titles named by `Revert "<title>"` (GitHub's
-/// Revert button squashes to `Revert "<title>" (#N)` with no sha line).
-/// PR numbers are ignored on both sides (b177 review 2, P2-2).
+/// What the reverts on the base undo, most exact evidence first (b177
+/// review 3, P2-1): a `This reverts commit <sha>` line covers that commit
+/// only; a GitHub revert (`Reverts o/r#N`, no sha line) covers the commit
+/// whose subject ends in `(#N)` only; a bare `Revert "<title>"` covers
+/// commits with that title (PR numbers ignored) made no later than the
+/// revert. So a task landed again after a revert closes.
 #[derive(Debug, Default, Clone)]
 pub struct Reverts {
     shas: Vec<String>,
-    titles: Vec<String>,
+    prs: Vec<u64>,
+    titles: Vec<(String, Option<i64>)>,
 }
 
 impl Reverts {
     pub fn from_log(log: &str) -> Reverts {
         let mut out = Reverts::default();
-        for (_, subject, body) in commits(log) {
-            if let Some(inner) = without_pr_number(subject)
+        for c in commits(log) {
+            let shas = reverted_shas(c.body);
+            if !shas.is_empty() {
+                out.shas.extend(shas);
+                continue;
+            }
+            let prs = reverted_prs(c.body);
+            if !prs.is_empty() {
+                out.prs.extend(prs);
+                continue;
+            }
+            if let Some(inner) = without_pr_number(c.subject)
                 .strip_prefix("Revert \"")
                 .and_then(|r| r.strip_suffix('"'))
             {
-                out.titles.push(without_pr_number(inner).to_string());
-            }
-            for line in body.lines() {
-                if let Some(rest) = line.trim().strip_prefix("This reverts commit ") {
-                    let rev: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
-                    if rev.len() >= 7 {
-                        out.shas.push(rev.to_ascii_lowercase());
-                    }
-                }
+                out.titles
+                    .push((without_pr_number(inner).to_string(), c.time));
             }
         }
         out
     }
 
-    fn covers(&self, sha: &str, subject: &str) -> bool {
-        let sha = sha.to_ascii_lowercase();
+    fn covers(&self, claim: &LandedClaim, subject: &str, time: Option<i64>) -> bool {
+        let sha = claim.commit.to_ascii_lowercase();
         let title = without_pr_number(subject);
         self.shas.iter().any(|r| sha.starts_with(r.as_str()))
-            || self.titles.iter().any(|t| t == title)
+            || claim
+                .pr_number
+                .or_else(|| pr_number(subject))
+                .is_some_and(|n| self.prs.contains(&n))
+            || (!title.is_empty()
+                && self.titles.iter().any(|(t, at)| {
+                    t == title
+                        && match (at, time) {
+                            (Some(revert), Some(commit)) => commit <= *revert,
+                            // Without times, fail closed: the task stays open.
+                            _ => true,
+                        }
+                }))
     }
 
-    /// `claims` read from `log`, without those whose commit was reverted.
+    /// `claims` read from `log` (or branch claims, by merge commit and PR
+    /// number), without those whose commit was reverted.
     pub fn drop_reverted(&self, claims: Vec<LandedClaim>, log: &str) -> Vec<LandedClaim> {
-        let subjects: std::collections::HashMap<&str, &str> = commits(log)
-            .map(|(sha, subject, _)| (sha, subject))
-            .collect();
+        let known: std::collections::HashMap<&str, (&str, Option<i64>)> =
+            commits(log).map(|c| (c.sha, (c.subject, c.time))).collect();
         claims
             .into_iter()
             .filter(|c| {
-                let subject = subjects.get(c.commit.as_str()).copied().unwrap_or("");
-                !self.covers(&c.commit, subject)
+                let (subject, time) = known.get(c.commit.as_str()).copied().unwrap_or(("", None));
+                !self.covers(c, subject, time)
             })
             .collect()
     }
@@ -231,25 +316,22 @@ impl Reverts {
 
 /// True for a commit that undoes another: it never closes a task itself.
 fn is_revert(subject: &str, body: &str) -> bool {
-    subject.to_ascii_lowercase().starts_with("revert")
-        || body
-            .lines()
-            .any(|l| l.trim().starts_with("This reverts commit "))
+    subject.to_ascii_lowercase().starts_with("revert") || !reverted_shas(body).is_empty()
 }
 
-/// Task ids commit subjects tag (see [`subject_task_tag`]), from
-/// `git log --format=%H%x1f%B%x1e`. A revert never closes a task, and a
-/// commit a revert in the same log undoes closes nothing either (see
-/// [`Reverts`]). An undo that names neither the sha nor the title (`Undo
-/// …` with no `This reverts commit` line) is not recognised: its original
-/// still closes the task.
+/// Task ids commit subjects tag (see [`subject_task_tag`]), from a log in
+/// [`LOG_FORMAT`]. A revert never closes a task, and a commit a revert in
+/// the same log undoes closes nothing either (see [`Reverts`]). An undo
+/// that names neither the sha, the PR nor the title (`Undo …` with no
+/// `This reverts commit` line) is not recognised: its original still
+/// closes the task.
 pub fn parse_subject_log(log: &str) -> Vec<LandedClaim> {
     let claims = commits(log)
-        .filter(|(_, subject, body)| !is_revert(subject, body))
-        .filter_map(|(sha, subject, _)| {
-            subject_task_tag(subject).map(|id| LandedClaim {
+        .filter(|c| !is_revert(c.subject, c.body))
+        .filter_map(|c| {
+            subject_task_tag(c.subject).map(|id| LandedClaim {
                 task_id: id.to_string(),
-                commit: sha.to_string(),
+                commit: c.sha.to_string(),
                 head_oid: None,
                 pr_number: None,
                 source: LandedSource::Subject,
@@ -313,11 +395,12 @@ mod tests {
     #[test]
     fn a_reverted_change_and_its_revert_close_nothing() {
         const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
+        const D: &str = "dddddddddddddddddddddddddddddddddddddddd";
         let log = format!(
             "{B}\u{1f}Revert \"fix: x (t-22222222) (#604)\"\n\nThis reverts commit {A}.\n\u{1e}\n\
              {A}\u{1f}fix: x (t-22222222) (#604)\n\u{1e}\n\
              {C}\u{1f}Revert \"fix: y (t-33333333)\" (#606)\n\u{1e}\n\
-             {C}\u{1f}fix: y (t-33333333)\n\u{1e}\n"
+             {D}\u{1f}fix: y (t-33333333)\n\u{1e}\n"
         );
         assert!(parse_subject_log(&log).is_empty());
     }
@@ -327,11 +410,12 @@ mod tests {
     #[test]
     fn a_github_revert_and_a_quoted_title_close_nothing() {
         const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
+        const D: &str = "dddddddddddddddddddddddddddddddddddddddd";
         let log = format!(
             "{B}\u{1f}Revert \"fix: x (t-22222222)\" (#605)\n\nReverts o/r#604\n\u{1e}\n\
              {A}\u{1f}fix: x (t-22222222) (#604)\n\u{1e}\n\
              {C}\u{1f}Revert \"fix: say \"hi\" (t-33333333)\"\n\u{1e}\n\
-             {C}\u{1f}fix: say \"hi\" (t-33333333) (#7)\n\u{1e}\n"
+             {D}\u{1f}fix: say \"hi\" (t-33333333) (#7)\n\u{1e}\n"
         );
         assert!(
             parse_subject_log(&log).is_empty(),
@@ -369,6 +453,45 @@ mod tests {
             "voice #457 (3/4): undo"
         );
         assert!(subject_task_tag(&without_task_tags("a (t-abcdef12)")).is_none());
+    }
+
+    /// b177 review 3 (P2-1): a task landed again after a revert closes,
+    /// whether the revert named a sha, a PR, or only (earlier) a title; an
+    /// old revert of a generic title does not hide a later commit.
+    #[test]
+    fn a_relanded_task_closes_after_its_revert() {
+        const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
+        const D: &str = "dddddddddddddddddddddddddddddddddddddddd";
+        const E: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        let log = format!(
+            "{E}\u{1f}300\u{1f}fix: x (t-22222222) (#650)\n\u{1e}\n\
+             {D}\u{1f}200\u{1f}Revert \"fix: x (t-22222222)\" (#605)\n\nReverts o/r#604\n\u{1e}\n\
+             {A}\u{1f}100\u{1f}fix: x (t-22222222) (#604)\n\u{1e}\n\
+             {C}\u{1f}250\u{1f}fix: tidy (t-33333333)\n\u{1e}\n\
+             {B}\u{1f}50\u{1f}Revert \"fix: tidy\"\n\u{1e}\n"
+        );
+        assert_eq!(
+            ids(&parse_subject_log(&log)),
+            vec![("t-22222222", E), ("t-33333333", C)]
+        );
+    }
+
+    /// Review 3 (P3-3): "This reverts commit message format" is no revert.
+    #[test]
+    fn a_reverts_line_without_a_sha_is_no_revert() {
+        let log = format!(
+            "{A}\u{1f}fix: x (t-22222222)\n\nThis reverts commit message format to v1\n\u{1e}\n"
+        );
+        assert_eq!(ids(&parse_subject_log(&log)), vec![("t-22222222", A)]);
+    }
+
+    /// Review 3 (P2-2): removed pieces never rebuild a tag.
+    #[test]
+    fn stripping_tags_cannot_rebuild_one() {
+        let out = without_task_tags("a (t-(t-aaaaaaaa)bbbbbbbb)");
+        assert!(subject_task_tag(&out).is_none(), "{out}");
+        assert!(!out.contains("(t-bbbbbbbb)"), "{out}");
+        assert_eq!(without_task_tags("x (t-aaaaaaaa)(t-bbbbbbbb)"), "x");
     }
 
     #[test]

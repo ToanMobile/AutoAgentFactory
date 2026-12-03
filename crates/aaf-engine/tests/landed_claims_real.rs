@@ -282,8 +282,12 @@ fn a_subject_tag_on_the_base_closes_its_task_unless_reverted() {
         "s7",
         "Revert \"fix: w (t-aaaa0005)\" (#609)\n\nReverts o/r#608\n",
     );
-    commit(&repo, "s8", "fix: v\n\nAAF-Task: t-aaaa0006\n");
+    commit(&repo, "s8", "fix: v (#609)\n\nAAF-Task: t-aaaa0006\n");
     commit(&repo, "s9", "Revert \"fix: v\" (#610)\n\nReverts o/r#609\n");
+    // Review 3 (P2-1): reverted with `git revert`, then landed again.
+    commit(&repo, "s10", "fix: r (t-aaaa0007) (#611)");
+    git(&repo, &["revert", "--no-edit", "HEAD"]);
+    let relanded = commit(&repo, "s11", "fix: r again (t-aaaa0007) (#612)");
     git(&repo, &["push", "-q", "origin", "main"]);
     git(&repo, &["fetch", "-q", "origin"]);
     let real = RealGit::new(
@@ -302,6 +306,7 @@ fn a_subject_tag_on_the_base_closes_its_task_unless_reverted() {
         "t-aaaa0004",
         "t-aaaa0005",
         "t-aaaa0006",
+        "t-aaaa0007",
     ]
     .into_iter()
     .map(String::from)
@@ -313,9 +318,14 @@ fn a_subject_tag_on_the_base_closes_its_task_unless_reverted() {
         .iter()
         .map(|c| (c.task_id.as_str(), c.source, c.commit.as_str()))
         .collect();
+    let mut got = got;
+    got.sort_by(|a, b| a.0.cmp(b.0));
     assert_eq!(
         got,
-        vec![("t-aaaa0001", LandedSource::Subject, landed.as_str())]
+        vec![
+            ("t-aaaa0001", LandedSource::Subject, landed.as_str()),
+            ("t-aaaa0007", LandedSource::Subject, relanded.as_str()),
+        ]
     );
 }
 
