@@ -403,3 +403,36 @@ fn unknown_task_is_an_error_and_records_nothing() {
     assert_eq!(world.events.count(EventKind::UnblockStep), 0);
     assert_eq!(world.budgets.get_budget(ROOT).unwrap().cycles_used, 0);
 }
+
+fn escalation_why(decision: &aaf_engine::unblocker::UnblockDecision) -> String {
+    match &decision.action {
+        UnblockAction::EscalateHuman { why } => why.clone(),
+        other => panic!("expected escalation, got {other:?}"),
+    }
+}
+
+/// b178: the depth-limit block names what failed, not only its kind.
+#[test]
+fn the_depth_limit_block_names_the_real_failure() {
+    let world = World::new(roomy());
+    let signal = FailureSignal {
+        gate: Some(receipt(
+            GateStatus::Blocked,
+            &["test_scoped failed: login_rejects_expired_token"],
+            "assertion failed: status == 401",
+        )),
+        ..FailureSignal::empty()
+    };
+    let digest = failure_digest(&signal);
+    let ladder = world.ladder();
+    assert_eq!(
+        ladder.next_action(CHILD, &signal, None).unwrap().tier,
+        UnblockTier::T3FreshContext
+    );
+    let decision = ladder.next_action(CHILD, &signal, None).unwrap();
+    assert_eq!(decision.tier, UnblockTier::T5Escalate);
+    let why = escalation_why(&decision);
+    assert!(why.contains("subtask depth limit reached"), "{why}");
+    assert!(why.contains("login_rejects_expired_token"), "{why}");
+    assert!(why.contains(&digest), "{why}");
+}

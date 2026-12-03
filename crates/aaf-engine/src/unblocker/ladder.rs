@@ -33,6 +33,8 @@ pub use repo_freeze::{
 
 const NOTE_MAX_CHARS: usize = 300;
 const MAX_T3_ATTEMPTS_ON_PROGRESS: usize = 2;
+/// How much of the failure an escalation reason repeats.
+const LAST_FAILURE_MAX_CHARS: usize = 200;
 
 /// What a task can do after its account ran into a usage limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,7 +380,7 @@ impl<'a> Ladder<'a> {
                 | BlockedReason::AuditRejected { .. }
         ) {
             let why = reason_text(&reason).to_string();
-            return Ok(self.escalate_outcome(reason, why));
+            return Ok(self.escalate_outcome(reason, why, digest));
         }
 
         let t3 = UnblockTier::T3FreshContext;
@@ -423,24 +425,35 @@ impl<'a> Ladder<'a> {
                      retrying when the base moves: {detail}"
                 ),
             };
-            return Ok(self.escalate_outcome(wait, "merge conflict waits for the base".into()));
+            return Ok(self.escalate_outcome(
+                wait,
+                "merge conflict waits for the base".into(),
+                digest,
+            ));
         }
         if super::is_clean_no_change_reason(&reason) {
             return Ok(self.escalate_outcome(
                 reason,
                 "agent exited cleanly without changes after retry; needs human review".into(),
+                digest,
             ));
         }
         if tried(task, t4, digest) {
-            return Ok(
-                self.escalate_outcome(reason, "decomposition did not fix this failure".into())
-            );
+            return Ok(self.escalate_outcome(
+                reason,
+                "decomposition did not fix this failure".into(),
+                digest,
+            ));
         }
         if !can_spawn_subtask(task.depth, self.cfg.max_subtask_depth) {
-            return Ok(self.escalate_outcome(reason, "subtask depth limit reached".into()));
+            return Ok(self.escalate_outcome(reason, "subtask depth limit reached".into(), digest));
         }
         let Some(proposer) = proposer else {
-            return Ok(self.escalate_outcome(reason, "no subtask proposer available".into()));
+            return Ok(self.escalate_outcome(
+                reason,
+                "no subtask proposer available".into(),
+                digest,
+            ));
         };
         let plans = match proposer.propose(task, &reason, digest) {
             // Proposers are untrusted too: re-validate whatever they return.
@@ -480,11 +493,19 @@ impl<'a> Ladder<'a> {
                 ));
             }
             Err(e) => {
-                return Ok(self.escalate_outcome(reason, format!("subtask proposer failed: {e}")));
+                return Ok(self.escalate_outcome(
+                    reason,
+                    format!("subtask proposer failed: {e}"),
+                    digest,
+                ));
             }
         };
         if plans.is_empty() {
-            return Ok(self.escalate_outcome(reason, "no valid subtask plan was proposed".into()));
+            return Ok(self.escalate_outcome(
+                reason,
+                "no valid subtask plan was proposed".into(),
+                digest,
+            ));
         }
         let text = format!("split into {} subtasks", plans.len());
         self.note(task, t4, digest, &text, now)?;
@@ -495,8 +516,19 @@ impl<'a> Ladder<'a> {
         ))
     }
 
-    fn escalate_outcome(&self, reason: BlockedReason, why: String) -> WalkOutcome {
-        let why = format!("{why}; last failure: {}", reason.kind());
+    /// b178: the block names the failure itself (one line and its digest),
+    /// not only its kind, unless `why` already is that text.
+    fn escalate_outcome(&self, reason: BlockedReason, why: String, digest: &str) -> WalkOutcome {
+        let detail = one_line(reason_text(&reason));
+        let why = if detail.is_empty() || detail == one_line(&why) {
+            format!("{why}; last failure: {} (digest {digest})", reason.kind())
+        } else {
+            let detail = truncate_chars(&detail, LAST_FAILURE_MAX_CHARS);
+            format!(
+                "{why}; last failure: {} (digest {digest}): {detail}",
+                reason.kind()
+            )
+        };
         WalkOutcome::Decision(
             UnblockTier::T5Escalate,
             reason,
