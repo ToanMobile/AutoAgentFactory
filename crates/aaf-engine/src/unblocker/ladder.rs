@@ -96,6 +96,26 @@ pub(crate) fn tried(task: &Task, tier: UnblockTier, digest: &str) -> bool {
         .any(|n| n.starts_with(&marker))
 }
 
+/// Rebases a merge conflict gets in all (b177): one per failure first, then
+/// more instead of a decomposition, which cannot resolve a conflict with a
+/// base that moves on.
+const MAX_CONFLICT_REBASES: usize = 3;
+const REBASE_NOTE: &str = "rebase and re-gate";
+
+/// Rebase attempts recorded since the last human rework or unblock.
+fn conflict_rebases(task: &Task) -> usize {
+    let prefix = format!("unblock[{}] digest=", UnblockTier::T2Mechanical.as_str());
+    let start = task
+        .context_notes
+        .iter()
+        .rposition(|n| n.starts_with("rework:") || n.starts_with("unblocked:"))
+        .map_or(0, |idx| idx + 1);
+    task.context_notes[start..]
+        .iter()
+        .filter(|n| n.starts_with(&prefix) && n.ends_with(REBASE_NOTE))
+        .count()
+}
+
 fn parse_note_errors(note: &str) -> Option<u32> {
     let rest = note.split("errors=").nth(1)?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
@@ -341,7 +361,7 @@ impl<'a> Ladder<'a> {
             }),
             // One mechanical attempt per failure, then the agent gets it.
             BlockedReason::MergeConflict { .. } if !tried(task, t2, digest) => {
-                self.note(task, t2, digest, "rebase and re-gate", now)?;
+                self.note(task, t2, digest, REBASE_NOTE, now)?;
                 Some(UnblockAction::RebaseAndRegate)
             }
             BlockedReason::FlakyTest { .. } if !tried(task, t2, digest) => {
@@ -400,6 +420,20 @@ impl<'a> Ladder<'a> {
         }
 
         let t4 = UnblockTier::T4Decompose;
+        if let BlockedReason::MergeConflict { .. } = &reason {
+            if conflict_rebases(task) < MAX_CONFLICT_REBASES {
+                self.note(task, t2, digest, REBASE_NOTE, now)?;
+                return Ok(WalkOutcome::Decision(
+                    t2,
+                    reason,
+                    UnblockAction::RebaseAndRegate,
+                ));
+            }
+            return Ok(self.escalate_outcome(
+                reason,
+                format!("merge conflict persisted after {MAX_CONFLICT_REBASES} rebases"),
+            ));
+        }
         if super::is_clean_no_change_reason(&reason) {
             return Ok(self.escalate_outcome(
                 reason,
