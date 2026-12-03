@@ -44,7 +44,7 @@ pub(crate) fn block_infra(
     block_infra_marked(deps, task, reason, why)
 }
 
-fn block_infra_marked(
+pub(crate) fn block_infra_marked(
     deps: &Deps,
     task: &Task,
     reason: &BlockedReason,

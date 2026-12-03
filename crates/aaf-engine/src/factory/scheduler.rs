@@ -282,6 +282,7 @@ impl<'a> Scheduler<'a> {
             let abort_retries = stopping || frozen || halted || paused;
             self.dispatch_due_gate_retries(abort_retries)?;
             if !frozen && !halted && !paused && !stopping {
+                super::conflict_wait::hold_unmoved_conflicts(self.deps)?;
                 let _woken = self
                     .deps
                     .store
@@ -409,6 +410,7 @@ impl<'a> Scheduler<'a> {
                 self.parked.remove(&id);
                 self.state.restarts.remove(&(id, provider));
             }
+            super::conflict_wait::hold_unmoved_conflicts(self.deps)?;
             let _woken = self
                 .deps
                 .store

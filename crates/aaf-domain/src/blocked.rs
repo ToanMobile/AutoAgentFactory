@@ -12,10 +12,18 @@ pub const AUDIT_NO_VERDICT: &str = "cross-audit gave no verdict after its retry"
 /// back to Gating, never to a paid implementer turn on reviewed work.
 pub const REGATE_ON_WAKE: &str = "machine failure while gating; re-gate on wake";
 
+/// Start of the `Infra` detail of a task whose merge conflict a rebase and a
+/// fresh attempt did not fix (b177), followed by ` base=<sha>:`, the base it
+/// conflicted with. It wakes to Gating, which rebases first, and only once
+/// the base has moved (`conflict_wait::hold_unmoved_conflicts`).
+pub const CONFLICT_WAITS_FOR_BASE: &str = "merge conflict waits for the base to move";
+
 /// `Infra` details that wake to Gating. Only the factory writes them: an
 /// agent's text shaped like one is re-prefixed (`infra_retry::block_infra`).
 pub fn wakes_to_gating(detail: &str) -> bool {
-    detail.starts_with(AUDIT_NO_VERDICT) || detail.starts_with(REGATE_ON_WAKE)
+    detail.starts_with(AUDIT_NO_VERDICT)
+        || detail.starts_with(REGATE_ON_WAKE)
+        || detail.starts_with(CONFLICT_WAITS_FOR_BASE)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

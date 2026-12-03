@@ -18,6 +18,7 @@ pub mod audit_backend;
 mod audit_turn;
 pub mod batch;
 mod commit_lock;
+mod conflict_wait;
 pub mod dual_audit;
 mod finish;
 mod finish_land;

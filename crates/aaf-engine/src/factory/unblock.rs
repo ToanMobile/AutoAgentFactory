@@ -375,7 +375,12 @@ pub(crate) fn handle_with_opt(
                 return Ok(Next::Ready);
             }
             UnblockAction::EscalateHuman { why } => {
-                if matches!(decision.reason, BlockedReason::Infra { .. }) {
+                if matches!(decision.reason, BlockedReason::Infra { .. })
+                    && !signal.merge_conflict_files.is_empty()
+                {
+                    // b177: the ladder's wait for a conflict to meet a moved base.
+                    super::conflict_wait::block_conflict_wait(deps, &task, &why)?;
+                } else if matches!(decision.reason, BlockedReason::Infra { .. }) {
                     // Upstream infra failures must never count toward the global freeze.
                     super::infra_retry::block_infra(deps, &task, &decision.reason, &why)?;
                 } else if matches!(decision.reason, BlockedReason::AuditRejected { .. }) {
