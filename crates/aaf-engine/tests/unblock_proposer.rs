@@ -3,11 +3,19 @@
 #[path = "unblock_support.rs"]
 mod support;
 
-use aaf_domain::blocked::BlockedReason;
+use std::sync::Mutex;
+
+use aaf_domain::blocked::{BlockedReason, UnblockAction, UnblockTier};
 use aaf_domain::config::UnblockerConfig;
-use aaf_domain::ports::{AgentOutcome, BudgetStore, PortError};
-use aaf_engine::unblocker::{AgentSubtaskProposer, SubtaskProposer, parse_plans, validate_plans};
-use support::{CHILD, FakeRunner, ROOT, World, limit_outcome, outcome, plan, request};
+use aaf_domain::ports::{
+    AgentOutcome, AgentRequest, AgentRunner, BudgetStore, PortError, PortResult,
+};
+use aaf_engine::unblocker::{
+    AgentSubtaskProposer, FailureSignal, SubtaskProposer, parse_plans, validate_plans,
+};
+use support::{
+    CHILD, FakeRunner, ROOT, World, limit_outcome, outcome, plan, request, stuck_signal,
+};
 
 const ONE: &str = r#"{"title":"Add expiry check","description":"Reject expired tokens","acceptance":["401 on expired"]}"#;
 
@@ -234,20 +242,6 @@ fn agent_proposer_fails_closed() {
     let cases: Vec<(&str, AgentOutcome)> = vec![
         ("garbage answer", answer("Sure! Here you go.")),
         ("too many", answer(&array(5))),
-        (
-            "non-zero exit",
-            AgentOutcome {
-                exit_code: Some(1),
-                ..answer(&array(1))
-            },
-        ),
-        (
-            "timed out",
-            AgentOutcome {
-                timed_out: true,
-                ..answer(&array(1))
-            },
-        ),
     ];
     for (name, canned) in cases {
         let world = World::new(UnblockerConfig::default());
@@ -295,4 +289,85 @@ fn agent_proposer_reports_runner_errors() {
         .unwrap_err();
     assert_eq!(err, PortError::Io("spawn failed".into()));
     assert_eq!(world.budgets.get_budget(ROOT).unwrap().tokens_used, 0);
+}
+
+/// Answers each run with the next canned outcome.
+struct SeqRunner(Mutex<Vec<PortResult<AgentOutcome>>>);
+
+impl AgentRunner for SeqRunner {
+    fn run(&self, _request: &AgentRequest) -> PortResult<AgentOutcome> {
+        self.0.lock().unwrap().remove(0)
+    }
+}
+
+fn is_transient(err: &PortError) -> bool {
+    matches!(err, PortError::Io(msg)
+        if msg == "account_busy" || msg.starts_with("infra:") || msg.starts_with("limit_hit:"))
+}
+
+/// b178: a proposer run that failed is an error that says how it ended,
+/// not an empty answer that reads "no valid subtask plan was proposed".
+#[test]
+fn a_failed_proposer_run_is_an_error_naming_how_it_ended() {
+    let exit_one = AgentOutcome {
+        exit_code: Some(1),
+        ..answer(&array(1))
+    };
+    let timed_out = AgentOutcome {
+        timed_out: true,
+        ..answer(&array(1))
+    };
+    let garbage = || Ok(answer("Sure! Here you go."));
+    let cases: Vec<(&str, Vec<PortResult<AgentOutcome>>, &str)> = vec![
+        ("non-zero exit", vec![Ok(exit_one.clone())], "exit 1"),
+        ("timed out", vec![Ok(timed_out)], "timed out"),
+        ("repair exit", vec![garbage(), Ok(exit_one)], "exit 1"),
+        (
+            "repair error",
+            vec![garbage(), Err(PortError::Io("spawn failed".into()))],
+            "spawn failed",
+        ),
+    ];
+    for (name, outcomes, needle) in cases {
+        let world = World::new(UnblockerConfig::default());
+        let runner = SeqRunner(Mutex::new(outcomes));
+        let proposer = AgentSubtaskProposer {
+            runner: &runner,
+            budgets: &world.budgets,
+            base: request(),
+        };
+        let err = proposer
+            .propose(&world.task(ROOT), &stuck(), "d")
+            .unwrap_err();
+        assert!(!is_transient(&err), "case: {name}: {err:?}");
+        assert!(err.to_string().contains(needle), "case: {name}: {err}");
+    }
+}
+
+#[test]
+fn the_block_says_the_proposer_run_failed() {
+    let world = World::new(UnblockerConfig {
+        max_unblock_cycles: 100,
+        ..UnblockerConfig::default()
+    });
+    let runner = FakeRunner::new(Ok(AgentOutcome {
+        exit_code: Some(1),
+        ..answer("")
+    }));
+    let proposer = AgentSubtaskProposer {
+        runner: &runner,
+        budgets: &world.budgets,
+        base: request(),
+    };
+    let signal: FailureSignal = stuck_signal("panicked at src/auth.rs: token expired");
+    let ladder = world.ladder();
+    ladder.next_action(ROOT, &signal, Some(&proposer)).unwrap();
+    let decision = ladder.next_action(ROOT, &signal, Some(&proposer)).unwrap();
+    assert_eq!(decision.tier, UnblockTier::T5Escalate);
+    let UnblockAction::EscalateHuman { why } = decision.action else {
+        panic!("expected escalation, got {:?}", decision.action);
+    };
+    assert!(why.contains("proposer run failed"), "{why}");
+    assert!(why.contains("exit 1"), "{why}");
+    assert!(!why.contains("no valid subtask plan"), "{why}");
 }

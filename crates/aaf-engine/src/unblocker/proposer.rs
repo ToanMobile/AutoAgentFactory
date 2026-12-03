@@ -10,7 +10,9 @@ use serde::Deserialize;
 
 use aaf_domain::blocked::{BlockedReason, SubtaskPlan};
 use aaf_domain::budget::BudgetCheck;
-use aaf_domain::ports::{AgentRequest, AgentRunner, BudgetStore, PortError, PortResult};
+use aaf_domain::ports::{
+    AgentOutcome, AgentRequest, AgentRunner, BudgetStore, PortError, PortResult,
+};
 use aaf_domain::task::Task;
 
 use super::classifier::neutralize_untrusted_tags;
@@ -423,7 +425,7 @@ impl SubtaskProposer for AgentSubtaskProposer<'_> {
             return Err(PortError::Io(format!("limit_hit: {}", hit.raw)));
         }
         if !outcome.succeeded() {
-            return Ok(Vec::new());
+            return Err(run_failed("", &outcome));
         }
         let plans = parse_plans(&outcome.final_text);
         if !plans.is_empty()
@@ -447,9 +449,10 @@ impl SubtaskProposer for AgentSubtaskProposer<'_> {
             max_turns: Some(6),
             ..self.base.clone()
         };
-        let Ok(repair_out) = self.runner.run(&repair_request) else {
-            return Ok(Vec::new());
-        };
+        let repair_out = self
+            .runner
+            .run(&repair_request)
+            .map_err(|e| PortError::Io(format!("proposer run failed: format-repair run: {e}")))?;
         self.budgets.add_usage(
             &task.root_id,
             repair_out.tokens_in.saturating_add(repair_out.tokens_out),
@@ -463,10 +466,24 @@ impl SubtaskProposer for AgentSubtaskProposer<'_> {
             return Err(PortError::Io(format!("limit_hit: {}", hit.raw)));
         }
         if !repair_out.succeeded() {
-            return Ok(Vec::new());
+            return Err(run_failed("format-repair run ", &repair_out));
         }
         Ok(parse_plans(&repair_out.final_text))
     }
+}
+
+/// b178: a proposer run that did not finish is an error saying how it ended,
+/// so the block does not read as if the agent had proposed nothing.
+fn run_failed(which: &str, outcome: &AgentOutcome) -> PortError {
+    let ended = if outcome.timed_out {
+        "timed out".to_string()
+    } else {
+        match outcome.exit_code {
+            Some(code) => format!("exit {code}"),
+            None => "no exit code".to_string(),
+        }
+    };
+    PortError::Io(format!("proposer run failed: {which}{ended}"))
 }
 
 fn concise_snippet(text: &str, max_chars: usize) -> String {
