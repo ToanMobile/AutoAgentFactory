@@ -156,7 +156,8 @@ impl<'a> Ladder<'a> {
     }
 
     /// Charges one unblock cycle, then returns the cheapest action not yet
-    /// tried for this failure. Every decision is emitted as an `UnblockStep`.
+    /// tried for this failure; a T5 block (freeze or escalation) charges
+    /// none. Every decision is emitted as an `UnblockStep`.
     pub fn next_action(
         &self,
         task_id: &str,
@@ -214,10 +215,12 @@ impl<'a> Ladder<'a> {
                 other => other,
             };
             if let Some(detail) = budget_detail(check) {
-                let cycle = self.tasks.increment_unblock_cycles(task_id, now)?;
-                let budget = self.charge_cycle(&task.root_id)?;
+                // b178: the freeze is the block, not one more step: it
+                // charges nothing, so the reason reads the limit it hit
+                // (cycles 5/5), not one past it.
+                let budget = self.ensure_budget(&task.root_id)?;
                 let (t, r, a) = self.freeze_root(&task, &budget, detail, now)?;
-                (cycle, t, r, a)
+                (task.unblock_cycles, t, r, a)
             } else {
                 match self.walk(
                     &task,
@@ -235,6 +238,11 @@ impl<'a> Ladder<'a> {
                             reason,
                             action,
                         });
+                    }
+                    // b178: an escalation blocks the task and runs nothing,
+                    // so like the freeze it charges no cycle.
+                    WalkOutcome::Decision(t, r, a) if t == UnblockTier::T5Escalate => {
+                        (task.unblock_cycles, t, r, a)
                     }
                     WalkOutcome::Decision(t, r, a) => {
                         let cycle = self.tasks.increment_unblock_cycles(task_id, now)?;

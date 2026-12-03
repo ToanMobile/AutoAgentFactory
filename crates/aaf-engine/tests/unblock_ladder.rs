@@ -78,9 +78,10 @@ fn repeating_failure_climbs_t3_t4_t5_in_order() {
     assert!(matches!(third.action, UnblockAction::EscalateHuman { .. }));
     assert_eq!(proposer.calls(), 1, "T4 is tried once per failure");
 
+    // b178: the escalation is the block itself and charges no cycle.
     let task = world.task(ROOT);
-    assert_eq!(task.unblock_cycles, 3);
-    assert_eq!(world.budgets.get_budget(ROOT).unwrap().cycles_used, 3);
+    assert_eq!(task.unblock_cycles, 2);
+    assert_eq!(world.budgets.get_budget(ROOT).unwrap().cycles_used, 2);
     assert_eq!(task.context_notes.len(), 2);
     assert!(task.context_notes[0].starts_with(&format!("unblock[T3] digest={digest}: ")));
     assert!(task.context_notes[1].starts_with(&format!("unblock[T4] digest={digest}: ")));
@@ -98,7 +99,7 @@ fn every_decision_emits_one_unblock_step_event() {
     assert_eq!(last.created_at, 1_000);
     let payload: serde_json::Value = serde_json::from_str(&last.payload_json).unwrap();
     assert_eq!(payload["tier"], "T5");
-    assert_eq!(payload["cycle"], 3);
+    assert_eq!(payload["cycle"], 2, "the escalation charges no cycle");
     assert_eq!(payload["reason"]["kind"], "stuck");
     assert_eq!(payload["action"]["action"], "escalate_human");
     assert_eq!(payload["digest"], failure_digest(&repeat(1)).as_str());
@@ -279,8 +280,8 @@ fn depth_one_task_never_reaches_t4() {
     assert_eq!(seen[0], UnblockTier::T3FreshContext);
     assert!(seen[1..].iter().all(|t| *t == UnblockTier::T5Escalate));
     assert_eq!(proposer.calls(), 0);
-    // The child spends from the root's budget.
-    assert_eq!(world.budgets.get_budget(ROOT).unwrap().cycles_used, 4);
+    // The child spends from the root's budget; only its T3 step is charged.
+    assert_eq!(world.budgets.get_budget(ROOT).unwrap().cycles_used, 1);
 
     let why = match world
         .ladder()
