@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use aaf_domain::ports::{KvStore, PortResult};
 
+use super::Deps;
 use super::scheduler::Scheduler;
 use crate::gc::HARD_DISK_GUARD_BYTES;
 
@@ -22,6 +23,8 @@ use crate::gc::HARD_DISK_GUARD_BYTES;
 pub const DISK_PAUSE_SECS: i64 = 300;
 /// How often the scheduler reads free space while not paused.
 const PROBE_EVERY: Duration = Duration::from_secs(30);
+/// How long `--auto` holds a gate round before it looks at the pause again.
+pub(super) const GATE_RECHECK: Duration = Duration::from_secs(30);
 
 fn key(repo_root: &str) -> String {
     format!(
@@ -53,6 +56,23 @@ pub fn pause_for_disk(store: &dyn KvStore, repo_root: &str, now: i64) -> PortRes
 /// Clears a low-disk pause of `repo_root`.
 pub fn clear_disk_pause(store: &dyn KvStore, repo_root: &str) -> PortResult<()> {
     store.set_meta(&key(repo_root), "")
+}
+
+/// An error that says the disk (or the quota on it) is full; narrower than
+/// `worker::is_transient_machine_error`, whose lock markers are no reason to
+/// stop dispatch.
+pub(crate) fn is_disk_full_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("no space left on device") || lower.contains("disk quota exceeded")
+}
+
+/// Called where a machine failure blocks a task: a full disk pauses the
+/// repository, so the next ready tasks are not sent into the same wall.
+pub(crate) fn pause_on_disk_full(deps: &Deps, error: &str) -> PortResult<()> {
+    if is_disk_full_error(error) {
+        pause_for_disk(&*deps.store, &deps.settings.repo_root, deps.now())?;
+    }
+    Ok(())
 }
 
 impl Scheduler<'_> {

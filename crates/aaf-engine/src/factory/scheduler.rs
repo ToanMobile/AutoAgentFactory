@@ -571,6 +571,20 @@ impl<'a> Scheduler<'a> {
         if jobs.is_empty() {
             return Ok(());
         }
+        // b178: a gate round cuts a batch tree; on a full disk `--auto`
+        // holds it (no retry spent) until the pause is over. `--once` and
+        // `--drain` must end, so they run it (a full disk is then an infra
+        // block that comes back).
+        if self.mode == Mode::Auto && self.disk_paused(self.deps.now())? {
+            let at = Instant::now() + super::disk_pause::GATE_RECHECK;
+            for job in jobs {
+                self.gating_in_flight.insert(job.task_id.clone());
+                self.state
+                    .gate_retry_after
+                    .insert(job.task_id.clone(), (at, job));
+            }
+            return Ok(());
+        }
         let ids: Vec<String> = jobs.iter().map(|job| job.task_id.clone()).collect();
         self.gating_in_flight.extend(ids.iter().cloned());
         self.state.in_gate += ids.len();

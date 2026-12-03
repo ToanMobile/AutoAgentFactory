@@ -79,6 +79,9 @@ pub(crate) fn block_infra_marked(
 /// stopped while its finished tree was in Gating wakes to Gating, so a
 /// comeback never spends an implementer turn on reviewed work.
 pub(crate) fn block_machine_failure(deps: &Deps, task_id: &str, why: &str) -> PortResult<()> {
+    // b178: the first full disk pauses the repository, so the next ready
+    // tasks are not sent into the same wall one after another.
+    let paused = super::disk_pause::pause_on_disk_full(deps, why);
     let task = deps.store.get_task(task_id)?;
     let detail = if task.state == TaskState::Gating {
         format!("{}: {why}", aaf_domain::blocked::REGATE_ON_WAKE)
@@ -88,7 +91,8 @@ pub(crate) fn block_machine_failure(deps: &Deps, task_id: &str, why: &str) -> Po
     let reason = BlockedReason::Infra {
         detail: super::unblock::one_line(&detail, 300),
     };
-    block_infra_marked(deps, &task, &reason, why)
+    block_infra_marked(deps, &task, &reason, why)?;
+    paused
 }
 
 /// RFC-032: a cross-audit that still has no verdict after its one retry,

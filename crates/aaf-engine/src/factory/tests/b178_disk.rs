@@ -1,15 +1,21 @@
 //! b178: a full disk pauses dispatch instead of blocking task after task
 //! (six OfficeReader tasks went to needs_human on `No space left on device`).
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use aaf_domain::blocked::BlockedReason;
+use aaf_domain::ports::TaskStore;
 use aaf_domain::task::{Task, TaskState};
 
 use super::fakes::REPO;
 use super::world::World;
-use crate::factory::disk_pause::{DISK_PAUSE_SECS, is_disk_paused};
+use crate::factory::disk_pause::{DISK_PAUSE_SECS, is_disk_paused, pause_for_disk};
+use crate::factory::{Hooks, Mode, run_with_audit_and_stop};
 
 const GIB: u64 = 1024 * 1024 * 1024;
+
+const ENOSPC: &str = "git error: `git worktree add -b aaf/t1 /wt/t1 main` failed: \
+                      fatal: could not create work tree dir '/wt/t1': No space left on device";
 
 fn untouched(task: &Task) {
     assert_eq!(task.state, TaskState::Ready, "{task:?}");
@@ -51,4 +57,64 @@ fn b178_low_disk_cuts_no_worktree_and_the_task_stays_ready() {
     let summary = world.once();
     assert!(!summary.disk_paused, "{summary:?}");
     assert_eq!(world.git.0.lock().unwrap().task_worktree_calls, 1);
+}
+
+/// The first `No space left on device` pauses the repository: with three
+/// ready tasks, only one worktree is attempted (one coding slot), and the
+/// other two are left exactly as they were.
+#[test]
+fn b178_first_enospc_pauses_dispatch_after_one_worktree_attempt() {
+    let world = World::new();
+    assert_eq!(world.max_parallel, 1, "N slots would mean up to N attempts");
+    for id in ["t1", "t2", "t3"] {
+        world.add(id);
+    }
+    world.git.0.lock().unwrap().fail_task_worktree = Some(ENOSPC.to_string());
+
+    let summary = world.once();
+
+    assert_eq!(
+        world.git.0.lock().unwrap().task_worktree_calls,
+        1,
+        "{summary:?}"
+    );
+    assert_eq!(summary.blocked.len(), 1, "{summary:?}");
+    let hit = world.task(&summary.blocked[0]);
+    assert!(
+        matches!(hit.blocked_reason, Some(BlockedReason::Infra { .. })),
+        "the task that hit it is an infra block that comes back (b177): {hit:?}"
+    );
+    for id in ["t1", "t2", "t3"] {
+        if id != summary.blocked[0] {
+            untouched(&world.task(id));
+        }
+    }
+}
+
+/// While the repository is paused for disk space, a gate round (which cuts
+/// a batch tree) is held in `--auto` instead of run; the task stays Gating
+/// and no retry is spent.
+#[test]
+fn b178_disk_pause_holds_gate_rounds_in_auto() {
+    let world = World::new();
+    world.add("t1");
+    for state in [TaskState::Running, TaskState::Gating] {
+        world.db.set_state("t1", state, None, 1_000).unwrap();
+    }
+    pause_for_disk(&world.db, REPO, 1_000).unwrap();
+    let deps = world.deps();
+    let hooks = Hooks {
+        idle: &|| false,
+        reap: &|_| Ok(()),
+    };
+    // The resumed gate is queued after the first check; stop right after.
+    let checks = AtomicUsize::new(0);
+    let stop = || checks.fetch_add(1, Ordering::SeqCst) >= 1;
+    let summary = run_with_audit_and_stop(&deps, None, Mode::Auto, &hooks, &stop).unwrap();
+
+    assert_eq!(summary.gate_runs, 0, "{summary:?}");
+    assert_eq!(world.git.0.lock().unwrap().integrations, 0);
+    let task = world.task("t1");
+    assert_eq!(task.state, TaskState::Gating, "{task:?}");
+    assert!(task.blocked_reason.is_none(), "{task:?}");
 }
