@@ -118,3 +118,32 @@ fn b178_disk_pause_holds_gate_rounds_in_auto() {
     assert_eq!(task.state, TaskState::Gating, "{task:?}");
     assert!(task.blocked_reason.is_none(), "{task:?}");
 }
+
+/// Under the soft threshold `--auto` reclaims idle task trees in-run (not
+/// only at startup): Cancelled and Blocked trees are offered to the reclaim,
+/// live work is not.
+#[test]
+fn b178_auto_reclaims_idle_task_trees_under_the_soft_threshold() {
+    let world = World::new();
+    for (id, state) in [("tc", TaskState::Cancelled), ("tb", TaskState::Blocked)] {
+        world.add(id);
+        world.db.set_state(id, state, None, 1_000).unwrap();
+    }
+    // Between the hard and soft thresholds: no pause, but reclaim.
+    world.git.0.lock().unwrap().free_bytes = Some(10 * GIB);
+    let deps = world.deps();
+    let hooks = Hooks {
+        idle: &|| false,
+        reap: &|_| Ok(()),
+    };
+    let checks = AtomicUsize::new(0);
+    let stop = || checks.fetch_add(1, Ordering::SeqCst) >= 2;
+    let summary = run_with_audit_and_stop(&deps, None, Mode::Auto, &hooks, &stop).unwrap();
+
+    assert!(!summary.disk_paused, "{summary:?}");
+    let git = world.git.0.lock().unwrap();
+    assert_eq!(git.reclaim_calls.len(), 1, "{summary:?}");
+    let mut ids = git.reclaim_calls[0].clone();
+    ids.sort_unstable();
+    assert_eq!(ids, ["tb", "tc"]);
+}

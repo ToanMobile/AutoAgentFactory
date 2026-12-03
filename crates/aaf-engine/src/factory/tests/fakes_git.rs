@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 use aaf_domain::gate::Receipt;
 use aaf_domain::ports::{PortError, PortResult};
+use aaf_domain::task::TaskState;
 
 use crate::factory::ports::{GitOps, Integration};
 use crate::git::pr_feedback_gh::{PrFeedbackSnapshot, PrRef};
@@ -89,6 +90,9 @@ pub struct GitState {
     pub fail_task_worktree: Option<String>,
     /// Number of times `task_worktree` was called.
     pub task_worktree_calls: u32,
+    /// The task ids every `reclaim_idle_trees` call may touch (offered and
+    /// not protected).
+    pub reclaim_calls: Vec<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -260,6 +264,21 @@ impl GitOps for FakeGit {
     }
     fn free_disk_bytes(&self) -> Option<u64> {
         self.0.lock().unwrap().free_bytes
+    }
+    fn reclaim_idle_trees(
+        &self,
+        tasks: &[(String, TaskState)],
+        protected: &HashSet<String>,
+    ) -> crate::gc::GcReport {
+        let mut state = self.0.lock().unwrap();
+        state.reclaim_calls.push(
+            tasks
+                .iter()
+                .filter(|(id, _)| !protected.contains(id))
+                .map(|(id, _)| id.clone())
+                .collect(),
+        );
+        crate::gc::GcReport::default()
     }
     fn fetch_base(&self) -> PortResult<()> {
         let mut state = self.0.lock().unwrap();

@@ -298,6 +298,8 @@ impl<'a> Scheduler<'a> {
                 // Plan v2 item 7: due merge retries run while other tasks
                 // work too, on their own thread (b168).
                 self.busy_sweep_review(scope)?;
+                // b178: busy or idle, reclaim disk before cutting new trees.
+                self.disk_guard_sweep()?;
                 self.start_jobs(scope)?;
                 self.start_adopt_job(scope, hooks.reap)?;
             }
@@ -431,27 +433,6 @@ impl<'a> Scheduler<'a> {
                 &self.deps.settings.data_dir,
                 crate::throttle::slots::ceiling(0, cpus).max(16),
             );
-            if self.mode == Mode::Auto
-                && self
-                    .state
-                    .last_disk_sweep
-                    .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(300))
-                && !self.deps.settings.data_dir.as_os_str().is_empty()
-                && self.deps.settings.data_dir.join("aaf.db").is_file()
-            {
-                let worktrees_dir = if self.deps.settings.worktrees_dir.as_os_str().is_empty() {
-                    self.deps.settings.data_dir.join("worktrees")
-                } else {
-                    self.deps.settings.worktrees_dir.clone()
-                };
-                let _ = crate::gc::active_disk_guard_sweep(
-                    std::path::Path::new(&self.deps.settings.repo_root),
-                    &self.deps.settings.data_dir,
-                    &worktrees_dir,
-                    self.deps.now(),
-                );
-                self.state.last_disk_sweep = Some(Instant::now());
-            }
         }
     }
 

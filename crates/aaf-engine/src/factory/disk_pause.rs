@@ -9,14 +9,16 @@
 //! alone (a full inode table or quota can look like headroom): it runs out
 //! and the next preflight reads the disk again.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use aaf_domain::ports::{KvStore, PortResult};
+use aaf_domain::task::TaskState;
 
-use super::Deps;
 use super::scheduler::Scheduler;
-use crate::gc::HARD_DISK_GUARD_BYTES;
+use super::{Deps, Mode};
+use crate::gc::{HARD_DISK_GUARD_BYTES, SOFT_DISK_GUARD_BYTES};
 
 /// How long one low-disk reading or full-disk error pauses dispatch: about
 /// one in-run disk sweep (`active_disk_guard_sweep` every 300s).
@@ -110,5 +112,93 @@ impl Scheduler<'_> {
         // Reclaim space on the next idle tick instead of in five minutes.
         self.state.last_disk_sweep = None;
         Ok(true)
+    }
+}
+
+/// How often `--auto` runs the disk-guard sweep.
+const SWEEP_EVERY: Duration = Duration::from_secs(300);
+
+impl Scheduler<'_> {
+    /// Task ids the scheduler holds in any form: in flight, gating, parked,
+    /// queued, mid-debate or mid-review. The reclaim never touches them.
+    fn busy_task_ids(&self) -> HashSet<String> {
+        let state = &self.state;
+        let mut ids: HashSet<String> = state
+            .in_flight_tasks
+            .iter()
+            .filter(|(_, n)| **n > 0)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.extend(self.gating_in_flight.iter().cloned());
+        ids.extend(self.parked.keys().cloned());
+        ids.extend(state.jobs.iter().map(|j| j.task_id().to_string()));
+        ids.extend(state.gate_retry_after.keys().cloned());
+        ids.extend(state.plan_debate_in_flight.keys().cloned());
+        ids.extend(state.dual_review_in_flight.keys().cloned());
+        ids.extend(state.pending_merge_retry.iter().map(|t| t.id.clone()));
+        ids
+    }
+
+    /// `--auto` disk guard, every [`SWEEP_EVERY`] whether or not anything is
+    /// running (a busy run used to skip it): under [`SOFT_DISK_GUARD_BYTES`]
+    /// the lightweight sweep (orphan batches, expired files, warm slots),
+    /// then the reclaim of idle task trees (b178).
+    pub(super) fn disk_guard_sweep(&mut self) -> PortResult<()> {
+        if self.mode != Mode::Auto
+            || self
+                .state
+                .last_disk_sweep
+                .is_some_and(|t| t.elapsed() < SWEEP_EVERY)
+        {
+            return Ok(());
+        }
+        self.state.last_disk_sweep = Some(Instant::now());
+        let Some(free) = self.deps.git.free_disk_bytes() else {
+            return Ok(());
+        };
+        if free >= SOFT_DISK_GUARD_BYTES {
+            return Ok(());
+        }
+        let settings = &self.deps.settings;
+        if !settings.data_dir.as_os_str().is_empty() && settings.data_dir.join("aaf.db").is_file() {
+            let worktrees_dir = if settings.worktrees_dir.as_os_str().is_empty() {
+                settings.data_dir.join("worktrees")
+            } else {
+                settings.worktrees_dir.clone()
+            };
+            let _ = crate::gc::active_disk_guard_sweep(
+                Path::new(&settings.repo_root),
+                &settings.data_dir,
+                &worktrees_dir,
+                self.deps.now(),
+            );
+        }
+        let tasks: Vec<(String, TaskState)> = self
+            .deps
+            .store
+            .list_tasks(Some(settings.repo_root.as_str()), None)?
+            .into_iter()
+            .filter(|t| {
+                matches!(
+                    t.state,
+                    TaskState::Cancelled | TaskState::Done | TaskState::Blocked
+                )
+            })
+            .map(|t| (t.id, t.state))
+            .collect();
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        let protected = self.busy_task_ids();
+        let report = self.deps.git.reclaim_idle_trees(&tasks, &protected);
+        if !report.removed_worktrees.is_empty() || !report.removed_files.is_empty() {
+            self.summary.errors.push(format!(
+                "disk-guard: {} MiB free: removed {} idle task tree(s) and {} build cache(s)",
+                free / (1024 * 1024),
+                report.removed_worktrees.len(),
+                report.removed_files.len()
+            ));
+        }
+        Ok(())
     }
 }
