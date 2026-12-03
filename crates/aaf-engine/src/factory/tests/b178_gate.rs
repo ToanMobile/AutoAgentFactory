@@ -329,3 +329,70 @@ fn the_timeout_retry_does_not_share_the_transient_budget() {
         "three oracle retries, one timeout retry"
     );
 }
+
+fn judge_failed(detail: &str) -> Step {
+    (
+        GateStatus::Blocked,
+        Vec::new(),
+        vec![format!(
+            "proof required: proof verification failed: proof flow smoke failed (exit Some(1)): \
+             proof: failed assertion(s): visual_ui_check\n{}visual_ui_check: {detail}",
+            aaf_domain::proof::PROOF_FAILED_ASSERTION_PREFIX
+        )],
+    )
+}
+
+/// Fix 1, end to end: a visual judge that gave no verdict waits as the
+/// proof environment (an infra block back to Gating), and a retired judge
+/// model blocks for the operator; neither pays an implementer turn.
+#[test]
+fn a_visual_judge_error_pays_no_agent_turn() {
+    let mut world = World::new();
+    world.repo.proof.capture_cmd = "scripts/proof.sh".to_string();
+    world.add("t1");
+    let crashed = judge_failed("[agy/gemini-3.8-flash] unparsed response (exit=1)");
+    run_with(
+        &world,
+        Mode::Drain,
+        vec![crashed.clone(), crashed.clone(), crashed],
+    );
+    let task = world.task("t1");
+    match &task.blocked_reason {
+        Some(BlockedReason::Infra { detail }) => {
+            assert!(detail.starts_with(REGATE_ON_WAKE), "{detail}");
+        }
+        other => panic!("expected a proof environment wait, got {other:?}"),
+    }
+    assert_eq!(agent_runs(&world), 1, "only the first coding run");
+
+    let mut world = World::new();
+    world.repo.proof.capture_cmd = "scripts/proof.sh".to_string();
+    world.add("t1");
+    run_with(
+        &world,
+        Mode::Once,
+        vec![judge_failed(
+            "[agy/gemini-3.8-flash-medium] invalid model selection",
+        )],
+    );
+    let why = format!("{:?}", world.task("t1").blocked_reason);
+    assert!(why.contains("AAF_VISUAL_MODEL"), "{why}");
+    assert_eq!(agent_runs(&world), 1, "only the first coding run");
+
+    // The guard: the judge's FAIL verdict is the app's and gets rework.
+    let mut world = World::new();
+    world.repo.proof.capture_cmd = "scripts/proof.sh".to_string();
+    world.add("t1");
+    run_with(
+        &world,
+        Mode::Once,
+        vec![judge_failed(
+            "[agy/gemini-3.8-flash] Cannot open file dialog instead of the document",
+        )],
+    );
+    assert_eq!(
+        world.state("t1"),
+        TaskState::Ready,
+        "a real red goes to rework"
+    );
+}

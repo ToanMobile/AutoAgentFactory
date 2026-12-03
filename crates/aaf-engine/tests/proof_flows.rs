@@ -684,3 +684,23 @@ fn a_failed_flow_carries_its_failed_assertions_into_the_classified_reason() {
     let bare = flow_failure_reason("echo 'BUILD FAILED' >&2\nexit 1\n");
     assert!(bare.ends_with("BUILD FAILED"), "{bare}");
 }
+
+/// b178: through the gate itself, a judge's missing verdict kept in the
+/// assertions file survives a long output tail into the receipt reason.
+#[test]
+fn the_gate_reason_keeps_a_judge_error_past_a_long_output_tail() {
+    use aaf_domain::proof::{ProofBlockKind, classify_proof_env_block};
+    let (_tmp, root) = new_ws();
+    let (repo, data) = (root.join("repo"), root.join("data"));
+    let script = "i=0\nwhile [ $i -lt 80 ]; do echo \"> Task :app:task$i UP-TO-DATE\" >&2; i=$((i+1)); done\nprintf '%s' '{\"assertions\":[{\"name\":\"visual_ui_check\",\"passed\":false,\"detail\":\"[agy/gemini-3.8-flash] unparsed response (exit=1)\"}]}' > \"$AAF_PROOF_ASSERTIONS\"\necho 'proof: failed assertion(s): visual_ui_check' >&2\nexit 1\n";
+    let toml = "[commands]\ntest_scoped = \"true\"\n[proof]\nrequired = true\n[[proof.flows]]\nname = \"judge_flow\"\nscript = \"scripts/j.sh\"\n";
+    init_base_repo(&repo, toml, &[("scripts/j.sh", script)]);
+    let run = run_gate_opts(&data, &repo, &base_gate_cfg(), Some(&[]));
+    assert_eq!(run.receipt.status, GateStatus::Blocked);
+    assert_eq!(
+        classify_proof_env_block(&run.receipt.reasons),
+        Some(ProofBlockKind::DeviceUnavailable),
+        "{:?}",
+        run.receipt.reasons
+    );
+}

@@ -193,7 +193,9 @@ fn visual_judge_error(detail: &str) -> Option<JudgeError> {
         .and_then(|rest| rest.split_once("] "))
         .map_or(lower.as_str(), |(_, text)| text);
     let text = text.strip_prefix("error: ").unwrap_or(text);
-    if text.starts_with("invalid model selection") {
+    if text.starts_with("invalid model selection")
+        || (text.starts_with("model ") && text.contains(" is not recognized as a known model"))
+    {
         return Some(JudgeError::ModelRejected);
     }
     if text.starts_with("unparsed response (exit=")
@@ -426,6 +428,17 @@ mod proof_env_tests {
         );
         assert_eq!(
             classify_proof_env_block(&retired),
+            Some(ProofBlockKind::VisualModelRejected)
+        );
+        let unknown = flow_failed(
+            tail,
+            &[(
+                "visual_ui_check",
+                "[agy/gemini-9] Model gemini-9 is not recognized as a known model",
+            )],
+        );
+        assert_eq!(
+            classify_proof_env_block(&unknown),
             Some(ProofBlockKind::VisualModelRejected)
         );
         for no_verdict in [
