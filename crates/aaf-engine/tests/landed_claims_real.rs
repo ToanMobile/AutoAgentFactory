@@ -275,6 +275,15 @@ fn a_subject_tag_on_the_base_closes_its_task_unless_reverted() {
         &format!("Undo #607\n\nThis reverts commit {z}.\n"),
     );
     commit(&repo, "s5", "feat(t-aaaa0004): part 1");
+    // Review 2 (P2-2): GitHub's Revert button, for a tag and for a trailer.
+    commit(&repo, "s6", "fix: w (t-aaaa0005) (#608)");
+    commit(
+        &repo,
+        "s7",
+        "Revert \"fix: w (t-aaaa0005)\" (#609)\n\nReverts o/r#608\n",
+    );
+    commit(&repo, "s8", "fix: v\n\nAAF-Task: t-aaaa0006\n");
+    commit(&repo, "s9", "Revert \"fix: v\" (#610)\n\nReverts o/r#609\n");
     git(&repo, &["push", "-q", "origin", "main"]);
     git(&repo, &["fetch", "-q", "origin"]);
     let real = RealGit::new(
@@ -286,10 +295,17 @@ fn a_subject_tag_on_the_base_closes_its_task_unless_reverted() {
             branch: "main".to_string(),
         },
     );
-    let open: HashSet<String> = ["t-aaaa0001", "t-aaaa0002", "t-aaaa0003", "t-aaaa0004"]
-        .into_iter()
-        .map(String::from)
-        .collect();
+    let open: HashSet<String> = [
+        "t-aaaa0001",
+        "t-aaaa0002",
+        "t-aaaa0003",
+        "t-aaaa0004",
+        "t-aaaa0005",
+        "t-aaaa0006",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
     let found = real.landed_claims_with(&open, &Gh("[]".to_string()));
     assert!(found.warnings.is_empty(), "{:?}", found.warnings);
     let got: Vec<(&str, LandedSource, &str)> = found

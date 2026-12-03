@@ -123,61 +123,114 @@ pub fn subject_task_tag(subject: &str) -> Option<&str> {
     (id.starts_with("t-") && validate_task_id(id).is_ok()).then_some(id)
 }
 
-/// Task ids commit subjects tag (see [`subject_task_tag`]), from
-/// `git log --format=%H%x1f%B%x1e`. A revert never closes a task, and a
-/// commit it reverts (named by its `This reverts commit <sha>` line or its
-/// `Revert "<subject>"` title) closes nothing either.
-pub fn parse_subject_log(log: &str) -> Vec<LandedClaim> {
-    let mut commits = Vec::new();
-    let mut reverted_shas = Vec::new();
-    let mut reverted_subjects = Vec::new();
-    for record in log.split(LOG_RECORD_SEP) {
-        let Some((sha, body)) = record.trim_start().split_once(LOG_FIELD_SEP) else {
-            continue;
-        };
+/// `subject` without a trailing ` (#N)` (a squash title's PR number).
+fn without_pr_number(subject: &str) -> &str {
+    let subject = subject.trim();
+    if let Some(head) = subject.strip_suffix(')')
+        && let Some(open) = head.rfind(" (#")
+        && !head[open + 3..].is_empty()
+        && head[open + 3..].bytes().all(|b| b.is_ascii_digit())
+    {
+        return head[..open].trim_end();
+    }
+    subject
+}
+
+/// `(sha, subject)` of every commit in `git log --format=%H%x1f%B%x1e`.
+fn commits(log: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+    log.split(LOG_RECORD_SEP).filter_map(|record| {
+        let (sha, body) = record.trim_start().split_once(LOG_FIELD_SEP)?;
         let sha = sha.trim();
-        if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
-        }
-        let subject = body.lines().next().unwrap_or("").trim();
-        let mut reverting = subject.to_ascii_lowercase().starts_with("revert");
-        if let Some(inner) = subject
-            .strip_prefix("Revert \"")
-            .and_then(|r| r.split_once('"'))
-        {
-            reverted_subjects.push(inner.0.to_string());
-        }
-        for line in body.lines() {
-            if let Some(rest) = line.trim().strip_prefix("This reverts commit ") {
-                let rev: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
-                if rev.len() >= 7 {
-                    reverted_shas.push(rev.to_ascii_lowercase());
-                    reverting = true;
+        (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| (sha, body.lines().next().unwrap_or("").trim(), body))
+    })
+}
+
+/// Fixed strings a `git log --grep` finds revert commits by.
+pub const REVERT_GREPS: [&str; 2] = ["This reverts commit ", "Revert \""];
+
+/// What the reverts on the base undo: commits named by a `This reverts
+/// commit <sha>` line, and titles named by `Revert "<title>"` (GitHub's
+/// Revert button squashes to `Revert "<title>" (#N)` with no sha line).
+/// PR numbers are ignored on both sides (b177 review 2, P2-2).
+#[derive(Debug, Default, Clone)]
+pub struct Reverts {
+    shas: Vec<String>,
+    titles: Vec<String>,
+}
+
+impl Reverts {
+    pub fn from_log(log: &str) -> Reverts {
+        let mut out = Reverts::default();
+        for (_, subject, body) in commits(log) {
+            if let Some(inner) = without_pr_number(subject)
+                .strip_prefix("Revert \"")
+                .and_then(|r| r.strip_suffix('"'))
+            {
+                out.titles.push(without_pr_number(inner).to_string());
+            }
+            for line in body.lines() {
+                if let Some(rest) = line.trim().strip_prefix("This reverts commit ") {
+                    let rev: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
+                    if rev.len() >= 7 {
+                        out.shas.push(rev.to_ascii_lowercase());
+                    }
                 }
             }
         }
-        if reverting {
-            continue;
-        }
-        if let Some(id) = subject_task_tag(subject) {
-            commits.push((sha.to_string(), subject.to_string(), id.to_string()));
-        }
+        out
     }
-    commits
-        .into_iter()
-        .filter(|(sha, subject, _)| {
-            let sha = sha.to_ascii_lowercase();
-            !reverted_shas.iter().any(|r| sha.starts_with(r.as_str()))
-                && !reverted_subjects.iter().any(|r| r == subject)
+
+    fn covers(&self, sha: &str, subject: &str) -> bool {
+        let sha = sha.to_ascii_lowercase();
+        let title = without_pr_number(subject);
+        self.shas.iter().any(|r| sha.starts_with(r.as_str()))
+            || self.titles.iter().any(|t| t == title)
+    }
+
+    /// `claims` read from `log`, without those whose commit was reverted.
+    pub fn drop_reverted(&self, claims: Vec<LandedClaim>, log: &str) -> Vec<LandedClaim> {
+        let subjects: std::collections::HashMap<&str, &str> = commits(log)
+            .map(|(sha, subject, _)| (sha, subject))
+            .collect();
+        claims
+            .into_iter()
+            .filter(|c| {
+                let subject = subjects.get(c.commit.as_str()).copied().unwrap_or("");
+                !self.covers(&c.commit, subject)
+            })
+            .collect()
+    }
+}
+
+/// True for a commit that undoes another: it never closes a task itself.
+fn is_revert(subject: &str, body: &str) -> bool {
+    subject.to_ascii_lowercase().starts_with("revert")
+        || body
+            .lines()
+            .any(|l| l.trim().starts_with("This reverts commit "))
+}
+
+/// Task ids commit subjects tag (see [`subject_task_tag`]), from
+/// `git log --format=%H%x1f%B%x1e`. A revert never closes a task, and a
+/// commit a revert in the same log undoes closes nothing either (see
+/// [`Reverts`]). An undo that names neither the sha nor the title (`Undo
+/// …` with no `This reverts commit` line) is not recognised: its original
+/// still closes the task.
+pub fn parse_subject_log(log: &str) -> Vec<LandedClaim> {
+    let claims = commits(log)
+        .filter(|(_, subject, body)| !is_revert(subject, body))
+        .filter_map(|(sha, subject, _)| {
+            subject_task_tag(subject).map(|id| LandedClaim {
+                task_id: id.to_string(),
+                commit: sha.to_string(),
+                head_oid: None,
+                pr_number: None,
+                source: LandedSource::Subject,
+            })
         })
-        .map(|(sha, _, id)| LandedClaim {
-            task_id: id,
-            commit: sha,
-            head_oid: None,
-            pr_number: None,
-            source: LandedSource::Subject,
-        })
-        .collect()
+        .collect();
+    Reverts::from_log(log).drop_reverted(claims, log)
 }
 
 /// The task id of a factory branch name (`aaf/<id>`), if it is one.
@@ -241,6 +294,38 @@ mod tests {
              {C}\u{1f}fix: y (t-33333333)\n\u{1e}\n"
         );
         assert!(parse_subject_log(&log).is_empty());
+    }
+
+    /// Review 2 (P2-2 a, b): GitHub's Revert button (`Revert "<title>" (#N)`,
+    /// body `Reverts o/r#604`) and a title with a quote in it.
+    #[test]
+    fn a_github_revert_and_a_quoted_title_close_nothing() {
+        const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
+        let log = format!(
+            "{B}\u{1f}Revert \"fix: x (t-22222222)\" (#605)\n\nReverts o/r#604\n\u{1e}\n\
+             {A}\u{1f}fix: x (t-22222222) (#604)\n\u{1e}\n\
+             {C}\u{1f}Revert \"fix: say \"hi\" (t-33333333)\"\n\u{1e}\n\
+             {C}\u{1f}fix: say \"hi\" (t-33333333) (#7)\n\u{1e}\n"
+        );
+        assert!(
+            parse_subject_log(&log).is_empty(),
+            "{:?}",
+            parse_subject_log(&log)
+        );
+    }
+
+    /// Review 2 (P2-2 c): a reverted commit's `AAF-Task:` line closes nothing.
+    #[test]
+    fn a_reverted_trailer_closes_nothing() {
+        let trailers = format!("{A}\u{1f}fix: two (#593)\n\nAAF-Task: t-7956db8a-s2\n\u{1e}\n");
+        let reverts = format!("{B}\u{1f}Revert \"fix: two\" (#594)\n\nReverts o/r#593\n\u{1e}\n");
+        let claims = parse_trailer_log(&trailers);
+        assert_eq!(claims.len(), 1);
+        assert!(
+            Reverts::from_log(&reverts)
+                .drop_reverted(claims, &trailers)
+                .is_empty()
+        );
     }
 
     #[test]

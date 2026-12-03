@@ -7,8 +7,8 @@ use serde::Deserialize;
 
 use super::{GH_LIST_TIMEOUT, RealGit};
 use crate::factory::landed::{
-    LandedClaim, LandedClaims, LandedSource, SUBJECT_TAG_GREP, TASK_TRAILER, parse_subject_log,
-    parse_trailer_log, task_id_from_head,
+    LandedClaim, LandedClaims, LandedSource, REVERT_GREPS, Reverts, SUBJECT_TAG_GREP, TASK_TRAILER,
+    parse_subject_log, parse_trailer_log, task_id_from_head,
 };
 use crate::git::cmd::{git, git_raw};
 use crate::process::{CommandRunner, SystemRunner};
@@ -81,6 +81,21 @@ impl RealGit {
             return out;
         }
         let base = self.start();
+        // Every revert on the base first (b177 review 2, P2-2): a reverted
+        // commit closes nothing, whether it carries a trailer or a tag.
+        let revert_greps: Vec<String> =
+            REVERT_GREPS.iter().map(|g| format!("--grep={g}")).collect();
+        let mut args = vec!["log", &base, "-n", TRAILER_COMMIT_LIMIT, "--fixed-strings"];
+        args.extend(revert_greps.iter().map(String::as_str));
+        args.push("--format=%H%x1f%B%x1e");
+        let reverts = match git(&self.repo_root, &args) {
+            Ok(log) => Reverts::from_log(&log),
+            Err(err) => {
+                out.warnings
+                    .push(format!("reverts on {base} not read: {err}"));
+                Reverts::default()
+            }
+        };
         let grep = format!("--grep=^{TASK_TRAILER}:");
         match git(
             &self.repo_root,
@@ -95,7 +110,8 @@ impl RealGit {
             ],
         ) {
             Ok(log) => out.claims.extend(
-                parse_trailer_log(&log)
+                reverts
+                    .drop_reverted(parse_trailer_log(&log), &log)
                     .into_iter()
                     .filter(|c| open.contains(&c.task_id)),
             ),
@@ -113,14 +129,12 @@ impl RealGit {
                 TRAILER_COMMIT_LIMIT,
                 "--fixed-strings",
                 &subject_grep,
-                // Reverts too, so a reverted change closes nothing (b177
-                // review P2-1); several `--grep`s match any of them.
-                "--grep=This reverts commit ",
                 "--format=%H%x1f%B%x1e",
             ],
         ) {
             Ok(log) => out.claims.extend(
-                parse_subject_log(&log)
+                reverts
+                    .drop_reverted(parse_subject_log(&log), &log)
                     .into_iter()
                     .filter(|c| open.contains(&c.task_id)),
             ),
