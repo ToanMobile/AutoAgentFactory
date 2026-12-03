@@ -6,12 +6,9 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::plan_debate::structure::{
-    deterministic_block_reason, head_lock_owner_question, plan_structure_failures,
-    spec_unauthorized_locked_paths, unauthorized_locked_plan_paths,
+    SPEC_LOCK_MARKER, deterministic_block_reason, plan_structure_failures,
+    spec_lock_owner_question, spec_unauthorized_locked_paths, unauthorized_locked_plan_paths,
 };
-
-/// Words of the G3 block reason, so it is asked only once per task.
-const SPEC_LOCK_MARKER: &str = "the task spec names head-locked";
 
 /// b178 G3: before the first paid author turn, a task whose spec names a
 /// head-locked control-plane file its scope does not authorize asks the
@@ -30,11 +27,11 @@ pub(super) fn spec_lock_block(deps: &Deps, task: &Task) -> PortResult<Option<Nex
     if asked {
         return Ok(None);
     }
-    let question = head_lock_owner_question(&task.id, &paths);
+    let question = spec_lock_owner_question(&task.id, &paths);
     unblock::block_untried(
         deps,
         &task.id,
-        &format!("{PLAN_DEBATE_STALLED_PREFIX} {SPEC_LOCK_MARKER} file(s); {question}"),
+        &format!("{PLAN_DEBATE_STALLED_PREFIX} {question}"),
     )?;
     Ok(Some(Next::Blocked))
 }

@@ -616,7 +616,9 @@ fn a_plan_naming_a_head_locked_path_goes_back_to_its_author_before_any_challenge
     let why = blocked_why(&w.db, "t1");
     assert!(why.starts_with(PLAN_DEBATE_STALLED_PREFIX), "{why}");
     assert!(
-        why.contains("docs/locked.json") && why.contains("aaf approve"),
+        why.contains("docs/locked.json")
+            && why.contains("aaf board approve-plan t1")
+            && why.contains("aaf approve --task t1 --reviewer"),
         "{why}"
     );
 }

@@ -114,10 +114,34 @@ pub fn head_lock_owner_question(task_id: &str, paths: &[String]) -> String {
     let list = paths.join(", ");
     format!(
         "the plan needs head-locked path(s) {list} that task {task_id}'s scope does not \
-         authorize, and no agent edits them without the owner: (1) allow them: re-file the \
-         task with `--scope <path>` for each and sign the change with \
-         `aaf approve --task <id>` at the gate; or (2) drop them: \
-         `aaf board steer {task_id} \"do not edit {list}\"`, then `aaf board unblock {task_id}`"
+         authorize, and no agent edits them without the owner: (1) allow them: \
+         `aaf board approve-plan {task_id}`, then sign the change at the gate with \
+         `aaf approve --task {task_id} --reviewer <you>`; or (2) drop them: \
+         {}",
+        drop_paths_steps(task_id, &list)
+    )
+}
+
+/// b178 G3: the owner's decision about head-locked files a task's spec
+/// names before any plan exists.
+pub fn spec_lock_owner_question(task_id: &str, paths: &[String]) -> String {
+    let list = paths.join(", ");
+    format!(
+        "{SPEC_LOCK_MARKER} file(s) {list} that task {task_id}'s scope does not authorize, \
+         and no agent edits them without the owner: (1) allow them: \
+         `aaf board unblock {task_id}`; a plan that keeps them then waits for \
+         `aaf board approve-plan {task_id}` and the change for \
+         `aaf approve --task {task_id} --reviewer <you>`; or (2) leave them out: {}",
+        drop_paths_steps(task_id, &list)
+    )
+}
+
+/// Words of the G3 question, so it is asked only once per task.
+pub const SPEC_LOCK_MARKER: &str = "the task spec names head-locked";
+
+fn drop_paths_steps(task_id: &str, list: &str) -> String {
+    format!(
+        "`aaf board steer {task_id} \"do not edit {list}\"`, then `aaf board unblock {task_id}`"
     )
 }
 
