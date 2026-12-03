@@ -161,15 +161,15 @@ fn is_anchored_visual_model_rejection_line(line: &str) -> bool {
             || lower.contains("is not recognized as a known model"))
 }
 
-/// Install refusals that come from the device's own state (a signature or
-/// shared uid left by another build, a full device), not from the APK the
-/// change built: `INSTALL_FAILED_OLDER_SDK`, `INVALID_APK`, `NO_MATCHING_ABIS`,
-/// `MISSING_SHARED_LIBRARY` and `INSTALL_PARSE_FAILED_*` stay the change's.
-const DEVICE_STATE_INSTALL_FAILURES: [&str; 4] = [
+/// Install refusals that come from the device's own state (a shared uid
+/// left by another build, a full device), not from the APK the change
+/// built: `INSTALL_FAILED_OLDER_SDK`, `INVALID_APK`, `NO_MATCHING_ABIS`,
+/// `MISSING_SHARED_LIBRARY`, `INSTALL_PARSE_FAILED_*`, and (review P1-2)
+/// `VERSION_DOWNGRADE` and `UPDATE_INCOMPATIBLE`, which a change that lowers
+/// versionCode or alters signing causes itself, stay the change's.
+const DEVICE_STATE_INSTALL_FAILURES: [&str; 2] = [
     "install_failed_shared_user_incompatible",
-    "install_failed_update_incompatible",
     "install_failed_insufficient_storage",
-    "install_failed_version_downgrade",
 ];
 
 /// The assertion a flow's visual judge reports under.
@@ -511,9 +511,7 @@ mod proof_env_tests {
     fn install_failed_device_state_codes_are_the_environment_but_a_broken_apk_is_not() {
         for code in [
             "INSTALL_FAILED_SHARED_USER_INCOMPATIBLE",
-            "INSTALL_FAILED_UPDATE_INCOMPATIBLE",
             "INSTALL_FAILED_INSUFFICIENT_STORAGE",
-            "INSTALL_FAILED_VERSION_DOWNGRADE",
         ] {
             let reasons = vec![format!(
                 "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(1)): adb: failed to install app-debug.apk: Failure [{code}: Package com.x signatures do not match]"
@@ -531,6 +529,10 @@ mod proof_env_tests {
             "INSTALL_FAILED_MISSING_SHARED_LIBRARY",
             "INSTALL_PARSE_FAILED_MANIFEST_MALFORMED",
             "INSTALL_FAILED_DUPLICATE_PERMISSION",
+            // b178 review P1-2: a change that lowers versionCode or alters
+            // the signing config causes these itself.
+            "INSTALL_FAILED_VERSION_DOWNGRADE",
+            "INSTALL_FAILED_UPDATE_INCOMPATIBLE",
         ] {
             let reasons = vec![format!(
                 "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(1)): adb: failed to install app-debug.apk: Failure [{code}: x]"
