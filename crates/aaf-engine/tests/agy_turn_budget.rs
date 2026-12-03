@@ -313,6 +313,52 @@ fn a_read_only_run_that_launches_a_subagent_is_stopped_and_wrapped_up() {
     assert_eq!(out.final_text, "answered myself", "{out:?}");
 }
 
+/// R24 (agy, grok P2): the launch and the "waiting" result arrive in one
+/// write, so both reach the watch in the same PTY read, before any stop.
+/// The wrap-up's answer is still the outcome.
+#[cfg(unix)]
+#[test]
+fn a_subagent_launch_and_its_non_answer_in_one_read_still_wrap_up() {
+    use aaf_domain::ports::AgentRunner;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut body = String::from("case \"$*\" in *--conversation*)\n");
+    body.push_str(r#"  printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"answered myself","usage":{"input_tokens":50,"output_tokens":2}}}'
+"#);
+    body.push_str("  exit 0;;\nesac\n");
+    body.push_str(r#"printf '%s\n%s\n%s\n' '{"event":"init","conversation_id":"c-9"}' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"subagent","tool_name":"invoke_subagent"}}' '{"event":"result","result":{"status":"SUCCESS","response":"Launched a subagent. Waiting for it.","usage":{"input_tokens":40,"output_tokens":1}}}'
+"#);
+    let script = script_in(tmp.path(), &body);
+    let mut req = request(Some(10), true);
+    req.cwd = tmp.path().to_string_lossy().into_owned();
+    req.sandbox.enabled = false;
+    let out = AgyRunner::new(script.to_string_lossy(), ExecEnv::default())
+        .run(&req)
+        .unwrap();
+    assert!(out.succeeded(), "{out:?}");
+    assert_eq!(out.final_text, "answered myself", "{out:?}");
+}
+
+/// R24 (grok): a stopped run that never named its conversation cannot be
+/// wrapped up; its non-answer must not pass as a success.
+#[cfg(unix)]
+#[test]
+fn a_stopped_run_without_a_conversation_fails() {
+    use aaf_domain::ports::AgentRunner;
+    let tmp = tempfile::tempdir().unwrap();
+    let body = String::from(
+        r#"printf '%s\n%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"subagent","tool_name":"invoke_subagent"}}' '{"event":"result","result":{"status":"SUCCESS","response":"Waiting for the subagent.","usage":{"input_tokens":40,"output_tokens":1}}}'
+"#,
+    );
+    let script = script_in(tmp.path(), &body);
+    let mut req = request(Some(10), true);
+    req.cwd = tmp.path().to_string_lossy().into_owned();
+    req.sandbox.enabled = false;
+    let out = AgyRunner::new(script.to_string_lossy(), ExecEnv::default())
+        .run(&req)
+        .unwrap();
+    assert!(!out.succeeded(), "{out:?}");
+}
+
 #[test]
 fn the_read_only_prompt_says_subagents_never_report_back() {
     let prompt = prompt_arg(Some(14));

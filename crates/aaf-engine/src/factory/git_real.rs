@@ -660,16 +660,6 @@ impl GitOps for RealGit {
         crate::gc::available_disk_bytes(dir)
     }
 
-    fn reclaim_idle_trees(
-        &self,
-        tasks: &[(String, aaf_domain::task::TaskState)],
-        protected: &HashSet<String>,
-    ) -> crate::gc::GcReport {
-        // Serialised with `worktree add` of this process.
-        let _admin = self.admin();
-        crate::gc::reclaim_idle_task_trees(&self.repo_root, &self.worktrees_dir, tasks, protected)
-    }
-
     fn sweep_offline_done(
         &self,
         done_task_ids: &[String],
@@ -686,6 +676,10 @@ impl GitOps for RealGit {
         cwd: Option<&Path>,
     ) -> PortResult<Vec<String>> {
         self.sweep_offline_done_with_heads_impl(done_tasks, active_ids, cwd)
+    }
+
+    fn reclaim_idle_worktrees(&self, parked: &[String], finished: &[String]) -> Vec<String> {
+        self.reclaim_idle_worktrees_impl(parked, finished)
     }
 
     fn verified_squash_merges(

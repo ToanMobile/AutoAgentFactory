@@ -163,6 +163,25 @@ impl RealGit {
         Ok(report.warnings)
     }
 
+    pub(super) fn reclaim_idle_worktrees_impl(
+        &self,
+        parked: &[String],
+        finished: &[String],
+    ) -> Vec<String> {
+        let _admin = self.admin();
+        crate::gc::reclaim::reclaim_idle_worktrees(&crate::gc::reclaim::ReclaimInput {
+            repo_root: &self.repo_root,
+            worktrees_dir: &self.worktrees_dir,
+            parked,
+            finished,
+            cwd: self.cwd.as_deref(),
+            now: std::time::SystemTime::now(),
+            min_idle: crate::gc::reclaim::RECLAIM_MIN_IDLE,
+            max_trees: crate::gc::reclaim::RECLAIM_MAX_TREES,
+        })
+        .warnings
+    }
+
     pub(super) fn sweep_orphan_batches_impl(
         &self,
         active_task_ids: &HashSet<String>,

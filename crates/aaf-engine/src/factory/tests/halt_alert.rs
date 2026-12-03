@@ -6,7 +6,7 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use aaf_domain::account::{AccountProfile, ProviderKind};
 use aaf_domain::blocked::BlockedReason;
-use aaf_domain::event::FactoryEvent;
+use aaf_domain::event::{EventKind, FactoryEvent};
 use aaf_domain::ports::{
     AgentOutcome, AgentRequest, AgentRunner, EventSink, InfraFailure, InfraKind, KvStore,
     META_CONSECUTIVE_ROOT_FAILS, PortResult,
@@ -364,12 +364,32 @@ fn a_refused_fallback_after_an_auditor_auth_failure_parks_the_task_not_the_facto
         idle: &|| false,
         reap: &|_| Ok(()),
     };
+    // R24 (claude P2): the refused fallback will be refused again, so the
+    // task waits as long as a reviewer that cannot log in (600 s), not the
+    // 15 s that assumes the fallback can run next time.
+    let first = run_with_audit(&world.deps(), Some(&audit), Mode::Once, &hooks).unwrap();
+    assert_eq!(first.halted, None, "{first:?}");
+    let waits: Vec<i64> = world
+        .deps()
+        .store
+        .events_for_task_by_kinds("t1", &[EventKind::CrossAudit], 50)
+        .unwrap()
+        .iter()
+        .filter_map(|e| serde_json::from_str::<serde_json::Value>(&e.payload_json).ok())
+        .filter(|p| p["phase"] == "auth_wait")
+        .filter_map(|p| p["wait_secs"].as_i64())
+        .collect();
+    assert_eq!(
+        waits,
+        vec![crate::factory::audit_turn::REVIEWER_AUTH_WAIT_SECS],
+        "{first:?}"
+    );
     let mut last = None;
-    for _ in 0..crate::factory::post_audit::MAX_AUTH_WAITS {
+    for _ in 1..crate::factory::post_audit::MAX_AUTH_WAITS {
+        world.clock.0.fetch_add(700, Ordering::SeqCst);
         let s = run_with_audit(&world.deps(), Some(&audit), Mode::Once, &hooks).unwrap();
         assert_eq!(s.halted, None, "{s:?}");
         last = Some(s);
-        world.clock.0.fetch_add(700, Ordering::SeqCst);
     }
     assert_eq!(world.state("t1"), TaskState::Blocked, "{last:?}");
 }

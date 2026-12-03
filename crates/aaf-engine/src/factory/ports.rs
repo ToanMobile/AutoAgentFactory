@@ -281,16 +281,6 @@ pub trait GitOps: Send + Sync {
     fn free_disk_bytes(&self) -> Option<u64> {
         None
     }
-    /// b178: in-run reclaim of idle task trees (`gc::reclaim_idle_task_trees`):
-    /// clean Cancelled/Done trees go, Blocked trees lose only ignored build
-    /// caches; tasks in `protected` are never touched.
-    fn reclaim_idle_trees(
-        &self,
-        _tasks: &[(String, aaf_domain::task::TaskState)],
-        _protected: &HashSet<String>,
-    ) -> crate::gc::GcReport {
-        crate::gc::GcReport::default()
-    }
     /// Offline startup cleanup of clean `Done` tasks, dead-PID batch/scratch
     /// worktrees, stale merge refs, and stale fingerprint temp files. Must
     /// never acquire `.run.lock`, call the network, or open `aaf.db`.
@@ -313,6 +303,12 @@ pub trait GitOps: Send + Sync {
     ) -> PortResult<Vec<String>> {
         let ids: Vec<String> = done_tasks.iter().map(|(id, _)| id.clone()).collect();
         self.sweep_offline_done(&ids, active_ids, cwd)
+    }
+    /// Gives disk space back from idle worktrees: the build output of
+    /// `parked` tasks, the clean worktree (branch kept) of `finished` ones.
+    /// The caller passes only tasks it is not running. Returns warnings.
+    fn reclaim_idle_worktrees(&self, _parked: &[String], _finished: &[String]) -> Vec<String> {
+        Vec::new()
     }
     /// Checks `(task_id, local_head_oid)` candidates against merged GitHub PRs
     /// and local git ancestry. Returns verified `task_id -> expected_head_oid`.

@@ -133,6 +133,30 @@ fn oracle_proven_real_fix_and_red_to_green_test_is_clear() {
     );
 }
 
+/// R24 (claude P2): a vacuous verdict names the production files the oracle
+/// reverted, so the retry and a person can see what was treated as production.
+#[test]
+fn a_vacuous_verdict_names_the_reverted_production_files() {
+    let repo = init_oracle_repo("block");
+    let data = TempDir::new().unwrap();
+
+    fs::write(repo.path().join("src/app.sh"), "#!/bin/sh\necho 42\n").unwrap();
+    fs::write(
+        repo.path().join("tests/test_vacuous.sh"),
+        "#!/bin/sh\necho \"PASS: always green\"\nexit 0\n",
+    )
+    .unwrap();
+
+    let receipt = run_gate(repo.path(), data.path());
+    assert_eq!(receipt.status, GateStatus::Blocked, "{:?}", receipt.reasons);
+    let reason = receipt
+        .reasons
+        .iter()
+        .find(|r| r.contains("vacuous"))
+        .expect("a vacuous reason");
+    assert!(reason.contains("oracle reverted: src/app.sh"), "{reason}");
+}
+
 #[test]
 fn oracle_vacuous_always_passing_test_is_blocked() {
     let repo = init_oracle_repo("block");

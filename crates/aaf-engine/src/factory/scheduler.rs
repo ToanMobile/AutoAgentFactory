@@ -10,6 +10,7 @@ mod halt;
 mod merge_retry_job;
 mod outcome;
 pub(super) mod plan_coord;
+mod reclaim;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

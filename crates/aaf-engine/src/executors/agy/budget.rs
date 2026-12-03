@@ -49,6 +49,8 @@ pub(crate) struct StreamWatch {
     tool_steps: HashSet<u64>,
     /// Tool steps that ended (`DONE` or `ERROR`).
     finished_tools: HashSet<u64>,
+    /// Steps whose `DONE` usage is already counted.
+    counted_steps: HashSet<u64>,
     pub conversation_id: Option<String>,
     /// The `result` object of the final line, as JSON text.
     pub result: Option<String>,
@@ -81,7 +83,11 @@ impl StreamWatch {
                 self.conversation_id = v["conversation_id"].as_str().map(str::to_string);
             }
             Some("result") => {
-                if v["result"].is_object() {
+                // R24 (agy, grok P2): after the stop, a result is the
+                // non-answer the run wrote before it died (in print mode the
+                // "waiting for the subagent" line often shares the stop's
+                // read), never an answer to keep.
+                if v["result"].is_object() && !self.over_budget {
                     self.result = Some(v["result"].to_string());
                 }
             }
@@ -94,6 +100,9 @@ impl StreamWatch {
     fn step(&mut self, step: &Value) -> bool {
         if step["state"].as_str() == Some("DONE")
             && let Some(usage) = step["usage"].as_object()
+            && step["step_index"]
+                .as_u64()
+                .is_none_or(|i| self.counted_steps.insert(i))
         {
             let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
             self.tokens_in = self.tokens_in.saturating_add(n("input_tokens"));
@@ -205,6 +214,29 @@ mod tests {
             r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"subagent","tool_name":"invoke_subagent"}}"#
         ));
         assert!(w.over_budget);
+    }
+
+    /// R24 (agy, grok P2): print mode writes the "waiting for the subagent"
+    /// result right after the launch, often in the same PTY read, so the
+    /// watch sees it after it asked to stop. That result is not an answer.
+    #[test]
+    fn a_result_after_the_stop_is_not_kept() {
+        let mut w = StreamWatch::new(10);
+        assert!(w.feed(
+            r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"subagent","tool_name":"invoke_subagent"}}"#
+        ));
+        w.feed(r#"{"event":"result","result":{"status":"SUCCESS","response":"Waiting for the subagent.","usage":{"input_tokens":40,"output_tokens":1}}}"#);
+        assert!(w.result.is_none(), "{:?}", w.result);
+    }
+
+    /// R24 (agy): a step that streams DONE twice is one step's usage.
+    #[test]
+    fn a_step_reported_done_twice_counts_its_usage_once() {
+        let mut w = StreamWatch::new(10);
+        let done = r#"{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":100,"output_tokens":7}}}"#;
+        w.feed(done);
+        w.feed(done);
+        assert_eq!((w.tokens_in, w.tokens_out), (100, 7));
     }
 
     #[test]

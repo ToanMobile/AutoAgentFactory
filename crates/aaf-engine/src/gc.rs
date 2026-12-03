@@ -8,13 +8,13 @@
 //! cleaning their worktrees/branches or archives old terminal-task events.
 
 mod archive;
-mod disk_reclaim;
 mod expired;
 mod merged_branches;
 #[cfg(test)]
 mod orphan_lock_tests;
 mod periodic;
 mod proofs;
+pub mod reclaim;
 mod refs;
 mod review;
 mod scratch;
@@ -48,7 +48,6 @@ use task_clean::{
 };
 
 pub use archive::{GcArchiveStats, archive_old_terminal_events};
-pub use disk_reclaim::reclaim_idle_task_trees;
 pub use periodic::{
     DEFAULT_MIN_FREE_DISK_BYTES, HARD_DISK_GUARD_BYTES, OfflineSweepReport, SOFT_DISK_GUARD_BYTES,
     active_disk_guard_sweep, available_disk_bytes, check_free_disk_bytes,

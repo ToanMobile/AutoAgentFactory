@@ -290,6 +290,29 @@ fn select_test_command(cfg: &RepoConfig, mode: GateMode) -> Option<(&'static str
     }
 }
 
+/// Prefix of the line a vacuous verdict adds to name the production files it
+/// reverted (R24, claude P2: the retry and a person could not see what the
+/// oracle had treated as production). Left out of the failure digest.
+pub const ORACLE_REVERTED_NOTE: &str = "oracle reverted: ";
+
+/// Most reverted paths a vacuous verdict names; the rest are counted.
+const MAX_REVERTED_NAMED: usize = 5;
+
+/// The line naming the reverted production files, sorted, at most
+/// [`MAX_REVERTED_NAMED`] of them.
+pub(crate) fn reverted_note(paths: &[String]) -> String {
+    let mut sorted: Vec<&str> = paths.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let more = sorted.len().saturating_sub(MAX_REVERTED_NAMED);
+    sorted.truncate(MAX_REVERTED_NAMED);
+    let mut note = format!("{ORACLE_REVERTED_NOTE}{}", sorted.join(", "));
+    if more > 0 {
+        note.push_str(&format!(" (+{more} more)"));
+    }
+    note
+}
+
 pub(super) fn map_outcome(
     mode: OracleMode,
     compile_red_policy: OracleCompileRedPolicy,
@@ -425,6 +448,7 @@ pub(crate) fn evaluate_with_options(
     let head_sha = super::base::head(repo_root, GIT_TIMEOUT)?.ok_or_else(|| {
         GateError::Git("oracle requires a committed HEAD in repository".to_string())
     })?;
+    let reverted: Vec<String> = prod_changes.iter().map(|c| c.path.clone()).collect();
     prod_changes.extend(lockfile_changes);
     // A tree the oracle cannot build proves nothing either way: block mode
     // reports Unverified, warn mode a warning, never a gate error with no
@@ -522,9 +546,11 @@ pub(crate) fn evaluate_with_options(
             env_remove: &env_remove,
         });
     }
-    Ok(map_outcome(
-        oracle_mode,
-        cfg.gate.oracle_compile_red_policy,
-        initial,
-    ))
+    let vacuous = initial == OracleOutcome::Vacuous;
+    let mut verdict = map_outcome(oracle_mode, cfg.gate.oracle_compile_red_policy, initial);
+    if vacuous && let OracleVerdict::Applied { reason, .. } = &mut verdict {
+        reason.push('\n');
+        reason.push_str(&reverted_note(&reverted));
+    }
+    Ok(verdict)
 }
