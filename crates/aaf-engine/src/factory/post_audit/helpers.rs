@@ -444,6 +444,7 @@ pub(crate) fn audit_infra_next(
     task_id: &str,
     grant: &Grant,
     infra: &InfraFailure,
+    fallback_refused: bool,
 ) -> PortResult<Next> {
     // R22 (agy P2, plan v2 item 2): an auditor of another provider than the
     // implementer parks only its own task, whether or not that provider is
@@ -454,6 +455,14 @@ pub(crate) fn audit_infra_next(
             &deps.settings.repo.run.executor,
             &deps.settings.repo.cross_audit,
         );
+        // A required auditor has no fallback, and a refused one is refused
+        // again: wait as a reviewer does. The short wait is only for a
+        // fallback that may run next time.
+        let wait = if required || fallback_refused {
+            audit_turn::REVIEWER_AUTH_WAIT_SECS
+        } else {
+            15
+        };
         deps.emit(
             EventKind::CrossAudit,
             task_id,
@@ -461,6 +470,7 @@ pub(crate) fn audit_infra_next(
                 "phase": "auth_wait",
                 "verdict": "auth_wait",
                 "provider": provider,
+                "wait_secs": wait,
                 "why": unblock::one_line(&infra.raw, 300),
             }),
         )?;
@@ -472,12 +482,6 @@ pub(crate) fn audit_infra_next(
             unblock::block_untried(deps, task_id, &why)?;
             return Ok(Next::Blocked);
         }
-        // A required auditor has no fallback: wait as a reviewer does.
-        let wait = if required {
-            audit_turn::REVIEWER_AUTH_WAIT_SECS
-        } else {
-            15
-        };
         return Ok(Next::Wait {
             until: Some(deps.now() + wait),
         });

@@ -254,6 +254,9 @@ fn execute_post_gate_audit(
             let mut active_accounts: &dyn AccountPool =
                 audit_backend::audit_accounts(deps, audit_backend);
             let mut fallback_grant_slot: Option<Grant> = None;
+            // R24 (claude P2): a fallback refused for the hard head-lock will be
+            // refused again, so the wait must not assume it can run next time.
+            let mut fallback_refused = false;
             let (report, infra, limit_hit) = audit_turn::with_clean_tree(deps, |clean_tree| {
                 let (mut report, mut infra, mut limit_hit) =
                     audit_backend::run_auditor_turn_with_oracle_red(
@@ -306,6 +309,8 @@ fn execute_post_gate_audit(
                                 )?;
                             active_accounts = &*deps.accounts;
                             fallback_grant_slot = Some(fb_grant);
+                        } else {
+                            fallback_refused = true;
                         }
                     }
                 }
@@ -334,7 +339,7 @@ fn execute_post_gate_audit(
                         &infra,
                     ))
                 } else {
-                    audit_infra_next(deps, &task.id, grant, &infra)
+                    audit_infra_next(deps, &task.id, grant, &infra, fallback_refused)
                 };
             }
             (
