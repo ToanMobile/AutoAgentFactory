@@ -154,10 +154,7 @@ fn a_vacuous_verdict_names_the_reverted_production_files() {
         .iter()
         .find(|r| r.contains("vacuous"))
         .expect("a vacuous reason");
-    assert!(
-        reason.contains("oracle reverted: src/app.sh"),
-        "{reason}"
-    );
+    assert!(reason.contains("oracle reverted: src/app.sh"), "{reason}");
 }
 
 #[test]

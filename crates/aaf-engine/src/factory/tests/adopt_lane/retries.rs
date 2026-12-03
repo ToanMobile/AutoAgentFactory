@@ -202,7 +202,12 @@ fn no_reviewer_turn_runs_until_both_reviewers_hold_an_account() {
     assert_eq!(retries(&lab).pop().unwrap().1, "reviewer_deferred");
     assert_eq!(lab.reviewer_runs(), 0, "a turn ran without both accounts");
     assert!(
-        !lab.reviewer_pools[0].state.lock().unwrap().leased.contains("codex-1"),
+        !lab.reviewer_pools[0]
+            .state
+            .lock()
+            .unwrap()
+            .leased
+            .contains("codex-1"),
         "the first reviewer's account is released"
     );
 }

@@ -345,8 +345,10 @@ fn a_subagent_launch_and_its_non_answer_in_one_read_still_wrap_up() {
 fn a_stopped_run_without_a_conversation_fails() {
     use aaf_domain::ports::AgentRunner;
     let tmp = tempfile::tempdir().unwrap();
-    let body = String::from(r#"printf '%s\n%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"subagent","tool_name":"invoke_subagent"}}' '{"event":"result","result":{"status":"SUCCESS","response":"Waiting for the subagent.","usage":{"input_tokens":40,"output_tokens":1}}}'
-"#);
+    let body = String::from(
+        r#"printf '%s\n%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"subagent","tool_name":"invoke_subagent"}}' '{"event":"result","result":{"status":"SUCCESS","response":"Waiting for the subagent.","usage":{"input_tokens":40,"output_tokens":1}}}'
+"#,
+    );
     let script = script_in(tmp.path(), &body);
     let mut req = request(Some(10), true);
     req.cwd = tmp.path().to_string_lossy().into_owned();

@@ -558,8 +558,14 @@ mod tests {
     #[test]
     fn the_oracle_reverted_file_list_is_not_part_of_the_failure() {
         let bare = "oracle: vacuous test — tests still pass after reverting production changes";
-        let one = format!("{bare}\n{}a/x.tsv", crate::gate::oracle::ORACLE_REVERTED_NOTE);
-        let other = format!("{bare}\n{}b/y.kt", crate::gate::oracle::ORACLE_REVERTED_NOTE);
+        let one = format!(
+            "{bare}\n{}a/x.tsv",
+            crate::gate::oracle::ORACLE_REVERTED_NOTE
+        );
+        let other = format!(
+            "{bare}\n{}b/y.kt",
+            crate::gate::oracle::ORACLE_REVERTED_NOTE
+        );
         let digest = |r: &str| normalise(&digest_reasons(&[r.to_string()]).join("\n"));
         assert_eq!(digest(&one), digest(bare));
         assert_eq!(digest(&other), digest(bare));
