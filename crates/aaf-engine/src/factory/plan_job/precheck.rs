@@ -15,7 +15,15 @@ use crate::plan_debate::structure::{
 /// owner. Asked once: after the owner unblocks it, planning goes ahead (and
 /// the plan checks still keep the file out of an unauthorized plan).
 pub(super) fn spec_lock_block(deps: &Deps, task: &Task) -> PortResult<Option<Next>> {
-    let paths = spec_unauthorized_locked_paths(task, &deps.settings.repo);
+    // b179: only a path that is a file in the repo. A directory the spec
+    // names for reading (no trailing slash) or a path that does not exist
+    // is no locked file to edit; the plan checks and the gate still keep
+    // locked files out of the change.
+    let root = std::path::Path::new(&deps.settings.repo_root);
+    let paths: Vec<String> = spec_unauthorized_locked_paths(task, &deps.settings.repo)
+        .into_iter()
+        .filter(|p| root.join(p).is_file())
+        .collect();
     if paths.is_empty() {
         return Ok(None);
     }

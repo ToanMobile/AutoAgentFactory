@@ -665,6 +665,9 @@ fn a_spec_naming_an_unauthorized_locked_file_asks_the_owner_before_planning() {
         t.spec.description = "Make `scripts/qa/ci/aaf_scoped_test.sh` skip flaky suites.".into();
         t.scope_paths = vec!["scripts/qa".into()];
     });
+    let root = std::path::Path::new(&w.deps.settings.repo_root);
+    std::fs::create_dir_all(root.join("scripts/qa/ci")).unwrap();
+    std::fs::write(root.join("scripts/qa/ci/aaf_scoped_test.sh"), "#!/bin/sh\n").unwrap();
     assert_eq!(w.run_once().blocked, vec!["t1"]);
     assert_eq!(w.counts(), (0, 0, 0));
     let why = blocked_why(&w.db, "t1");
@@ -676,6 +679,29 @@ fn a_spec_naming_an_unauthorized_locked_file_asks_the_owner_before_planning() {
     w.db.set_state("t1", TaskState::Ready, None, 1_501).unwrap();
     let unblock = json!({"from":"blocked","to":"ready","by":"human"});
     emit(&w.db, "t1", EventKind::TaskStateChanged, unblock, 1_501);
+    w.author
+        .push(plan_v("Plan", "src/new_widget.rs", json!([]), &[]).to_string());
+    w.chal.push(crit_json("CONVERGED", json!([]), &[]));
+    w.imp.push("implemented");
+    assert_eq!(w.run_once().review, vec!["t1"]);
+    assert_eq!(w.counts(), (1, 1, 1));
+}
+
+/// b179: a locked path the spec only names for reading, with no trailing
+/// slash, that is a directory in the repo (live OfficeReader t-336cbb71-s2:
+/// ".claude/worktrees/session-handoffs"), or that does not exist at all, is
+/// no head-locked file: planning goes ahead (the plan checks and the gate
+/// still keep locked files out of the change).
+#[test]
+fn a_spec_naming_a_locked_directory_or_missing_path_plans_as_usual() {
+    let w = World::new_with(3, &[("t1", Priority::P1)], lock_ci_scripts, |t| {
+        t.spec.description = "Find the codes in scripts/qa/ci/handoffs (or scripts/qa/ci/notes.md \
+                              if it exists) and fix them in src."
+            .into();
+        t.scope_paths = vec!["src".into()];
+    });
+    let root = std::path::Path::new(&w.deps.settings.repo_root);
+    std::fs::create_dir_all(root.join("scripts/qa/ci/handoffs")).unwrap();
     w.author
         .push(plan_v("Plan", "src/new_widget.rs", json!([]), &[]).to_string());
     w.chal.push(crit_json("CONVERGED", json!([]), &[]));
