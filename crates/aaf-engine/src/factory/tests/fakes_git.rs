@@ -85,6 +85,8 @@ pub struct GitState {
     pub trailer_ids: Vec<String>,
     /// Every `commit_all` message and `open_pr` title, in call order.
     pub messages: Vec<String>,
+    /// `fetch_base` moves the base to this (somebody pushed meanwhile).
+    pub base_on_fetch: Option<u32>,
 }
 
 #[derive(Default)]
@@ -260,6 +262,9 @@ impl GitOps for FakeGit {
         if state.fail_fetch {
             return Err(PortError::Io("fetch: network unreachable".into()));
         }
+        if let Some(base) = state.base_on_fetch {
+            state.base = base;
+        }
         Ok(())
     }
     fn is_merged(&self, task_id: &str) -> PortResult<bool> {
@@ -305,11 +310,17 @@ impl GitOps for FakeGit {
         own: &str,
     ) -> PortResult<Vec<String>> {
         let state = self.0.lock().unwrap();
+        // Like the real guard: trailers, and commit subjects ending in a tag.
+        let tagged = state
+            .messages
+            .iter()
+            .filter_map(|m| crate::factory::landed::subject_task_tag(m).map(str::to_string));
         Ok(state
             .trailer_ids
             .iter()
-            .filter(|id| id.as_str() != own)
             .cloned()
+            .chain(tagged)
+            .filter(|id| id.as_str() != own)
             .collect())
     }
     fn landed_claims(

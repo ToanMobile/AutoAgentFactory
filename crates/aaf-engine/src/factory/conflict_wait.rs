@@ -22,14 +22,38 @@ pub(crate) const UNMOVED_RECHECK_SECS: i64 = 300;
 /// its notification, after the RFC-033 retries.
 pub(crate) const MAX_HOLD_SECS: i64 = 6 * 3600;
 
+/// Context note that keeps when a task's conflict waits began, so the
+/// hold cap counts per task, not per wait (b177 review 3, P3-2).
+const SINCE_NOTE: &str = "conflict_wait_since=";
+
+/// When this task's conflict waits began: the note written by its first
+/// wait since the last human rework or unblock, else now (noted).
+fn waits_began(deps: &Deps, task: &Task) -> PortResult<i64> {
+    let start = task
+        .context_notes
+        .iter()
+        .rposition(|n| n.starts_with("rework:") || n.starts_with("unblocked:"))
+        .map_or(0, |idx| idx + 1);
+    let noted = task.context_notes[start..]
+        .iter()
+        .rev()
+        .find_map(|n| n.strip_prefix(SINCE_NOTE)?.parse::<i64>().ok());
+    if let Some(since) = noted {
+        return Ok(since);
+    }
+    let now = deps.now();
+    deps.store
+        .append_context_note(&task.id, &format!("{SINCE_NOTE}{now}"), now)?;
+    Ok(now)
+}
+
 /// Blocks `task` to wait for the base to move past the current tip.
 pub(crate) fn block_conflict_wait(deps: &Deps, task: &Task, detail: &str) -> PortResult<()> {
-    // The base the rebase met, not a stale local ref (review 2, P2-1).
-    if let Err(err) = deps.git.fetch_base() {
-        eprintln!("aaf: {}: fetch before a conflict wait: {err}", task.id);
-    }
+    // The base the rebase met: the auto-mode pre-gate rebase uses the local
+    // ref without a fetch, so record that ref, not a newer remote one
+    // (review 3, P3-1). The hold check fetches before it compares.
     let base = deps.git.base_sha().unwrap_or_default();
-    let since = deps.now();
+    let since = waits_began(deps, task)?;
     let reason = BlockedReason::Infra {
         detail: super::unblock::one_line(
             &format!("{CONFLICT_WAITS_FOR_BASE} base={base} since={since}: {detail}"),

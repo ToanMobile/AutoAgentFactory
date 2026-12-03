@@ -193,11 +193,72 @@ fn a_task_title_tag_reaches_neither_the_commit_nor_the_pull_request() {
 
     world.once();
 
-    assert_eq!(world.state("t1"), TaskState::Review);
+    assert_eq!(
+        world.state("t1"),
+        TaskState::Review,
+        "the guard reads the commit subjects"
+    );
     let messages = world.git.0.lock().unwrap().messages.clone();
     assert!(!messages.is_empty());
     assert!(
         messages.iter().all(|m| !m.contains("(t-other001)")),
         "{messages:?}"
     );
+}
+
+/// Review 3 (P3-6): the hold compares against a fetched base, so a push the
+/// local ref has not seen yet ends the wait.
+#[test]
+fn the_hold_fetches_so_a_remote_push_ends_the_wait() {
+    let mut world = World::new();
+    world.auto_merge = true;
+    world.add("t1");
+    world
+        .git
+        .0
+        .lock()
+        .unwrap()
+        .rebase_conflicts
+        .insert("t1".to_string(), vec!["src/lib.rs".to_string()]);
+    world.once();
+    world.once();
+    assert_eq!(world.state("t1"), TaskState::Blocked);
+    world.git.0.lock().unwrap().base_on_fetch = Some(1);
+    world.clock.0.fetch_add(4_000, Ordering::SeqCst);
+    world.once();
+    let task = world.task("t1");
+    assert_ne!(task.state, TaskState::Blocked, "the fetched base moved");
+    assert_eq!(task.auto_recover_count, 1);
+}
+
+/// Review 3 (P3-2): the hold cap counts from the task's first wait, so a
+/// base that never moves reaches a person after the cap and the RFC-033
+/// backoffs, not after a cap per wait.
+#[test]
+fn a_base_that_never_moves_reaches_a_person() {
+    use crate::factory::conflict_wait::MAX_HOLD_SECS;
+    let mut world = World::new();
+    world.auto_merge = true;
+    world.add("t1");
+    world
+        .git
+        .0
+        .lock()
+        .unwrap()
+        .rebase_conflicts
+        .insert("t1".to_string(), vec!["src/lib.rs".to_string()]);
+    world.once();
+    world.once();
+    world.clock.0.fetch_add(MAX_HOLD_SECS, Ordering::SeqCst);
+    let mut reached = false;
+    for _ in 0..12 {
+        world.clock.0.fetch_add(1_800, Ordering::SeqCst);
+        world.run(Mode::Drain, &|| false);
+        let task = world.task("t1");
+        if task.state == TaskState::Blocked && task.retry_after.is_none() {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "{:?}", world.task("t1"));
 }
