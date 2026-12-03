@@ -60,8 +60,11 @@ pub(in crate::factory) fn gate_payload(
         "proof_env_block": proof_env_block,
         // A starved gate is retried; when one is recorded anyway (retries
         // used up) the report counts it as infrastructure, not the change.
-        "transient": super::transient::is_transient_slot_starvation(receipt)
-            .then_some("slot_starvation"),
+        "transient": if super::transient::is_transient_slot_starvation(receipt) {
+            Some("slot_starvation")
+        } else {
+            super::transient::is_disk_full_red(receipt).then_some("disk_full")
+        },
     })
 }
 

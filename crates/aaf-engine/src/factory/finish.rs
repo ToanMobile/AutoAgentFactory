@@ -35,7 +35,7 @@ use helpers::{
 pub(super) use helpers::{
     gate_payload, is_head_lock_only_block, is_tree_changed_unverified, tree_changed_failure,
 };
-use transient::{is_config_error, is_transient_oracle};
+use transient::{is_config_error, is_disk_full_red, is_transient_oracle};
 pub(super) use transient::{
     is_fast_slot_exit, is_transient_slot_starvation, proof_device_backoff, slot_starvation_backoff,
     transient_gate_backoff,
@@ -418,6 +418,17 @@ pub(crate) fn settle(
                     receipt: Box::new(receipt),
                     batch_group: judged.batch_group,
                 }));
+            }
+            if is_disk_full_red(&receipt) {
+                // b178: the machine's failure, not the change's: no rework
+                // turn; an infra block that wakes back to Gating.
+                emit_gate(&receipt)?;
+                let why = format!(
+                    "the gate ran out of disk (No space left on device): {}",
+                    receipt.reasons.join("; ")
+                );
+                super::infra_retry::block_machine_failure(deps, &task.id, &why)?;
+                return Ok(Resolution::Settled(TaskState::Blocked));
             }
             let has_host_auto = has_host_proof_automation(&deps.settings.repo.proof);
             if is_proof_only_block(&receipt)
