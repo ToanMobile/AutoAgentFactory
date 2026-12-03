@@ -68,10 +68,22 @@ pub(crate) fn is_disk_full_error(error: &str) -> bool {
     lower.contains("no space left on device") || lower.contains("disk quota exceeded")
 }
 
+/// b178 review P1-1: the host disk is known to be low (under
+/// [`SOFT_DISK_GUARD_BYTES`]). Disk-full text from a gate command or a proof
+/// device is only believed with this reading: a red test may print the
+/// phrase itself, and a device's own full storage is not the host's. An
+/// unknown reading corroborates nothing.
+pub(crate) fn host_disk_low(deps: &Deps) -> bool {
+    deps.git
+        .free_disk_bytes()
+        .is_some_and(|free| free < SOFT_DISK_GUARD_BYTES)
+}
+
 /// Called where a machine failure blocks a task: a full disk pauses the
 /// repository, so the next ready tasks are not sent into the same wall.
+/// Only when the host disk is low too (`host_disk_low`).
 pub(crate) fn pause_on_disk_full(deps: &Deps, error: &str) -> PortResult<()> {
-    if is_disk_full_error(error) {
+    if is_disk_full_error(error) && host_disk_low(deps) {
         pause_for_disk(&*deps.store, &deps.settings.repo_root, deps.now())?;
     }
     Ok(())

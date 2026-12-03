@@ -63,7 +63,8 @@ pub(in crate::factory) fn gate_payload(
         "transient": if super::transient::is_transient_slot_starvation(receipt) {
             Some("slot_starvation")
         } else {
-            super::transient::is_disk_full_red(receipt).then_some("disk_full")
+            (super::transient::is_disk_full_red(receipt) && super::super::disk_pause::host_disk_low(deps))
+                .then_some("disk_full")
         },
     })
 }

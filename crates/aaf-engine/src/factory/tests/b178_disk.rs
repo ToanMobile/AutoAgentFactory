@@ -72,6 +72,9 @@ fn b178_first_enospc_pauses_dispatch_after_one_worktree_attempt() {
         world.add(id);
     }
     world.git.0.lock().unwrap().fail_task_worktree = Some(ENOSPC.to_string());
+    // The host reading corroborates the error (review P1-1): low, but over
+    // the hard guard so the preflight alone does not pause first.
+    world.git.0.lock().unwrap().free_bytes = Some(10 * GIB);
 
     let summary = world.once();
 

@@ -430,9 +430,12 @@ pub(crate) fn settle(
                     batch_group: judged.batch_group,
                 }));
             }
-            if is_disk_full_red(&receipt) {
+            if is_disk_full_red(&receipt) && super::disk_pause::host_disk_low(deps) {
                 // b178: the machine's failure, not the change's: no rework
-                // turn; an infra block that wakes back to Gating.
+                // turn; an infra block that wakes back to Gating. The text
+                // alone is not enough (review P1-1): the host disk must be
+                // low too, or a red test printing the phrase would skip
+                // rework.
                 emit_gate(&receipt)?;
                 let why = format!(
                     "the gate ran out of disk (No space left on device): {}",

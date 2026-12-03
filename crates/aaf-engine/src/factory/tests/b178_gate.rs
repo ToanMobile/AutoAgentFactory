@@ -121,6 +121,8 @@ fn disk_full_build() -> Step {
 fn a_red_gate_on_a_full_disk_is_a_machine_block_with_no_agent_turn() {
     let world = World::new();
     world.add("t1");
+    // The host disk is low too (under the soft guard, over the hard one).
+    world.git.0.lock().unwrap().free_bytes = Some(10 * 1024 * 1024 * 1024);
     run_with(&world, Mode::Once, vec![disk_full_build()]);
 
     let task = world.task("t1");
@@ -139,6 +141,52 @@ fn a_red_gate_on_a_full_disk_is_a_machine_block_with_no_agent_turn() {
         .unwrap();
     let payload: serde_json::Value = serde_json::from_str(&gate[0].payload_json).unwrap();
     assert_eq!(payload["transient"], "disk_full", "{payload}");
+}
+
+/// b178 review P1-1: the disk-full text alone is not enough. A red test may
+/// print it (one that exercises ENOSPC handling, say); while the host disk
+/// has room the red is the change's and goes to rework, with no repo pause.
+#[test]
+fn a_disk_full_line_on_a_roomy_host_still_goes_to_rework() {
+    let world = World::new();
+    world.add("t1");
+    world.git.0.lock().unwrap().free_bytes = Some(100 * 1024 * 1024 * 1024);
+    run_with(&world, Mode::Once, vec![disk_full_build()]);
+    assert!(
+        !matches!(
+            world.task("t1").blocked_reason,
+            Some(BlockedReason::Infra { .. })
+        ),
+        "{:?}",
+        world.task("t1").blocked_reason
+    );
+    assert_eq!(
+        world.state("t1"),
+        TaskState::Ready,
+        "a real red goes to rework"
+    );
+    let gate = world
+        .db
+        .events_for_task_by_kinds("t1", &[aaf_domain::event::EventKind::GateResult], 1)
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&gate[0].payload_json).unwrap();
+    assert!(
+        payload["transient"].is_null(),
+        "not counted as infra: {payload}"
+    );
+}
+
+/// An unknown host reading does not corroborate the text either.
+#[test]
+fn a_disk_full_line_with_an_unknown_host_reading_goes_to_rework() {
+    let world = World::new();
+    world.add("t1");
+    run_with(&world, Mode::Once, vec![disk_full_build()]);
+    assert_eq!(
+        world.state("t1"),
+        TaskState::Ready,
+        "a real red goes to rework"
+    );
 }
 
 /// The guard: the same red build without the disk-full signature is the
