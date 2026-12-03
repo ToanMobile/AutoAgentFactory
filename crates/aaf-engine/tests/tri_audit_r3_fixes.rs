@@ -312,6 +312,7 @@ fn all_cached_parallel_challengers_finalize_without_ready_to_ready_error() {
         resolved_from_previous: Vec::new(),
         issues: Vec::new(),
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
 
     // Simulate Author R1 + BOTH parallel challengers persisting partials before SIGTERM/crash.
@@ -464,12 +465,14 @@ fn finalize_parallel_challengers_validates_against_clean_tree_not_divergent_repo
             proposed_fix: "Add src/only_on_base.rs to files_to_change".to_string(),
         }],
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
     let clean_critique = PlanCritique {
         checklist: full_passing_checklist(1),
         resolved_from_previous: Vec::new(),
         issues: Vec::new(),
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
 
     db.emit(
@@ -619,6 +622,7 @@ fn broad_scope_dir_blocks_nested_control_plane_and_test_paths_are_checked() {
         resolved_from_previous: Vec::new(),
         issues: Vec::new(),
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
     let eval = evaluate_critiques(
         &task,
@@ -736,12 +740,14 @@ fn multi_challenger_panel_stays_full_while_open_issues_exist_and_merge_drops_inv
             },
         ],
         verdict: PlanCritiqueVerdict::Revise,
+        needs_human_question: None,
     };
     let c2 = PlanCritique {
         checklist: full_passing_checklist(1),
         resolved_from_previous: Vec::new(),
         issues: Vec::new(),
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
     let merged = merge_critiques(&[("antigravity", &c1), ("grok", &c2)], &[]);
     assert_eq!(merged.issues.len(), 1);

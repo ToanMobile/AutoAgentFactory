@@ -491,6 +491,38 @@ fn check_plan_structure(
     }
 }
 
+const MAX_NEEDS_HUMAN_QUESTION_CHARS: usize = 600;
+
+/// b178 G2: the question a NEEDS_HUMAN challenger leaves the owner: its own
+/// `needs_human_question`, else the plan's first open question, else its
+/// first P0/P1 finding with the proposed fix.
+fn needs_human_question(critique: &PlanCritique, plan: &PlanContract) -> Option<String> {
+    let non_empty = |s: &str| Some(s.trim()).filter(|s| !s.is_empty()).map(str::to_string);
+    let text = critique
+        .needs_human_question
+        .as_deref()
+        .and_then(non_empty)
+        .or_else(|| plan.open_questions.first().and_then(|q| non_empty(q)))
+        .or_else(|| {
+            let issue = critique
+                .issues
+                .iter()
+                .find(|i| matches!(i.severity, IssueSeverity::P0 | IssueSeverity::P1))?;
+            let desc = issue.description.trim();
+            Some(match non_empty(&issue.proposed_fix) {
+                Some(fix) => format!("{desc} — {fix}"),
+                None => desc.to_string(),
+            })
+            .filter(|s| !s.is_empty())
+        })?;
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut clipped: String = flat.chars().take(MAX_NEEDS_HUMAN_QUESTION_CHARS).collect();
+    if flat.chars().count() > MAX_NEEDS_HUMAN_QUESTION_CHARS {
+        clipped.push('…');
+    }
+    Some(clipped)
+}
+
 /// Mechanically verifies a single Challenger's [`PlanCritique`] against all 6
 /// Plan Debate checks (§D.2.3 & R3-PROTO-4), checking convergence BEFORE
 /// stagnation and round cap.
@@ -648,20 +680,17 @@ pub fn evaluate_critiques(
             .all(|(_, c)| c.verdict == PlanCritiqueVerdict::Converged);
     let needs_human_challenger = critiques
         .iter()
-        .find(|(_, c)| c.verdict == PlanCritiqueVerdict::NeedsHuman)
-        .map(|(cid, _)| *cid);
+        .find(|(_, c)| c.verdict == PlanCritiqueVerdict::NeedsHuman);
 
-    let needs_human_reason = if let Some(cid) = needs_human_challenger {
+    let needs_human_reason = if let Some((cid, critique)) = needs_human_challenger {
         let who = if multi {
             format!("challenger {cid}")
         } else {
             "challenger".to_string()
         };
-        Some(if let Some(q) = plan.open_questions.first() {
-            format!("{who} flagged NEEDS_HUMAN ({q})")
-        } else {
-            format!("{who} flagged NEEDS_HUMAN (blocking ambiguity or infeasible assumption)")
-        })
+        let question = needs_human_question(critique, plan)
+            .unwrap_or_else(|| "blocking ambiguity or infeasible assumption".to_string());
+        Some(format!("{who} flagged NEEDS_HUMAN ({question})"))
     } else if !plan.open_questions.is_empty()
         && failed_checks.is_empty()
         && all_converged

@@ -300,6 +300,7 @@ fn board_show_and_trace_render_compact_text_while_json_preserves_full_payload() 
         resolved_from_previous: vec![],
         issues: vec![],
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
     {
         let db = fx.db();

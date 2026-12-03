@@ -403,7 +403,9 @@ pub fn build_challenger_prompt_with_failed_checks(
             disk/git/tests, dev reminder, or unverified quality shortcut; if genuine human choice \
             remains, set `verdict` to `\"NEEDS_HUMAN\"`.\n\
          5. Set `verdict` to `\"NEEDS_HUMAN\"` if operator decision or impossible external \
-            hardware/credential blocks autonomous execution; set `\"CONVERGED\"` ONLY when every \
+            hardware/credential blocks autonomous execution, and then put the one concrete \
+            question the owner must answer in `needs_human_question` (`<Q> | (1) <A> | (2) <B> \
+            (Recommended)`); set `\"CONVERGED\"` ONLY when every \
             required checklist item passes with concrete evidence, `open_questions` is empty, and \
             zero prior/new P0/P1 issues remain; otherwise set `\"REVISE\"`.",
         required_ids.join(", ")

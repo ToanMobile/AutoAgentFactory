@@ -640,6 +640,7 @@ fn evaluate_critiques_deduplicates_p0_p1_requires_unanimous_and_blocks_head_lock
         resolved_from_previous: Vec::new(),
         issues: Vec::new(),
         verdict: PlanCritiqueVerdict::Converged,
+        needs_human_question: None,
     };
     let c_grok_revise = PlanCritique {
         checklist: full_passing_checklist(1),
@@ -653,6 +654,7 @@ fn evaluate_critiques_deduplicates_p0_p1_requires_unanimous_and_blocks_head_lock
             proposed_fix: "update caller".to_string(),
         }],
         verdict: PlanCritiqueVerdict::Revise,
+        needs_human_question: None,
     };
     let eval_split = evaluate_critiques(
         &task,
@@ -692,6 +694,7 @@ fn evaluate_critiques_deduplicates_p0_p1_requires_unanimous_and_blocks_head_lock
             },
         ],
         verdict: PlanCritiqueVerdict::Revise,
+        needs_human_question: None,
     };
     let c_grok_dup = PlanCritique {
         checklist: full_passing_checklist(1),
@@ -715,6 +718,7 @@ fn evaluate_critiques_deduplicates_p0_p1_requires_unanimous_and_blocks_head_lock
             },
         ],
         verdict: PlanCritiqueVerdict::Revise,
+        needs_human_question: None,
     };
     let eval_dedup = evaluate_critiques(
         &task,
