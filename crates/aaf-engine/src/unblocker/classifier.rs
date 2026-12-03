@@ -365,12 +365,7 @@ fn gate_material(receipt: &Receipt) -> String {
     // A throttle note says how busy the machine was, not what failed: with
     // it, the same failure after a wait for a slot looked like a new one and
     // the ladder never saw the repeat.
-    let reasons: Vec<&str> = receipt
-        .reasons
-        .iter()
-        .map(String::as_str)
-        .filter(|reason| !reason.starts_with(crate::gate::runner::THROTTLE_NOTE))
-        .collect();
+    let reasons = digest_reasons(&receipt.reasons);
     let mut out = format!("gate:{:?}\n{}", receipt.status, reasons.join("\n"));
     for command in receipt.commands.iter().filter(|c| !c.passed()) {
         out.push_str(&format!(
@@ -434,6 +429,24 @@ pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
         out.push('…');
         out
     }
+}
+
+/// The gate reasons that describe the failure itself. A throttle note says
+/// how busy the machine was; the oracle's list of reverted files says which
+/// files the agent touched this time (R24): neither is the failure, and
+/// either would make the same failure look new to the ladder.
+fn digest_reasons(reasons: &[String]) -> Vec<String> {
+    reasons
+        .iter()
+        .filter(|reason| !reason.starts_with(crate::gate::runner::THROTTLE_NOTE))
+        .map(|reason| {
+            reason
+                .lines()
+                .filter(|line| !line.starts_with(crate::gate::oracle::ORACLE_REVERTED_NOTE))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect()
 }
 
 fn normalise(text: &str) -> String {
@@ -539,6 +552,17 @@ mod tests {
             log_tail: log_tail.to_string(),
         });
         signal
+    }
+
+    /// R24: naming the reverted files keeps the failure's digest.
+    #[test]
+    fn the_oracle_reverted_file_list_is_not_part_of_the_failure() {
+        let bare = "oracle: vacuous test — tests still pass after reverting production changes";
+        let one = format!("{bare}\n{}a/x.tsv", crate::gate::oracle::ORACLE_REVERTED_NOTE);
+        let other = format!("{bare}\n{}b/y.kt", crate::gate::oracle::ORACLE_REVERTED_NOTE);
+        let digest = |r: &str| normalise(&digest_reasons(&[r.to_string()]).join("\n"));
+        assert_eq!(digest(&one), digest(bare));
+        assert_eq!(digest(&other), digest(bare));
     }
 
     fn is_infra(log_tail: &str) -> bool {
