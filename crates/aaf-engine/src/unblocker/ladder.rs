@@ -12,6 +12,7 @@ use aaf_domain::blocked::{BlockedReason, UnblockAction, UnblockTier};
 use aaf_domain::budget::{BudgetCheck, RootBudget, can_spawn_subtask};
 use aaf_domain::config::UnblockerConfig;
 use aaf_domain::event::{EventKind, FactoryEvent};
+use aaf_domain::gate::Receipt;
 use aaf_domain::ports::{
     BudgetStore, Clock, EventSink, KvStore, META_FACTORY_FROZEN, PortError, PortResult, TaskStore,
 };
@@ -35,6 +36,7 @@ const NOTE_MAX_CHARS: usize = 300;
 const MAX_T3_ATTEMPTS_ON_PROGRESS: usize = 2;
 /// How much of the failure an escalation reason repeats.
 const LAST_FAILURE_MAX_CHARS: usize = 200;
+const TREE_NOTE_CHARS: usize = 16;
 
 /// What a task can do after its account ran into a usage limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,16 +122,66 @@ fn parse_note_errors(note: &str) -> Option<u32> {
     (!digits.is_empty()).then(|| digits.parse().ok()).flatten()
 }
 
-fn t3_progress_state(task: &Task, digest: &str) -> (usize, Option<u32>) {
+/// Where the ladder's own tags end in a T3 note and the (untrusted) failure
+/// text begins.
+const T3_TEXT_START: &str = "previous attempt failed";
+
+/// The gated tree a T3 note was made on (`tree=<fp>`), if it had one. Only
+/// the ladder's tags are read, never the failure text after them.
+fn parse_note_tree(note: &str) -> Option<&str> {
+    let tags = note.split(T3_TEXT_START).next()?;
+    let rest = tags.split(" tree=").nth(1)?;
+    let fp = rest.split_whitespace().next()?;
+    (!fp.is_empty()).then_some(fp)
+}
+
+/// How the tree fingerprint is kept in a T3 note: the hash without its
+/// `git-tree:` scheme, short but plenty to tell two trees apart.
+fn short_tree(tree_fp: &str) -> String {
+    let hash = tree_fp.strip_prefix("git-tree:").unwrap_or(tree_fp);
+    hash.chars().take(TREE_NOTE_CHARS).collect()
+}
+
+struct T3State {
+    attempts: usize,
+    last_errors: Option<u32>,
+    /// Tree the latest T3 retry for this digest was decided on.
+    last_tree: Option<String>,
+}
+
+fn t3_progress_state(task: &Task, digest: &str) -> T3State {
     let prefix = marker(UnblockTier::T3FreshContext, digest);
-    let (mut attempts, mut last_errors) = (0usize, None);
+    let mut state = T3State {
+        attempts: 0,
+        last_errors: None,
+        last_tree: None,
+    };
     for note in &task.context_notes[episode_start(task)..] {
         if note.starts_with(&prefix) {
-            attempts += 1;
-            last_errors = parse_note_errors(note);
+            state.attempts += 1;
+            state.last_errors = parse_note_errors(note);
+            state.last_tree = parse_note_tree(note).map(str::to_owned);
         }
     }
-    (attempts, last_errors)
+    state
+}
+
+/// Failed gate commands, named for a block reason: `name (`command`)`.
+fn failing_commands(gate: Option<&Receipt>) -> String {
+    let names: Vec<String> = gate
+        .map(|r| {
+            r.commands
+                .iter()
+                .filter(|c| !c.passed())
+                .map(|c| format!("{} (`{}`)", c.name, one_line(&c.command)))
+                .collect()
+        })
+        .unwrap_or_default();
+    if names.is_empty() {
+        "no failed command recorded".to_string()
+    } else {
+        truncate_chars(&names.join(", "), LAST_FAILURE_MAX_CHARS)
+    }
 }
 
 fn reason_text(reason: &BlockedReason) -> &str {
@@ -206,6 +258,7 @@ impl<'a> Ladder<'a> {
                 &task,
                 classified,
                 &digest,
+                signal.gate.as_ref(),
                 gate_diag.as_deref(),
                 error_count,
                 quota,
@@ -240,6 +293,7 @@ impl<'a> Ladder<'a> {
                     &task,
                     classified,
                     &digest,
+                    signal.gate.as_ref(),
                     gate_diag.as_deref(),
                     error_count,
                     quota,
@@ -398,6 +452,7 @@ impl<'a> Ladder<'a> {
         task: &Task,
         reason: BlockedReason,
         digest: &str,
+        gate: Option<&Receipt>,
         gate_diag: Option<&str>,
         error_count: Option<u32>,
         quota: QuotaRoute,
@@ -451,14 +506,23 @@ impl<'a> Ladder<'a> {
             &reason,
             BlockedReason::Stuck { detail } if detail.starts_with("diff_too_large:")
         );
-        let (t3_attempts, prev_errors) = t3_progress_state(task, digest);
+        let t3_state = t3_progress_state(task, digest);
+        let t3_attempts = t3_state.attempts;
         let t3_making_progress = t3_attempts > 0
             && t3_attempts < MAX_T3_ATTEMPTS_ON_PROGRESS
-            && prev_errors.is_some_and(|prev| error_count.is_some_and(|cur| cur < prev));
+            && t3_state
+                .last_errors
+                .is_some_and(|prev| error_count.is_some_and(|cur| cur < prev));
+        let tree = gate
+            .map(|r| short_tree(&r.tree_fp))
+            .filter(|t| !t.is_empty());
         if !skip_t3_for_oversized_diff && (t3_attempts == 0 || t3_making_progress) {
             let err_tag = error_count.map_or_else(String::new, |n| format!("errors={n} "));
+            let tree_tag = tree
+                .as_ref()
+                .map_or_else(String::new, |t| format!("tree={t} "));
             let text = format!(
-                "{err_tag}previous attempt failed ({}): {}",
+                "{err_tag}{tree_tag}{T3_TEXT_START} ({}): {}",
                 reason.kind(),
                 reason_text(&reason)
             );
@@ -500,6 +564,21 @@ impl<'a> Ladder<'a> {
                 "agent exited cleanly without changes after retry; needs human review".into(),
                 digest,
             ));
+        }
+        // b178: the fresh-context turn left the tree as it was and the gate
+        // failed the same way: the code is not what fails (OfficeReader
+        // t-4462f0f4-s2). Decomposing it would not help either, so block
+        // now and say so, instead of paying for T4 or hiding it behind
+        // "subtask depth limit reached".
+        if let Some(tree) = tree.as_deref()
+            && t3_state.last_tree.as_deref() == Some(tree)
+        {
+            let why = format!(
+                "the gate failed the same way after a fresh-context retry on an unchanged \
+                 tree {tree} (likely environment, not code); failing: {}",
+                failing_commands(gate)
+            );
+            return Ok(self.escalate_outcome(reason, why, digest));
         }
         if tried(task, t4, digest) {
             return Ok(self.escalate_outcome(

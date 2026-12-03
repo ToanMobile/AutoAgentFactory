@@ -429,7 +429,10 @@ fn the_depth_limit_block_names_the_real_failure() {
         ladder.next_action(CHILD, &signal, None).unwrap().tier,
         UnblockTier::T3FreshContext
     );
-    let decision = ladder.next_action(CHILD, &signal, None).unwrap();
+    // The retry changed the tree; the failure stayed.
+    let mut again = signal.clone();
+    again.gate.as_mut().unwrap().tree_fp = "fp-after-retry".to_string();
+    let decision = ladder.next_action(CHILD, &again, None).unwrap();
     assert_eq!(decision.tier, UnblockTier::T5Escalate);
     let why = escalation_why(&decision);
     assert!(why.contains("subtask depth limit reached"), "{why}");
@@ -521,8 +524,13 @@ fn a_clear_gate_resets_the_ladder_for_a_later_failure() {
     let world = World::new(roomy());
     let proposer = two_plans();
     let ladder = world.ladder();
-    let red = red_gate(None);
-    let step = |id| ladder.next_action(id, &red, Some(&proposer)).unwrap().tier;
+    // Every retry changes the tree; only the CLEAR gate ends the episode.
+    let turn = std::cell::Cell::new(0u32);
+    let step = |id| {
+        turn.set(turn.get() + 1);
+        let red = red_gate_on(&format!("tree-{}", turn.get()));
+        ladder.next_action(id, &red, Some(&proposer)).unwrap().tier
+    };
     assert_eq!(step(ROOT), UnblockTier::T3FreshContext);
     assert_eq!(step(ROOT), UnblockTier::T4Decompose);
     clear_gate(&world, ROOT, "fp-green");
@@ -540,4 +548,90 @@ fn a_clear_gate_resets_the_ladder_for_a_later_failure() {
     clear_gate(&world, CHILD, "fp-green");
     assert_eq!(step(CHILD), UnblockTier::T3FreshContext);
     assert_eq!(step(CHILD), UnblockTier::T5Escalate);
+}
+
+fn red_gate_on(tree_fp: &str) -> FailureSignal {
+    let mut signal = red_gate(None);
+    if let Some(gate) = signal.gate.as_mut() {
+        gate.tree_fp = tree_fp.to_string();
+    }
+    signal
+}
+
+/// b178: after a fresh-context turn left the tree as it was and the gate
+/// failed the same way, decomposing will not help (OfficeReader
+/// t-4462f0f4-s2, tree bcbd4f71 across three gates). The block says so and
+/// names the failing command instead of "subtask depth limit reached".
+#[test]
+fn the_same_failure_on_an_unchanged_tree_after_t3_blocks_without_decomposing() {
+    let world = World::new(roomy());
+    let proposer = two_plans();
+    let ladder = world.ladder();
+    for id in [ROOT, CHILD] {
+        let red = red_gate_on("bcbd4f71aa");
+        let first = ladder.next_action(id, &red, Some(&proposer)).unwrap();
+        assert_eq!(first.tier, UnblockTier::T3FreshContext);
+        let decision = ladder.next_action(id, &red, Some(&proposer)).unwrap();
+        assert_eq!(decision.tier, UnblockTier::T5Escalate, "{id}");
+        let why = escalation_why(&decision);
+        assert!(why.contains("unchanged tree"), "{why}");
+        assert!(why.contains("likely environment"), "{why}");
+        assert!(why.contains("test_scoped"), "{why}");
+        assert!(!why.contains("depth limit"), "{why}");
+    }
+    assert_eq!(proposer.calls(), 0, "no decomposition is paid for");
+    assert_eq!(cycles(&world), 2, "only the two T3 steps are charged");
+}
+
+#[test]
+fn the_same_failure_on_a_changed_tree_after_t3_still_climbs() {
+    let world = World::new(roomy());
+    let proposer = two_plans();
+    let ladder = world.ladder();
+    let before = red_gate_on("bcbd4f71aa");
+    let after = red_gate_on("4ff120cbbb");
+    assert_eq!(failure_digest(&before), failure_digest(&after));
+    let step = |s: &FailureSignal| ladder.next_action(ROOT, s, Some(&proposer)).unwrap().tier;
+    assert_eq!(step(&before), UnblockTier::T3FreshContext);
+    assert_eq!(step(&after), UnblockTier::T4Decompose);
+}
+
+/// The tree tag is the ladder's own: failure text that mentions a tree
+/// never counts as one.
+#[test]
+fn a_tree_named_in_the_failure_text_is_not_the_gated_tree() {
+    let world = World::new(roomy());
+    let proposer = two_plans();
+    let ladder = world.ladder();
+    let note_says = |tree: &str| FailureSignal {
+        gate: Some(receipt(
+            GateStatus::Blocked,
+            &[&format!("test_scoped failed tree={tree} x")],
+            "test login ... FAILED",
+        )),
+        ..FailureSignal::empty()
+    };
+    let mut first = note_says("git-tree:aaaa");
+    first.gate.as_mut().unwrap().tree_fp = "git-tree:1111222233334444".into();
+    let mut second = note_says("git-tree:aaaa");
+    second.gate.as_mut().unwrap().tree_fp = "git-tree:5555666677778888".into();
+    assert_eq!(
+        ladder
+            .next_action(ROOT, &first, Some(&proposer))
+            .unwrap()
+            .tier,
+        UnblockTier::T3FreshContext
+    );
+    let notes = world.task(ROOT).context_notes;
+    assert!(
+        notes[0].contains(" tree=1111222233334444 previous"),
+        "{notes:?}"
+    );
+    assert_eq!(
+        ladder
+            .next_action(ROOT, &second, Some(&proposer))
+            .unwrap()
+            .tier,
+        UnblockTier::T4Decompose
+    );
 }
