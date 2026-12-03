@@ -120,26 +120,20 @@ fn merge_conflict_gets_one_mechanical_try_then_climbs() {
     assert_eq!(first.action, UnblockAction::RebaseAndRegate);
     assert!(matches!(first.reason, BlockedReason::MergeConflict { .. }));
 
-    let rest = tiers(
-        &world,
-        ROOT,
-        &[
-            conflict.clone(),
-            conflict.clone(),
-            conflict.clone(),
-            conflict,
-        ],
-        &proposer,
-    );
-    // b177: a conflict is rebased again (bounded) instead of decomposed.
-    assert_eq!(
-        rest,
-        [
-            UnblockTier::T3FreshContext,
-            UnblockTier::T2Mechanical,
-            UnblockTier::T2Mechanical,
-            UnblockTier::T5Escalate
-        ]
+    let second = ladder
+        .next_action(ROOT, &conflict, Some(&proposer))
+        .unwrap();
+    assert_eq!(second.tier, UnblockTier::T3FreshContext);
+    // b177: a conflict is never decomposed; it waits for the base to move
+    // as an infra block (backoff, no freeze count) instead.
+    let third = ladder
+        .next_action(ROOT, &conflict, Some(&proposer))
+        .unwrap();
+    assert_eq!(third.tier, UnblockTier::T5Escalate);
+    assert!(
+        matches!(&third.reason, BlockedReason::Infra { detail } if detail.contains("merge conflict")),
+        "{:?}",
+        third.reason
     );
 }
 

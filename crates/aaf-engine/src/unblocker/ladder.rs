@@ -96,25 +96,8 @@ pub(crate) fn tried(task: &Task, tier: UnblockTier, digest: &str) -> bool {
         .any(|n| n.starts_with(&marker))
 }
 
-/// Rebases a merge conflict gets in all (b177): one per failure first, then
-/// more instead of a decomposition, which cannot resolve a conflict with a
-/// base that moves on.
-const MAX_CONFLICT_REBASES: usize = 3;
+/// What the unblocker notes when it rebases a merge conflict.
 const REBASE_NOTE: &str = "rebase and re-gate";
-
-/// Rebase attempts recorded since the last human rework or unblock.
-fn conflict_rebases(task: &Task) -> usize {
-    let prefix = format!("unblock[{}] digest=", UnblockTier::T2Mechanical.as_str());
-    let start = task
-        .context_notes
-        .iter()
-        .rposition(|n| n.starts_with("rework:") || n.starts_with("unblocked:"))
-        .map_or(0, |idx| idx + 1);
-    task.context_notes[start..]
-        .iter()
-        .filter(|n| n.starts_with(&prefix) && n.ends_with(REBASE_NOTE))
-        .count()
-}
 
 fn parse_note_errors(note: &str) -> Option<u32> {
     let rest = note.split("errors=").nth(1)?;
@@ -420,19 +403,19 @@ impl<'a> Ladder<'a> {
         }
 
         let t4 = UnblockTier::T4Decompose;
-        if let BlockedReason::MergeConflict { .. } = &reason {
-            if conflict_rebases(task) < MAX_CONFLICT_REBASES {
-                self.note(task, t2, digest, REBASE_NOTE, now)?;
-                return Ok(WalkOutcome::Decision(
-                    t2,
-                    reason,
-                    UnblockAction::RebaseAndRegate,
-                ));
-            }
-            return Ok(self.escalate_outcome(
-                reason,
-                format!("merge conflict persisted after {MAX_CONFLICT_REBASES} rebases"),
-            ));
+        // b177 (review P2-2): a conflict that a rebase and a fresh attempt
+        // did not fix cannot be decomposed away, and rebasing again at once
+        // meets the same base. It waits as an infra block with backoff (no
+        // freeze count) and comes back to rebase onto a base that moved; a
+        // person only after the infra retries are spent.
+        if let BlockedReason::MergeConflict { detail } = &reason {
+            let wait = BlockedReason::Infra {
+                detail: format!(
+                    "merge conflict persisted after a rebase and a fresh attempt; \
+                     retrying when the base moves: {detail}"
+                ),
+            };
+            return Ok(self.escalate_outcome(wait, "merge conflict waits for the base".into()));
         }
         if super::is_clean_no_change_reason(&reason) {
             return Ok(self.escalate_outcome(
