@@ -58,7 +58,9 @@ const DEVICE_DENIED_PREFIX: &str = "proof required: device denied:";
 /// Operator-actionable proof-only block classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProofBlockKind {
-    /// Host proof device, emulator, or simulator is offline, unauthorized, or missing.
+    /// Host proof device, emulator, or simulator is offline, unauthorized, or
+    /// missing, refused the install for its own state, or the flow's visual
+    /// judge gave no verdict (b178): the host's proof environment, retried.
     DeviceUnavailable,
     /// Proof was rejected by device allowlist/denylist policy (not an offline device).
     PolicyDenied,
@@ -113,6 +115,12 @@ pub fn is_proof_slot_starvation_reason(reason: &str) -> bool {
     })
 }
 
+/// b178: written by the host after a failed flow's own output, one line per
+/// failed assertion it read back from the flow's assertions file, as
+/// `<prefix><name>: <detail>`, so a failure the flow only names (the
+/// detail kept in the file) can still be classified.
+pub const PROOF_FAILED_ASSERTION_PREFIX: &str = "proof assertion failed (host-read): ";
+
 /// `proof flow <name> failed: timed out after <N>s` (flows) or
 /// `proof capture_cmd timed out after <N>s` (capture), before any `: <tail>`.
 const TIMED_OUT_NEEDLE: &str = " timed out after ";
@@ -153,9 +161,91 @@ fn is_anchored_visual_model_rejection_line(line: &str) -> bool {
             || lower.contains("is not recognized as a known model"))
 }
 
+/// Install refusals that come from the device's own state (a signature or
+/// shared uid left by another build, a full device), not from the APK the
+/// change built: `INSTALL_FAILED_OLDER_SDK`, `INVALID_APK`, `NO_MATCHING_ABIS`,
+/// `MISSING_SHARED_LIBRARY` and `INSTALL_PARSE_FAILED_*` stay the change's.
+const DEVICE_STATE_INSTALL_FAILURES: [&str; 4] = [
+    "install_failed_shared_user_incompatible",
+    "install_failed_update_incompatible",
+    "install_failed_insufficient_storage",
+    "install_failed_version_downgrade",
+];
+
+/// The assertion a flow's visual judge reports under.
+const VISUAL_JUDGE_ASSERTION: &str = "visual_ui_check";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JudgeError {
+    /// The judge's model was rejected as retired or unknown.
+    ModelRejected,
+    /// The judge ran but gave no verdict (crashed, exited non-zero, empty).
+    NoVerdict,
+}
+
+/// A visual judge's detail (`[<backend>] <text>`) that says the judge itself
+/// failed rather than judged. Only the start of the text counts: a FAIL
+/// verdict's summary describes the screen and may quote any of these.
+fn visual_judge_error(detail: &str) -> Option<JudgeError> {
+    let lower = detail.trim().to_ascii_lowercase();
+    let text = lower
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once("] "))
+        .map_or(lower.as_str(), |(_, text)| text);
+    let text = text.strip_prefix("error: ").unwrap_or(text);
+    if text.starts_with("invalid model selection") {
+        return Some(JudgeError::ModelRejected);
+    }
+    if text.starts_with("unparsed response (exit=")
+        || text.starts_with("judge produced empty response")
+        || text.starts_with("client deprecated/unsupported")
+    {
+        return Some(JudgeError::NoVerdict);
+    }
+    // `verdict=FAIL exit=<rc>` is written when the judge's JSON had no
+    // summary: a non-zero exit is the judge's failure, exit 0 a verdict.
+    text.strip_prefix("verdict=fail exit=")
+        .and_then(|rc| rc.trim().parse::<i64>().ok())
+        .filter(|rc| *rc != 0)
+        .map(|_| JudgeError::NoVerdict)
+}
+
+/// `proof: visual UI check failed: <detail>` printed by a flow whose judge
+/// gave no verdict.
+fn is_anchored_visual_judge_no_verdict_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    let prefix = "proof: visual ui check failed: ";
+    trimmed.len() > prefix.len()
+        && trimmed.is_char_boundary(prefix.len())
+        && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+        && visual_judge_error(&trimmed[prefix.len()..]) == Some(JudgeError::NoVerdict)
+}
+
+/// The judge error shared by every host-read failed assertion, or `None`
+/// when any of them is not a judge error (a real failure is never excused
+/// by a judge that also failed). A retired model outranks a missing verdict.
+fn host_assertions_judge_error(failed: &[&str]) -> Option<JudgeError> {
+    let mut worst = None;
+    for line in failed {
+        let (name, detail) = line.split_once(": ")?;
+        if name != VISUAL_JUDGE_ASSERTION {
+            return None;
+        }
+        match visual_judge_error(detail)? {
+            JudgeError::ModelRejected => worst = Some(JudgeError::ModelRejected),
+            JudgeError::NoVerdict => {
+                worst.get_or_insert(JudgeError::NoVerdict);
+            }
+        }
+    }
+    worst
+}
+
 fn is_anchored_device_unavailable_line(line: &str) -> bool {
     let lower = line.trim().to_ascii_lowercase();
-    if lower.contains("install_failed_shared_user_incompatible")
+    if DEVICE_STATE_INSTALL_FAILURES
+        .iter()
+        .any(|code| lower.contains(code))
         || lower.starts_with("proof: avd mismatch on ")
         || lower.starts_with("proof: emulator binary not found")
         || lower.starts_with("proof: timed out waiting for ")
@@ -208,7 +298,15 @@ pub fn classify_proof_env_block(reasons: &[String]) -> Option<ProofBlockKind> {
             saw_unavailable = true;
             continue;
         }
+        let mut host_read: Vec<&str> = Vec::new();
+        let mut printed_no_verdict = false;
         for line in proof_detail_lines(reason).lines() {
+            // b178: the host's lines carry the flow's own assertion text, so
+            // only the judge's error signatures are read from them.
+            if let Some(failed) = line.trim().strip_prefix(PROOF_FAILED_ASSERTION_PREFIX) {
+                host_read.push(failed);
+                continue;
+            }
             if is_anchored_policy_line(line) {
                 return Some(ProofBlockKind::PolicyDenied);
             }
@@ -218,6 +316,17 @@ pub fn classify_proof_env_block(reasons: &[String]) -> Option<ProofBlockKind> {
             if is_anchored_device_unavailable_line(line) {
                 saw_unavailable = true;
             }
+            if is_anchored_visual_judge_no_verdict_line(line) {
+                printed_no_verdict = true;
+            }
+        }
+        match host_assertions_judge_error(&host_read) {
+            Some(JudgeError::ModelRejected) => return Some(ProofBlockKind::VisualModelRejected),
+            Some(JudgeError::NoVerdict) => saw_unavailable = true,
+            // Another assertion failed for real: the judge's missing verdict
+            // excuses nothing.
+            None if !host_read.is_empty() => {}
+            None => saw_unavailable |= printed_no_verdict,
         }
     }
     saw_unavailable.then_some(ProofBlockKind::DeviceUnavailable)
@@ -289,6 +398,132 @@ mod proof_env_tests {
             "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(1)): proof: visual UI check failed: blank white screen on MainActivity".to_string(),
         ];
         assert_eq!(classify_proof_env_block(&ui_bug), None);
+    }
+
+    fn flow_failed(tail: &str, failed: &[(&str, &str)]) -> Vec<String> {
+        let host: String = failed
+            .iter()
+            .map(|(name, detail)| format!("\n{PROOF_FAILED_ASSERTION_PREFIX}{name}: {detail}"))
+            .collect();
+        vec![format!(
+            "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(1)): {tail}{host}"
+        )]
+    }
+
+    /// b178: OfficeReader's flow prints only the failed names; the judge's
+    /// own error lives in the assertion the host read back. A judge that
+    /// gave no verdict (a retired model, a crash, no output) is the proof
+    /// environment's, never a verdict on the app.
+    #[test]
+    fn a_visual_judge_error_in_a_failed_assertion_is_a_proof_environment_block() {
+        let tail = "proof: failed assertion(s): visual_ui_check (see /tmp/x/assertions.json)";
+        let retired = flow_failed(
+            tail,
+            &[(
+                "visual_ui_check",
+                "[agy/gemini-3.8-flash-medium] invalid model selection: model is not available",
+            )],
+        );
+        assert_eq!(
+            classify_proof_env_block(&retired),
+            Some(ProofBlockKind::VisualModelRejected)
+        );
+        for no_verdict in [
+            "[agy/gemini-3.8-flash] unparsed response (exit=1)",
+            "[agy/gemini-3.8-flash] judge produced empty response (tool denied)",
+            "[agy/gemini-3.8-flash] judge produced empty response",
+            "[agy/gemini-3.8-flash] verdict=FAIL exit=124",
+            "[gemini-cli] client deprecated/unsupported; use agy CLI",
+        ] {
+            let reasons = flow_failed(tail, &[("visual_ui_check", no_verdict)]);
+            assert_eq!(
+                classify_proof_env_block(&reasons),
+                Some(ProofBlockKind::DeviceUnavailable),
+                "{no_verdict}"
+            );
+        }
+        // GeelyEx2's flow prints the judge's detail on its own line.
+        let printed = vec![
+            "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(1)): proof: visual UI check failed: [agy/gemini-3.8-flash] unparsed response (exit=1)".to_string(),
+        ];
+        assert_eq!(
+            classify_proof_env_block(&printed),
+            Some(ProofBlockKind::DeviceUnavailable)
+        );
+    }
+
+    /// The guard: a judge that gave a FAIL verdict judged the app; quoting
+    /// an error signature mid-summary, or a failed assertion of another
+    /// kind next to a judge error, stays a real failure.
+    #[test]
+    fn a_visual_judge_fail_verdict_stays_a_real_failure() {
+        let tail = "proof: failed assertion(s): visual_ui_check (see /tmp/x/assertions.json)";
+        for verdict in [
+            "[agy/gemini-3.8-flash] Error dialog shown: Cannot open file: dialog says connection timed out",
+            "[agy/gemini-3.8-flash] screen shows text 'unparsed response (exit=1)' instead of the document",
+            "[agy/gemini-3.8-flash] verdict=FAIL exit=0",
+            "[agy/gemini-3.8-flash] blank screen; INSTALL_FAILED_UPDATE_INCOMPATIBLE shown in a toast",
+            "[agy/gemini-3.8-flash] app says adb: no devices/emulators found",
+        ] {
+            let reasons = flow_failed(tail, &[("visual_ui_check", verdict)]);
+            assert_eq!(classify_proof_env_block(&reasons), None, "{verdict}");
+        }
+        let mixed = flow_failed(
+            "proof: failed assertion(s): file_opened visual_ui_check",
+            &[
+                ("file_opened", "FILE_OPEN_ERR marker in logcat"),
+                (
+                    "visual_ui_check",
+                    "[agy/gemini-3.8-flash] unparsed response (exit=1)",
+                ),
+            ],
+        );
+        assert_eq!(classify_proof_env_block(&mixed), None);
+        // A judge line the flow printed excuses nothing either when the host
+        // read another assertion that failed for real.
+        let printed = flow_failed(
+            "proof: visual UI check failed: [agy/gemini-3.8-flash] unparsed response (exit=1)",
+            &[("file_opened", "FILE_OPEN_ERR marker in logcat")],
+        );
+        assert_eq!(classify_proof_env_block(&printed), None);
+        // The judge's signatures count only under the judge's assertion.
+        let other = flow_failed(tail, &[("file_opened", "[x] unparsed response (exit=1)")]);
+        assert_eq!(classify_proof_env_block(&other), None);
+    }
+
+    /// b178: a device that refuses the install for its own state (a
+    /// signature or shared uid left by another build, a full device) is
+    /// the environment's; an APK the change broke is not.
+    #[test]
+    fn install_failed_device_state_codes_are_the_environment_but_a_broken_apk_is_not() {
+        for code in [
+            "INSTALL_FAILED_SHARED_USER_INCOMPATIBLE",
+            "INSTALL_FAILED_UPDATE_INCOMPATIBLE",
+            "INSTALL_FAILED_INSUFFICIENT_STORAGE",
+            "INSTALL_FAILED_VERSION_DOWNGRADE",
+        ] {
+            let reasons = vec![format!(
+                "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(1)): adb: failed to install app-debug.apk: Failure [{code}: Package com.x signatures do not match]"
+            )];
+            assert_eq!(
+                classify_proof_env_block(&reasons),
+                Some(ProofBlockKind::DeviceUnavailable),
+                "{code}"
+            );
+        }
+        for code in [
+            "INSTALL_FAILED_OLDER_SDK",
+            "INSTALL_FAILED_INVALID_APK",
+            "INSTALL_FAILED_NO_MATCHING_ABIS",
+            "INSTALL_FAILED_MISSING_SHARED_LIBRARY",
+            "INSTALL_PARSE_FAILED_MANIFEST_MALFORMED",
+            "INSTALL_FAILED_DUPLICATE_PERMISSION",
+        ] {
+            let reasons = vec![format!(
+                "proof required: proof verification failed: proof flow emulator-smoke failed (exit Some(1)): adb: failed to install app-debug.apk: Failure [{code}: x]"
+            )];
+            assert_eq!(classify_proof_env_block(&reasons), None, "{code}");
+        }
     }
 
     /// b168 (blind review P2-3): proof starvation comes only from what the

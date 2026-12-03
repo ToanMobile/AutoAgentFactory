@@ -637,3 +637,50 @@ fn slot_lines_a_flow_prints_are_never_slot_starvation() {
         "{hung_after_wait}"
     );
 }
+
+/// b178: a flow that prints only the failed names keeps the judge's error
+/// in its assertions file; the host reads it back into the failure, so a
+/// judge that gave no verdict is the proof environment's, and a judge's
+/// FAIL verdict stays the app's.
+#[test]
+fn a_failed_flow_carries_its_failed_assertions_into_the_classified_reason() {
+    use aaf_domain::proof::{ProofBlockKind, classify_proof_env_block};
+    let script = |detail: &str| {
+        format!(
+            "printf '%s' '{{\"assertions\":[{{\"name\":\"opened\",\"passed\":true,\"detail\":\"ok\"}},{{\"name\":\"visual_ui_check\",\"passed\":false,\"detail\":\"{detail}\"}}]}}' > \"$AAF_PROOF_ASSERTIONS\"\necho 'proof: failed assertion(s): visual_ui_check' >&2\nexit 1\n"
+        )
+    };
+    let retired = flow_failure_reason(&script(
+        "[agy/gemini-3.8-flash-medium] invalid model selection",
+    ));
+    assert!(
+        retired.contains("visual_ui_check: [agy/gemini-3.8-flash-medium] invalid model selection"),
+        "{retired}"
+    );
+    assert!(
+        !retired.contains("opened: ok"),
+        "passed assertions stay out: {retired}"
+    );
+    assert_eq!(
+        classify_proof_env_block(std::slice::from_ref(&retired)),
+        Some(ProofBlockKind::VisualModelRejected),
+        "{retired}"
+    );
+    let crashed = flow_failure_reason(&script("[agy/gemini-3.8-flash] unparsed response (exit=1)"));
+    assert_eq!(
+        classify_proof_env_block(std::slice::from_ref(&crashed)),
+        Some(ProofBlockKind::DeviceUnavailable),
+        "{crashed}"
+    );
+    let verdict = flow_failure_reason(&script(
+        "[agy/gemini-3.8-flash] Cannot open file dialog instead of the document",
+    ));
+    assert!(verdict.contains("Cannot open file dialog"), "{verdict}");
+    assert_eq!(
+        classify_proof_env_block(std::slice::from_ref(&verdict)),
+        None
+    );
+    // A flow that wrote no assertions fails as before.
+    let bare = flow_failure_reason("echo 'BUILD FAILED' >&2\nexit 1\n");
+    assert!(bare.ends_with("BUILD FAILED"), "{bare}");
+}
