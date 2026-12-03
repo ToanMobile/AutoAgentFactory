@@ -299,6 +299,12 @@ pub trait GitOps: Send + Sync {
         let ids: Vec<String> = done_tasks.iter().map(|(id, _)| id.clone()).collect();
         self.sweep_offline_done(&ids, active_ids, cwd)
     }
+    /// Gives disk space back from idle worktrees: the build output of
+    /// `parked` tasks, the clean worktree (branch kept) of `finished` ones.
+    /// The caller passes only tasks it is not running. Returns warnings.
+    fn reclaim_idle_worktrees(&self, _parked: &[String], _finished: &[String]) -> Vec<String> {
+        Vec::new()
+    }
     /// Checks `(task_id, local_head_oid)` candidates against merged GitHub PRs
     /// and local git ancestry. Returns verified `task_id -> expected_head_oid`.
     fn verified_squash_merges(

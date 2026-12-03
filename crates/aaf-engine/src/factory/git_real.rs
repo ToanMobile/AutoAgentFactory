@@ -669,6 +669,10 @@ impl GitOps for RealGit {
         self.sweep_offline_done_with_heads_impl(done_tasks, active_ids, cwd)
     }
 
+    fn reclaim_idle_worktrees(&self, parked: &[String], finished: &[String]) -> Vec<String> {
+        self.reclaim_idle_worktrees_impl(parked, finished)
+    }
+
     fn verified_squash_merges(
         &self,
         candidates: &[(String, String)],

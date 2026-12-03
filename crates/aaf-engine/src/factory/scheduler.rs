@@ -10,6 +10,7 @@ mod halt;
 mod merge_retry_job;
 mod outcome;
 pub(super) mod plan_coord;
+mod reclaim;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -446,6 +447,7 @@ impl<'a> Scheduler<'a> {
                     &worktrees_dir,
                     self.deps.now(),
                 );
+                self.reclaim_idle_worktrees(&worktrees_dir);
                 self.state.last_disk_sweep = Some(Instant::now());
             }
         }

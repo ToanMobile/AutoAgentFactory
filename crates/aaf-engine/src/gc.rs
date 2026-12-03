@@ -14,6 +14,7 @@ mod merged_branches;
 mod orphan_lock_tests;
 mod periodic;
 mod proofs;
+pub mod reclaim;
 mod refs;
 mod review;
 mod scratch;
