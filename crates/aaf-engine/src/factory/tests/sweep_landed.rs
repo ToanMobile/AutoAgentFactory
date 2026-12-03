@@ -165,6 +165,26 @@ fn a_trailer_does_not_close_a_task_in_review() {
     assert_eq!(world.state("t-rev"), TaskState::Review);
 }
 
+/// b177: a subject tag in someone else's commit does not close a task in
+/// review either; only its own PR does.
+#[test]
+fn a_subject_tag_does_not_close_a_task_in_review() {
+    let world = World::new();
+    world.add("t-rev");
+    for (state, at) in [
+        (TaskState::Running, 2),
+        (TaskState::Gating, 3),
+        (TaskState::Review, 4),
+    ] {
+        world.db.set_state("t-rev", state, None, at).unwrap();
+    }
+    land(&world, vec![claim("t-rev", None, LandedSource::Subject)]);
+
+    world.once();
+
+    assert_eq!(world.state("t-rev"), TaskState::Review);
+}
+
 /// R20 (agy, Claude): a long-running `aaf run --auto` sweeps again, so work
 /// merged after it started is not picked up a second time.
 #[test]

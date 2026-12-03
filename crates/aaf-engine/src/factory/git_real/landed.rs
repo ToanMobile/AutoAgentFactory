@@ -39,27 +39,20 @@ fn is_sha40(s: &str) -> bool {
 }
 
 impl RealGit {
-    /// Ids other than `own` named by `AAF-Task:` lines in `worktree`'s
-    /// commits since the base, sorted and deduplicated.
+    /// Ids other than `own` named by `AAF-Task:` lines or `(t-<id>)`
+    /// subject tags in `worktree`'s commits since the base, sorted and
+    /// deduplicated.
     pub fn foreign_task_trailers_impl(
         &self,
         worktree: &crate::git::TaskWorktree,
         own: &str,
     ) -> Result<Vec<String>, crate::git::GitError> {
         let range = format!("{}..HEAD", self.start());
-        let grep = format!("--grep=^{TASK_TRAILER}:");
-        let log = git(
-            &worktree.path,
-            &[
-                "log",
-                &range,
-                "--regexp-ignore-case",
-                &grep,
-                "--format=%H%x1f%B%x1e",
-            ],
-        )?;
+        let log = git(&worktree.path, &["log", &range, "--format=%H%x1f%B%x1e"])?;
+        // b177 review P1-2: a `(t-<id>)` subject tag closes a task as well.
         let mut ids: Vec<String> = parse_trailer_log(&log)
             .into_iter()
+            .chain(parse_subject_log(&log))
             .map(|c| c.task_id)
             .filter(|id| id != own)
             .collect();
@@ -120,6 +113,9 @@ impl RealGit {
                 TRAILER_COMMIT_LIMIT,
                 "--fixed-strings",
                 &subject_grep,
+                // Reverts too, so a reverted change closes nothing (b177
+                // review P2-1); several `--grep`s match any of them.
+                "--grep=This reverts commit ",
                 "--format=%H%x1f%B%x1e",
             ],
         ) {

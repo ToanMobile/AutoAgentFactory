@@ -249,3 +249,88 @@ fn a_remote_that_is_not_github_is_not_asked_for_pull_requests() {
     assert!(found.warnings.is_empty(), "{:?}", found.warnings);
     assert_eq!(found.claims.len(), 1, "the trailer still counts");
 }
+
+fn commit(repo: &Path, file: &str, msg: &str) -> String {
+    fs::write(repo.join(file), msg).unwrap();
+    git(repo, &["add", file]);
+    git(repo, &["commit", "-qm", msg]);
+    git(repo, &["rev-parse", "HEAD"])
+}
+
+/// b177: a squash title ending in `(t-<id>) (#N)` on the base closes the
+/// task; a tag elsewhere in the subject, and a change that was reverted
+/// (by `git revert` or by a revert naming only its sha), close nothing.
+#[test]
+fn a_subject_tag_on_the_base_closes_its_task_unless_reverted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fs::canonicalize(tmp.path()).unwrap();
+    let (repo, _, _) = setup(&tmp);
+    let landed = commit(&repo, "s1", "fix(search): x (t-aaaa0001) (#604)");
+    commit(&repo, "s2", "fix: y (t-aaaa0002) (#605)");
+    git(&repo, &["revert", "--no-edit", "HEAD"]);
+    let z = commit(&repo, "s3", "fix: z (t-aaaa0003)");
+    commit(
+        &repo,
+        "s4",
+        &format!("Undo #607\n\nThis reverts commit {z}.\n"),
+    );
+    commit(&repo, "s5", "feat(t-aaaa0004): part 1");
+    git(&repo, &["push", "-q", "origin", "main"]);
+    git(&repo, &["fetch", "-q", "origin"]);
+    let real = RealGit::new(
+        repo.clone(),
+        tmp.join("wt"),
+        tmp.join("locks"),
+        BaseRef {
+            remote: Some("origin".to_string()),
+            branch: "main".to_string(),
+        },
+    );
+    let open: HashSet<String> = ["t-aaaa0001", "t-aaaa0002", "t-aaaa0003", "t-aaaa0004"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let found = real.landed_claims_with(&open, &Gh("[]".to_string()));
+    assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    let got: Vec<(&str, LandedSource, &str)> = found
+        .claims
+        .iter()
+        .map(|c| (c.task_id.as_str(), c.source, c.commit.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![("t-aaaa0001", LandedSource::Subject, landed.as_str())]
+    );
+}
+
+/// b177 review P1-2: a task's own commit whose subject ends with another
+/// task's `(t-<id>)` is found before it lands, like a foreign `AAF-Task:`.
+#[test]
+fn a_foreign_subject_tag_in_a_task_branch_is_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fs::canonicalize(tmp.path()).unwrap();
+    let (repo, _, _) = setup(&tmp);
+    git(
+        &repo,
+        &["checkout", "-q", "-b", "aaf/t-own00001", "origin/main"],
+    );
+    commit(&repo, "f1", "aaf: follow-up to the review (t-other001)");
+    commit(&repo, "f2", "fix: mine (t-own00001)");
+    let real = RealGit::new(
+        repo.clone(),
+        tmp.join("wt"),
+        tmp.join("locks"),
+        BaseRef {
+            remote: Some("origin".to_string()),
+            branch: "main".to_string(),
+        },
+    );
+    let wt = aaf_engine::git::TaskWorktree {
+        path: repo.clone(),
+        branch: "aaf/t-own00001".to_string(),
+    };
+    assert_eq!(
+        real.foreign_task_trailers_impl(&wt, "t-own00001").unwrap(),
+        vec!["t-other001".to_string()]
+    );
+}

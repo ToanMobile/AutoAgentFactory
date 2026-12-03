@@ -142,8 +142,8 @@ pub(super) fn block_if_cross_branch_contaminated(
     Ok(true)
 }
 
-/// Blocks a task whose own commits carry an `AAF-Task:` line for another
-/// task: once merged it would close that task with none of its work done
+/// Blocks a task whose own commits carry an `AAF-Task:` line or a trailing
+/// `(t-<id>)` subject tag for another task: once merged it would close that task with none of its work done
 /// (R20). The line belongs only to commits that finish their own task.
 pub(super) fn block_if_foreign_task_trailer(
     deps: &Deps,
@@ -155,8 +155,8 @@ pub(super) fn block_if_foreign_task_trailer(
         return Ok(false);
     }
     let why = format!(
-        "{} has `AAF-Task:` lines for other tasks ({}): merged, they would close those tasks \
-         without their work — remove the lines (reword the commits) so only `AAF-Task: {}` \
+        "{} has `AAF-Task:` lines or `(t-…)` subject tags for other tasks ({}): merged, they \
+         would close those tasks without their work — reword the commits so only `AAF-Task: {}` \
          remains, then `aaf board unblock {}`",
         worktree.branch,
         foreign.join(", "),
