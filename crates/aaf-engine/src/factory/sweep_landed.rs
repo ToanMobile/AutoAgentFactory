@@ -26,10 +26,11 @@ const CLOSABLE: [TaskState; 4] = [
 ];
 
 /// A task in `review` has a factory PR of its own: only that PR merging
-/// (a branch claim) closes it, never a trailer in someone else's commit.
+/// (a branch claim) closes it, never a trailer or subject tag in someone
+/// else's commit.
 fn claim_applies(claim: &LandedClaim, state: TaskState) -> bool {
     CLOSABLE.contains(&state)
-        && !(state == TaskState::Review && claim.source == LandedSource::Trailer)
+        && !(state == TaskState::Review && claim.source != LandedSource::Branch)
 }
 
 /// Subtasks (`<id>-s<N>`) first, deepest first, so a parent whose last open

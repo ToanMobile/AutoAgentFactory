@@ -7,7 +7,8 @@ use serde::Deserialize;
 
 use super::{GH_LIST_TIMEOUT, RealGit};
 use crate::factory::landed::{
-    LandedClaim, LandedClaims, LandedSource, TASK_TRAILER, parse_trailer_log, task_id_from_head,
+    LandedClaim, LandedClaims, LandedSource, SUBJECT_TAG_GREP, TASK_TRAILER, parse_subject_log,
+    parse_trailer_log, task_id_from_head,
 };
 use crate::git::cmd::{git, git_raw};
 use crate::process::{CommandRunner, SystemRunner};
@@ -109,7 +110,29 @@ impl RealGit {
                 .warnings
                 .push(format!("{TASK_TRAILER} trailers on {base} not read: {err}")),
         }
-        // Pull requests exist only behind a GitHub remote; any other remote
+        let subject_grep = format!("--grep={SUBJECT_TAG_GREP}");
+        match git(
+            &self.repo_root,
+            &[
+                "log",
+                &base,
+                "-n",
+                TRAILER_COMMIT_LIMIT,
+                "--fixed-strings",
+                &subject_grep,
+                "--format=%H%x1f%B%x1e",
+            ],
+        ) {
+            Ok(log) => out.claims.extend(
+                parse_subject_log(&log)
+                    .into_iter()
+                    .filter(|c| open.contains(&c.task_id)),
+            ),
+            Err(err) => out
+                .warnings
+                .push(format!("subject task tags on {base} not read: {err}")),
+        }
+                // Pull requests exist only behind a GitHub remote; any other remote
         // (a bare repository, another host) is not a failure to report.
         let on_github = self.base.remote.as_deref().is_some_and(|remote| {
             git(&self.repo_root, &["remote", "get-url", remote])

@@ -26,6 +26,9 @@ pub enum LandedSource {
     Trailer,
     /// A merged PR whose head branch is `aaf/<id>`.
     Branch,
+    /// A commit on the base whose subject tags the task as `(<id>)`, as a
+    /// chat session's squash title does (`fix(search): … (t-dbfeb5f8) (#604)`).
+    Subject,
 }
 
 impl LandedSource {
@@ -33,6 +36,7 @@ impl LandedSource {
         match self {
             LandedSource::Trailer => "trailer",
             LandedSource::Branch => "branch",
+            LandedSource::Subject => "subject",
         }
     }
 }
@@ -97,6 +101,45 @@ pub fn parse_trailer_log(log: &str) -> Vec<LandedClaim> {
     out
 }
 
+/// Fixed string a `git log --grep` narrows subject-tagged commits by.
+pub const SUBJECT_TAG_GREP: &str = "(t-";
+
+/// Task ids a commit subject (its first line) tags as `(<id>)`, from
+/// `git log --format=%H%x1f%B%x1e`. Only the exact parenthesised id counts;
+/// a revert's subject never closes the task it names.
+pub fn parse_subject_log(log: &str) -> Vec<LandedClaim> {
+    let mut out = Vec::new();
+    for record in log.split(LOG_RECORD_SEP) {
+        let Some((sha, body)) = record.trim_start().split_once(LOG_FIELD_SEP) else {
+            continue;
+        };
+        let sha = sha.trim();
+        if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let subject = body.lines().next().unwrap_or("").trim();
+        if subject.to_ascii_lowercase().starts_with("revert") {
+            continue;
+        }
+        let mut rest = subject;
+        while let Some(open) = rest.find('(') {
+            rest = &rest[open + 1..];
+            let Some(close) = rest.find(')') else { break };
+            let id = &rest[..close];
+            if id.starts_with("t-") && validate_task_id(id).is_ok() {
+                out.push(LandedClaim {
+                    task_id: id.to_string(),
+                    commit: sha.to_string(),
+                    head_oid: None,
+                    pr_number: None,
+                    source: LandedSource::Subject,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// The task id of a factory branch name (`aaf/<id>`), if it is one.
 pub fn task_id_from_head(head: &str) -> Option<&str> {
     let id = head.strip_prefix(crate::git::worktree::BRANCH_PREFIX)?;
@@ -115,6 +158,18 @@ mod tests {
             .iter()
             .map(|c| (c.task_id.as_str(), c.commit.as_str()))
             .collect()
+    }
+
+    #[test]
+    fn a_subject_tag_names_the_task_a_squash_finishes() {
+        let log = format!(
+            "{A}\u{1f}fix(search): diacritics (t-dbfeb5f8) (#604)\n\nbody (t-11111111)\n\u{1e}\n\
+             {B}\u{1f}Revert \"fix: x (t-22222222)\"\n\u{1e}\n\
+             {B}\u{1f}fix: about t-33333333 (see t-44444444 docs) (#9)\n\u{1e}\n"
+        );
+        let claims = parse_subject_log(&log);
+        assert_eq!(ids(&claims), vec![("t-dbfeb5f8", A)]);
+        assert_eq!(claims[0].source, LandedSource::Subject);
     }
 
     #[test]
