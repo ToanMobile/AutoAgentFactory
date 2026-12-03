@@ -304,3 +304,28 @@ fn a_test_timeout_with_no_earlier_pass_on_this_tree_still_goes_to_rework() {
         "a real red goes to rework"
     );
 }
+
+/// The timeout's one retry has a budget of its own: transient gate errors
+/// of the same load (an oracle run timed out three times) do not turn it
+/// into a block for a person.
+#[test]
+fn the_timeout_retry_does_not_share_the_transient_budget() {
+    let world = World::new();
+    world.add("t1");
+    let summary = run_with(
+        &world,
+        Mode::Once,
+        vec![
+            passed_but_oracle_timed_out(&[]),
+            passed_but_oracle_timed_out(&[]),
+            passed_but_oracle_timed_out(&[]),
+            test_idled_out(),
+        ],
+    );
+    assert_eq!(world.state("t1"), TaskState::Review, "{summary:?}");
+    assert_eq!(agent_runs(&world), 1, "only the first coding run");
+    assert_eq!(
+        summary.gate_runs, 5,
+        "three oracle retries, one timeout retry"
+    );
+}

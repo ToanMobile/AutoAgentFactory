@@ -308,6 +308,11 @@ pub(crate) enum GateRetryKind {
         receipt: Box<Receipt>,
         batch_group: Option<u32>,
     },
+    /// b178: a test idled out on a tree that already passed it. One retry
+    /// per tree, bounded in the store, so it spends no shared budget.
+    TestTimeout {
+        why: String,
+    },
 }
 
 pub(crate) enum Resolution {
@@ -447,11 +452,7 @@ pub(crate) fn settle(
                             "a test idled out on a tree that already passed it: {}",
                             receipt.reasons.join("; ")
                         );
-                        return Ok(Resolution::Retry(GateRetryKind::Transient {
-                            why,
-                            receipt: Some(Box::new(receipt)),
-                            batch_group: None,
-                        }));
+                        return Ok(Resolution::Retry(GateRetryKind::TestTimeout { why }));
                     }
                     Some(test_timeout::TestTimeout::Flaky { passes }) => {
                         flaky_timeout = Some(passes);

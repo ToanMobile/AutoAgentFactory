@@ -1,5 +1,5 @@
 //! Independent per-kind gate retry budgets (`MergeRace`, `Transient`,
-//! `SlotStarvation`) and non-blocking delayed re-queueing for [`Scheduler`].
+//! `SlotStarvation`, `TestTimeout`) and non-blocking delayed re-queueing for [`Scheduler`].
 
 use std::time::Instant;
 
@@ -104,6 +104,20 @@ impl Scheduler<'_> {
                         .gate_retry_after
                         .insert(job.task_id.clone(), (at, job));
                 }
+            }
+            GateRetryKind::TestTimeout { why } => {
+                // Bounded to one per tree by `finish::test_timeout`; the
+                // transient budget stays for git and oracle errors.
+                self.summary.errors.push(format!(
+                    "gate retried after a test idled out for {}: {}",
+                    job.task_id,
+                    unblock::one_line(&why, 300)
+                ));
+                let auto_mode = matches!(self.mode, Mode::Auto | Mode::Drain);
+                let at = Instant::now() + transient_gate_backoff(1, auto_mode);
+                self.state
+                    .gate_retry_after
+                    .insert(job.task_id.clone(), (at, job));
             }
             GateRetryKind::SlotStarvation {
                 why,
