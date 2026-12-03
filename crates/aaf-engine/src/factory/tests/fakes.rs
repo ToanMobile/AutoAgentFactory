@@ -300,6 +300,8 @@ pub struct RunnerState {
     pub hold: HashMap<String, Receiver<()>>,
     /// The executor itself fails for these tasks.
     pub broken: HashSet<String>,
+    /// The executor fails with this I/O message for these tasks.
+    pub broken_with: HashMap<String, String>,
 }
 
 #[derive(Default)]
@@ -347,6 +349,9 @@ impl AgentRunner for FakeRunner {
             RunKind::Agent => {
                 if state.broken.contains(&task_id) {
                     return Err(PortError::Io("executor crashed".to_string()));
+                }
+                if let Some(msg) = state.broken_with.get(&task_id) {
+                    return Err(PortError::Io(msg.clone()));
                 }
                 if let Some(started) = &state.started {
                     let _ = started.send(task_id.clone());

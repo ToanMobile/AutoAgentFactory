@@ -120,10 +120,38 @@ pub(crate) fn run_job(
     outcome
 }
 
+/// A factory error the machine causes and time (or `aaf gc`) clears.
+pub(crate) fn is_transient_machine_error(error: &str) -> bool {
+    const MARKERS: [&str; 7] = [
+        "no space left on device",
+        "disk quota exceeded",
+        "too many open files",
+        "resource temporarily unavailable",
+        "index.lock': file exists",
+        ".lock': file exists",
+        "cannot allocate memory",
+    ];
+    let lower = error.to_ascii_lowercase();
+    MARKERS.iter().any(|m| lower.contains(m))
+}
+
 pub(crate) fn block_infra(deps: &Deps, task_id: &str, error: &str) -> Outcome {
     let why = format!("factory error: {error}");
     let mut message = format!("{task_id}: {error}");
-    if let Err(second) = unblock::block_untried(deps, task_id, &why) {
+    // b177: an error of the machine (full disk, a held git lock, too many
+    // open files) is not the task's and needs no person: an infra block that
+    // comes back on its own with backoff (RFC-033).
+    let blocked = if is_transient_machine_error(error) {
+        deps.store.get_task(task_id).and_then(|task| {
+            let reason = aaf_domain::blocked::BlockedReason::Infra {
+                detail: unblock::one_line(&why, 300),
+            };
+            super::infra_retry::block_infra(deps, &task, &reason, &why)
+        })
+    } else {
+        unblock::block_untried(deps, task_id, &why)
+    };
+    if let Err(second) = blocked {
         message.push_str(&format!(" (and the task could not be blocked: {second})"));
     }
     Outcome {

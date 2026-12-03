@@ -603,3 +603,47 @@ fn repeated_clean_no_change_skips_proposer_and_does_not_freeze_factory() {
         Some("")
     );
 }
+
+/// b177: a factory error the machine causes (a full disk while `git
+/// worktree add` checks out the tree, a held git lock) is not the task's
+/// fault and needs no person: the task is an infra block that comes back
+/// on its own with backoff (RFC-033), never `needs_human`.
+#[test]
+fn a_full_disk_factory_error_is_an_infra_block_that_comes_back() {
+    let world = World::new();
+    world.add("t1");
+    world.runner.0.lock().unwrap().broken_with.insert(
+        "t1".to_string(),
+        "`git worktree add -b aaf/t1 /wt/t1 refs/remotes/origin/main` failed (exit Some(128)): \
+         error: unable to create file a.xml: No space left on device"
+            .to_string(),
+    );
+    let summary = world.once();
+    assert_eq!(summary.blocked, vec!["t1"]);
+    let task = world.task("t1");
+    assert!(
+        matches!(task.blocked_reason, Some(BlockedReason::Infra { .. })),
+        "{:?}",
+        task.blocked_reason
+    );
+    assert!(task.retry_after.is_some(), "scheduled to come back");
+}
+
+/// A factory error that is not the machine's stays a block for a person.
+#[test]
+fn an_unknown_factory_error_still_needs_a_person() {
+    let world = World::new();
+    world.add("t1");
+    world
+        .runner
+        .0
+        .lock()
+        .unwrap()
+        .broken_with
+        .insert("t1".to_string(), "spec file is malformed".to_string());
+    world.once();
+    assert!(matches!(
+        world.task("t1").blocked_reason,
+        Some(BlockedReason::NeedsHuman { .. })
+    ));
+}
